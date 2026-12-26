@@ -1,10 +1,11 @@
 """성장 실행의 수트의 한 갈래: 작업자의 결과 묶음 — 읽기, 받기, 거절.
 
 `tests/test_growth.py`의 `GrowthTests`가 이 클래스를 이어받아 한 클래스로 돈다. 따로 돌리는 파일이 아니다."""
-
+from growth_cases.support import on_every_system
 
 
 class PacketCases:
+    @on_every_system
     def test_cli_checkpoint_survives_later_worker_failure_without_closing_other_jobs(self):
         self.check_case("""
             node('A', 'W1')
@@ -36,6 +37,7 @@ class PacketCases:
             assert len([r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='review']) == 1
         """)
 
+    @on_every_system
     def test_scope_checkpoint_survives_worker_failure_and_resumes_only_pending_work(self):
         self.check_case("""
             from osk import integration, conversation_capture, conversation_cite, conversation_review, conversation_state
@@ -130,6 +132,7 @@ class PacketCases:
             assert candidate['key'] not in {c['key'] for c in growth_plan.plan(VAULT)['candidates']}
         """)
 
+    @on_every_system
     def test_process_exit_alone_is_not_receipt(self):
         self.check_case("""
             node('A')
@@ -358,6 +361,7 @@ class PacketCases:
                 assert result['final_reviews']['state'] == 'applied', result
         """)
 
+    @on_every_system
     def test_tool_output_unfinished_and_failed_provider_packets_are_ignored(self):
         self.check_case("""
             node('A')
@@ -599,6 +603,7 @@ class PacketCases:
             assert [h['node'] for h in rechecks.report(VAULT, graph.Index(VAULT))['escalated']] == ['A']
         """)
 
+    @on_every_system
     def test_checkpoint_unified_key_cli_and_crash_recovery_idempotency(self):
         self.check_case("""
             import subprocess

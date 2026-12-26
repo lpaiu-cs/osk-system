@@ -2,7 +2,7 @@
 
 `tests/test_growth.py`의 `GrowthTests`가 이 클래스를 이어받아 한 클래스로 돈다. 따로 돌리는 파일이 아니다."""
 
-from growth_cases.support import CHAIN, GATE, LOOP, UPGRADE_CARRY, UPGRADE_NO_PAIR
+from growth_cases.support import CHAIN, GATE, LOOP, UPGRADE_CARRY, UPGRADE_NO_PAIR, on_every_system
 
 
 class RecheckCases:
@@ -289,6 +289,7 @@ class RecheckCases:
             assert jobs() == [('A', 'B', ['A', 'B'])] and not held(), (jobs(), held())
         """)
 
+    @on_every_system
     def test_a_returned_loop_is_judged_before_it_reaches_the_user(self):
         # The thesis gate comes first. Every reader then says the same about the pair: closed when the change
         # left the claim alone, held for the user when it did not or when there is no history to judge it by.
@@ -501,6 +502,7 @@ class RecheckCases:
             assert jobs() == [('A', 'B', [])] and not held(), (jobs(), held())
         """)
 
+    @on_every_system
     def test_a_loop_the_worker_tried_and_gave_up_reaches_the_user(self):
         # The worker corrected nodes of the loop, then reported that it could not settle it. The report holds the
         # pair as the worker left it, with its proposal, in the run's own record too.
@@ -1036,6 +1038,7 @@ class RecheckCases:
             assert 'A' not in rep.get('evidence_section', {}), rep.get('evidence_section')
         """)
 
+    @on_every_system
     def test_evidence_migration_moves_non_node_derived_from_into_support_lines(self):
         # Constitution 8(5·6)·14(8·9), Mechanism §5: each non-node derived-from entry becomes a `지지` line at
         # the node end, dated by the commit that brought the round (or put the entry in the frontmatter — not
@@ -1259,6 +1262,7 @@ class RecheckCases:
             assert not em.heading_plan(VAULT)
         """)
 
+    @on_every_system
     def test_doctor_migrates_evidence_before_moving_old_place_records(self):
         # The evidence migration dates a round by `git blame` on the record's current path, so a record
         # moved first is untracked there and its entry is held. `doctor --migrate` migrates first; the
@@ -2454,6 +2458,7 @@ class RecheckCases:
             assert count('evidence-section') == had - 1
         """)
 
+    @on_every_system
     def test_a_failing_vault_check_is_measured_daily_and_told_at_session_start(self):
         # A validator failure used to show only to someone who ran the validator: the violations of a rule
         # that was on sat there for a month. The hooks' worker now measures the check once a day and keeps
@@ -2592,6 +2597,7 @@ class RecheckCases:
             assert refreshed.called
         """)
 
+    @on_every_system
     def test_recheck_thesis_gate_unchanged_closes_all_citing_pairs_without_recheck(self):
         self.check_case("""
             import subprocess
@@ -2674,6 +2680,7 @@ class RecheckCases:
             assert st['rechecks']['claim_pending_targets'] == 0 and st['rechecks']['claim_pending_pairs'] == 0, st['rechecks']
         """)
 
+    @on_every_system
     def test_recheck_thesis_gate_changed_and_multi_device_conflict_propagate(self):
         self.check_case("""
             import subprocess
@@ -2726,6 +2733,7 @@ class RecheckCases:
             assert sorted(i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]) == ['B', 'C']
         """)
 
+    @on_every_system
     def test_recheck_thesis_gate_cumulative_diff_oversize_bypass_and_validation(self):
         self.check_case("""
             import subprocess
@@ -2789,6 +2797,7 @@ class RecheckCases:
             assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['Y']
         """)
 
+    @on_every_system
     def test_recheck_thesis_gate_separates_distinct_start_states_on_revert(self):
         self.check_case("""
             import subprocess
@@ -2834,6 +2843,7 @@ class RecheckCases:
             assert [i['node'] for i in rechecks.candidates(VAULT, graph.Index(VAULT))[0]] == ['C']
         """)
 
+    @on_every_system
     def test_recheck_thesis_gate_carry_preserves_multi_device_conflict_after_citing_edit(self):
         self.check_case("""
             import subprocess
@@ -2873,6 +2883,7 @@ class RecheckCases:
             assert last['target_state'] == s1 and last['result'] == 'unchanged', last
         """)
 
+    @on_every_system
     def test_recheck_thesis_gate_does_not_hide_an_escalated_review(self):
         self.check_case("""
             import subprocess
@@ -2933,6 +2944,7 @@ class RecheckCases:
             assert not rechecks.report(VAULT, graph.Index(VAULT))
         """)
 
+    @on_every_system
     def test_a_rename_keeps_the_pairs_the_thesis_gate_closed(self):
         # A rename respells links in the citing node, in its evidence or in both. A pair that only a judgement had closed
         # stays closed and keeps the state it was checked against, so another device can still judge the change otherwise.
@@ -2970,6 +2982,7 @@ class RecheckCases:
             assert found() == (['B', 'D', 'F', 'H', 'J'], []), found()
         """)
 
+    @on_every_system
     def test_a_rename_leaves_an_open_pair_open(self):
         # It closes nothing, and evidence that was judged to have changed its claim is not judged again.
         self.check_case(GATE + """
@@ -2986,6 +2999,7 @@ class RecheckCases:
             assert found() == ([], []), found()
         """)
 
+    @on_every_system
     def test_a_rename_neither_hides_nor_invents_a_loop(self):
         # A and C cite each other. The user changed C, a recheck corrected A, and that is back at C.
         start = GATE + """
@@ -3023,6 +3037,7 @@ class RecheckCases:
             assert jobs() == [('C', 'B', [])], jobs()
         """)
 
+    @on_every_system
     def test_a_rename_between_two_judgements_does_not_hide_their_dispute(self):
         # A and C cite each other, and the correction of A is back at C. Device 1 judged it; device 2, which knew nothing of
         # that, renamed X first, so its judgement leads to another state of A. The merged ledger holds both.
@@ -3058,6 +3073,7 @@ class RecheckCases:
             assert not rechecks.report(VAULT), rechecks.report(VAULT)
         """)
 
+    @on_every_system
     def test_a_rename_leaves_what_the_user_was_asked_with_the_user(self):
         self.check_case(GATE + """
             mk('X'); mk('A', body='A holds, see [[X]].'); mk('B', 'A', body='B holds, see [[X]].'); mk('D', 'B')
@@ -3075,6 +3091,7 @@ class RecheckCases:
             assert not rechecks.report(VAULT)
         """)
 
+    @on_every_system
     def test_a_rename_keeps_a_pair_that_another_device_wired(self):
         # Device 2 wired D to A while device 1 renamed X, which respelled A. The merged ledger holds both.
         self.check_case(GATE + """
@@ -3236,6 +3253,7 @@ class RecheckCases:
                     assert not run(VAULT)[0]['applied']
                 """.replace('doctor.ACTION', 'doctor.' + action))
 
+    @on_every_system
     def test_step4_two_col_migration_lossless_txt_manifest_posthoc_and_chain(self):
         # #491 Step 4 (A2 + A3 + A4): 6th migration runs after heading -> date -> dedup,
         # performs lossless 1:1 rewrite preserving CRLF/no-EOF-newline/spacing/updated/rechecks,

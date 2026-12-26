@@ -49,6 +49,8 @@ For a minor or patch, the major-entry fixture carries data forward from the prev
 Environment:
     OSK_MATRIX=full                 release policy: exhaustive at X.0.0, representative otherwise
     OSK_MATRIX_CELLS=v3.20.0/=,...  explicit cells (layouts `=`, `00_`)
+    OSK_REGRESSION_SCOPE=system     for a minor or patch, each starting release and each layout once instead of
+                                    every pair (CI runs every pair on Ubuntu only)
     OSK_MATRIX_SHARD=<k>[,<k>…]/<n> only those of n disjoint shards of those cells
                                     (CI runs the shards on separate runners)
     OSK_MATRIX_SOURCE=<repo|bundle> history holding the releases (default: this checkout)
@@ -1091,6 +1093,8 @@ def selected_cells(releases=None, candidate=None) -> list[tuple[str, str]]:
             raise SystemExit(f"missing major entry {entry} for {candidate}")
         latest = max((tag for tag in releases if version(tag)[0] == major and version(tag) < target), key=version)
         starts = [entry, latest]
+        if os.environ.get("OSK_REGRESSION_SCOPE") == "system":
+            return list(zip(starts, LAYOUTS))
     return [(tag, layout) for tag in dict.fromkeys(starts) for layout in LAYOUTS]
 
 

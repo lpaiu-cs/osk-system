@@ -1,15 +1,22 @@
 """성장 실행의 수트의 바탕 — 임시 저장소를 세우고, 갈래들이 함께 쓰는 도우미를 둔다.
 
-이 모듈을 읽는 것이 곧 격리다. 갈래 파일과 `tests/test_growth.py`은 엔진보다 이 모듈을 먼저 읽는다."""
+이 모듈을 읽는 것이 곧 격리다. 갈래 파일과 도는 파일은 엔진보다 이 모듈을 먼저 읽는다."""
+import os
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
 
 ENGINE = Path(__file__).resolve().parents[2]
 BOOT = """
 import json, sys
 from pathlib import Path
-from osk import cli, core, graph, growth, validate, write, contract, organization, cluster_gate, node_checks, node_moves, nodefile, growth_ledger, growth_plan, growth_reviews, worker_process, placement, topology
+from osk import cli, core, epoch, graph, growth, validate, write, contract, organization, cluster_gate, node_checks, node_moves, nodefile, growth_ledger, growth_plan, growth_reviews, worker_process, placement, topology
 from osk.vault import Vault
 VAULT = Vault.open()
+epoch._measure = epoch.loaded  # tests/fixed_engine.py
 validate.make_mini_vault(VAULT, VAULT.root)
 def node(title, scope='W1', body=None):
     directory = VAULT.root / '00_Scope' / scope
@@ -267,3 +274,29 @@ UPGRADE_NO_PAIR = """
     write.update_node(VAULT, 'B', old_text='— an observation', new_text='— an observation, reworded')
     assert loops() == {'A': ['A', 'B'], 'B': [], 'C': []}, loops()
 """
+
+
+def on_every_system(test):
+    """Windows와 macOS에서도 돌릴 시험의 표시다(`test_growth_workers.py`). git이나 다른 프로세스를 스스로 띄우는 시험과 작업자가
+    실패로 끝난 뒤를 보는 시험에 붙인다 — 거기서 읽는 것은 OS마다 다를 수 있다. 작업자가 답만 돌려주는 시험에는 붙이지 않는다."""
+    test.on_every_system = True
+    return test
+
+
+def runs_on_every_system(case):
+    return hasattr(getattr(case, case._testMethodName), "on_every_system")
+
+
+class MiniVaultCase(unittest.TestCase):
+    def check_case(self, source):
+        with tempfile.TemporaryDirectory(prefix="osk-growth-test-") as sandbox:
+            # Some harness transcripts must live outside the mini-vault. Keep those siblings private to this case.
+            directory = os.path.join(sandbox, "vault")
+            os.mkdir(directory)
+            env = dict(os.environ, OSK_VAULT_ROOT=directory, PYTHONPATH=str(ENGINE),
+                       PYTHONDONTWRITEBYTECODE="1", TEMP=directory, TMP=directory, OSK_HOOK_WORKER="0")
+            result = subprocess.run([sys.executable, "-B", "-c", BOOT + textwrap.dedent(source)],
+                                    env=env, cwd=directory, capture_output=True,
+                                    text=True, encoding="utf-8", timeout=90,
+                                    creationflags=0x08000000 if os.name == "nt" else 0)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

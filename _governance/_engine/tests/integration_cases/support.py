@@ -14,6 +14,7 @@ TMP = tempfile.TemporaryDirectory(prefix="osk-integration-test-")
 # expected path from the root the engine canonicalised at its boundary.
 os.environ["OSK_VAULT_ROOT"] = str(Path(TMP.name) / "vault")
 sys.path.insert(0, str(ENGINE))
+import fixed_engine  # noqa: E402,F401
 from osk import core, raw, scope_memory, transcripts, validate, write, conversation_state  # noqa: E402
 from osk.vault import Vault  # noqa: E402
 VAULT = Vault.open()

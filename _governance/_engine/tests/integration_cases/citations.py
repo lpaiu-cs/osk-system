@@ -474,7 +474,6 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         native = base / "projects" / "reels-map" / f"{self.sid}.jsonl"
         native.parent.mkdir(parents=True, exist_ok=True)
         native.write_text("".join(json.dumps(r) + "\n" for r in claude_round(self.sid, 1)), encoding="utf-8")
-        self.forget(self.sid)
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(base)}, clear=False):
             cited = conversation_cite.cite(VAULT, f"claude/{self.sid}", quote="question 1")
             self.assertEqual((cited["user_by"], cited["turn"], cited["reused"]), ("engine", "user-1", False))
@@ -483,7 +482,6 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
             # Without an on-disk transcript, omitting `user=` gives an actionable refusal, and
             # passing `user=` records caller-supplied evidence into root `_cited/`.
             missing_id = self.sid + "-absent"
-            self.forget(missing_id)
             with self.assertRaisesRegex(ValueError, "pass user="):
                 conversation_cite.cite(VAULT, f"claude/{missing_id}", quote="anything")
             caller = conversation_cite.cite(VAULT, f"claude/{missing_id}", user="keep Jev and relay keys",
@@ -538,7 +536,6 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         # 기록은 루트 `_cited/` 한 자리다(헌법 4조 3항) — 인용은 착지를 고정하지도, 다른 space를
         # 거부하지도 않는다. `space`는 호환 인자다.
         key = self.sid + "-key"
-        self.forget(self.sid)
         self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2))
         st = conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), key)
         raw.append_rounds(VAULT, key, st["record"], [{"user": "question 1", "agent": ""}], "00_Scope/Capture",
@@ -561,7 +558,6 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         self.addCleanup(workspaces.ledger_path(VAULT).unlink, missing_ok=True)
         (root / "fusion-orion").mkdir(parents=True)
         key = "fusion-orion"
-        self.forget(self.sid)
         self.transcript([{**r, "cwd": str(root / "fusion-orion")}
                          for r in claude_round(self.sid, 1) + claude_round(self.sid, 2)])
         self.assertTrue(conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), key)["workspace"]["one_off"])
@@ -709,7 +705,6 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         import uuid as _uuid
         from osk import distillation as D
         parent, child, diff = self.sid + "-fp", self.sid + "-fc", self.sid + "-fd"
-        self.forget(parent, child, diff)
         rows = claude_round(parent, 1)
         for r in rows:
             r["uuid"] = str(_uuid.uuid5(_uuid.NAMESPACE_URL, self.sid + "-fork-" + r["uuid"]))
@@ -755,7 +750,6 @@ print(json.dumps({'record': st['record'], 'refs': st['pending_refs'], 'appended'
         # Child distills using the reused round: discover finds it for child (same user_sha256),
         # does NOT return it for diff (different user_sha256), and child ACK accepts it!
         dkey = self.sid + "-fork-distill"
-        self.addCleanup(D._job_path(VAULT, dkey).unlink, missing_ok=True)
         saved = D.create_node(VAULT, {"key": dkey, "sources": [c_child["round_ref"]], "hub": "W1"},
                               title=self.sid + "-fork-node", summary="reused fork evidence",
                               body=evidenced("Preserved via reused fork citation.", c_child["round_ref"]),

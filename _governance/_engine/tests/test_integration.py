@@ -29,6 +29,17 @@ class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, Review
     def setUp(self):
         self.sid = self._testMethodName
         self.path = Path(TMP.name) / f"{self.sid}.jsonl"
+        self.addCleanup(self.clear_device_state)
+
+    @staticmethod
+    def clear_device_state():
+        """이 기기에 남은 대화 커서와 증류 작업을 지운다. 남기면 뒤의 시험이 따라잡기(`catchup`)를 부를 때마다 앞선 시험의
+        대화까지 모두 다시 읽는다 — 느린 시험 18개에서 195초 가운데 170초가 그것이었다(2026-12-26). 그 자리는
+        `private_tmp`가 이 수트에만 내준 임시 폴더다."""
+        device = conversation_state.state_path(VAULT, "claude", "any").parent
+        for name in ("osk-integration-*.json", "osk-distillation-*.json"):
+            for path in device.glob(name):
+                path.unlink()
 
     def transcript(self, rows):
         self.path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
@@ -78,7 +89,6 @@ class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, Review
 
     def _discovery_save(self, st, key, title=None):
         from osk import distillation as D
-        self.addCleanup(D._job_path(VAULT, key).unlink, missing_ok=True)
         return D.create_node(VAULT, {"key": key, "sources": [st["cited"]], "hub": "W1"},
                              title=title or self.sid + "-node", summary="lost ACK recovery",
                              body=evidenced("Keep the already retained decision and finish its missing "
@@ -97,15 +107,10 @@ class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, Review
 
     # ── 소속 scope 없는 대화 (#179 · 시행령 §3 9항 · Mechanism §6-2 6항·§9-4 3항) ──
 
-    def forget(self, *sids):
-        for sid in sids:
-            self.addCleanup(conversation_state.state_path(VAULT, "claude", sid).unlink, missing_ok=True)
-
     def test_automatic_folder_reminder_is_app_local_and_expires(self):
         from unittest.mock import patch
         from osk import conversation_review, display, integration, workspaces
         self.addCleanup((VAULT.root / display.FILE).unlink, missing_ok=True)
-        self.forget(self.sid)
         now = int(time.time())
         key = workspaces.unbound_key("claude/" + self.sid)
         rows = stamped(claude_round(self.sid, 1), now)
@@ -132,7 +137,6 @@ class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, Review
 
         def job(suffix, seconds):
             sid = self.sid + suffix
-            self.forget(sid)
             path = self.path.with_name(sid + ".jsonl")
             rows = stamped(claude_round(sid, 1) + claude_round(sid, 2), now + seconds)
             path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf8")
@@ -180,7 +184,6 @@ class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, Review
     def test_developer_review_is_bound_to_the_prompted_window_only(self):
         from unittest.mock import patch
         from osk import cli, conversation_review, developer, growth, integration, review_feedback
-        self.forget(self.sid)
         self.transcript(stamped(claude_round(self.sid, 1) + claude_round(self.sid, 2), int(time.time())))
         self.capture()
 

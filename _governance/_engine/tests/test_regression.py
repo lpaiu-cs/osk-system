@@ -23,7 +23,8 @@ from regression.ledger import (
     test_root_confinement_and_kst, test_same_ms_chain_signed, test_structural_damage
 )
 from regression.sync import (
-    test_daemon_no_bare_git_spawn, test_local_lock_path_git_shapes, test_sync, test_sync_git_unknown_is_not_absent,
+    test_daemon_no_bare_git_spawn, test_graph_scale_decision, test_local_lock_path_git_shapes, test_sync,
+    test_sync_git_unknown_is_not_absent,
     test_sync_graph_scale, test_sync_pending_git_operations, test_sync_pins_main
 )
 from regression.approvals import (
@@ -115,7 +116,7 @@ from regression.audits import (
 from regression.turn_ledger import test_turn_ledger
 from regression import suites
 from regression.suites import (
-    test_architecture_subprocess, test_growth_loop_subprocesses, test_release_workflow_subprocess,
+    test_adversarial_subprocess, test_architecture_subprocess, test_growth_loop_subprocesses, test_release_workflow_subprocess,
     test_shards_cover_every_suite_once, test_suite_skip_is_not_pass, test_suite_timeout_is_isolated,
     test_surface_snapshot_subprocess, test_sync_network_subprocess, test_upgrade_matrix_subprocess,
     test_vault_subprocess
@@ -130,7 +131,7 @@ if __name__ == "__main__":
                test_ridless_unsign_not_swallowed, test_root_confinement_and_kst,
                test_approval_lifecycle,
                test_path_reuse, test_fingerprint_move,
-               test_sync, test_sync_graph_scale, test_sync_network_subprocess, test_conflicts_semantics,
+               test_sync, test_graph_scale_decision, test_sync_graph_scale, test_sync_network_subprocess, test_conflicts_semantics,
                test_ledger_corruption_resilience, test_ledger_line_boundaries,
                test_ledger_separators_candidate, test_ledger_separators_move,
                test_jsonl_readers_line_separators,
@@ -253,7 +254,7 @@ if __name__ == "__main__":
                test_suite_timeout_is_isolated, test_suite_skip_is_not_pass,
                test_shards_cover_every_suite_once,
                test_architecture_subprocess, test_surface_snapshot_subprocess, test_vault_subprocess,
-                test_growth_loop_subprocesses, test_release_workflow_subprocess,
+                test_growth_loop_subprocesses, test_release_workflow_subprocess, test_adversarial_subprocess,
                 test_upgrade_matrix_subprocess]:
         # 샤드에서 프로세스 안 시험은 그 몫(`suites.lane`)을 가진 샤드만 돈다. 격리 수트 갈래(suites)의
         # 함수는 모든 샤드가 부르고, 그 안의 `_suite`가 제 몫만 고르고 걸린 시간도 스스로 적는다.
@@ -272,7 +273,7 @@ if __name__ == "__main__":
     # 디렉터리에 쌓인다(2026-09-24 실측). 격리 수트(자식)의 상태가 실행 자리에
     # 모였는가(돌림이 통째로 빠짐)와, 이 실행의 vault를 가리키는 상태가 실 임시
     # 디렉터리에 새로 생겼는가(일부 우회)를 함께 본다.
-    caught = list(suites.CAPTURE_TMP.glob("osk-integration-*.json"))
+    caught = list(suites.CAPTURE_TMP.glob("osk-integration-*"))
     run_root = Path(_TMP.name).resolve()
     try:
         _TMP.cleanup()
@@ -286,8 +287,8 @@ if __name__ == "__main__":
             continue
         if Path(str(root)).is_relative_to(run_root):
             leaked.append(name)
-    # 포착(caught)은 격리 수트의 상태가 실행 자리로 왔다는 양성 대조다 — 그 상태를 늘 남기는
-    # 대화 포착 수트가 이 실행에서 돈 때만 요구한다. 샤드가 없으면 늘 돈다.
+    # 포착(caught)은 격리 수트의 상태가 실행 자리로 왔다는 양성 대조다 — 대화 포착 수트가 이 실행에서 돈
+    # 때만 요구한다. 그 수트는 상태를 지우고 끝내므로, 상태와 같은 자리에 남는 잠금 파일로 본다.
     check("수트가 실 임시 디렉터리에 osk-integration-*·실행 자리를 남기지 않는다",
           (caught or "test_integration.py" not in suites.TOOK)
           and not leaked and not Path(_TMP.name).exists(),
@@ -298,6 +299,8 @@ if __name__ == "__main__":
     # 단위마다 걸린 초 — 샤드 배분의 무게(`suites.SECONDS`)를 이 줄에서 다시 잰다.
     print((f"샤드 {suites.SHARD[0]}/{suites.SHARD[1]} · " if suites.SHARD else "") + "단위별 소요(초): "
           + (" · ".join(f"{unit} {seconds:.0f}" for unit, seconds in suites.TOOK.items()) or "없음"))
+    if suites.system_only():
+        print("Ubuntu에서만 도는 수트:", ", ".join(suites.PORTABLE))
     for f in FAIL:
         print("FAIL:", f)
     for s in SKIP:

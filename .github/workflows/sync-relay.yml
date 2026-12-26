@@ -87,7 +87,9 @@ jobs:
     env: { PHASE: '5', FROM: '4' }
     steps: *relay
   checks:
-    if: github.repository == 'lpaiu-cs/osk-system'
+    # release.yml or ci.yml already checks a PR into main with all of these suites. Repeating them here would
+    # also take macOS runners from that check.
+    if: github.repository == 'lpaiu-cs/osk-system' && github.base_ref != 'main'
     strategy:
       fail-fast: false
       matrix:

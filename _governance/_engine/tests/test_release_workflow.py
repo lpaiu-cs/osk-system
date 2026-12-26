@@ -17,12 +17,13 @@ import zipfile
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import test_adversarial
 from mcp_process import spawn_owned
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / '.github/workflows/release.yml'
 CI_WORKFLOW = ROOT / '.github/workflows/ci.yml'
+SYNC_WORKFLOW = ROOT / '.github/workflows/sync-relay.yml'
+SUITES = ROOT / '_governance/_engine/tests/regression/suites.py'
 BASH = (Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Git/bin/bash.exe'
         if os.name == 'nt' else shutil.which('bash'))
 SHA = 'a' * 40
@@ -450,32 +451,36 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertFalse(runs('pull_request', 'v4-devel', ours))                    # checked by release.yml
         self.assertFalse(runs('push', repository='someone/vault'))
 
-    def test_every_system_runs_the_whole_suite_and_harness(self):
+    def test_ubuntu_runs_everything_and_every_system_its_own_part(self):
         suite = yaml.load(CI_WORKFLOW.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)['jobs']['suite']
         self.assertEqual(suite['strategy']['fail-fast'], 'false')
-        parts = {}
+        shards = {}
         for job in suite['strategy']['matrix']['include']:
-            kind, = set(job) - {'os'}
-            parts.setdefault((job['os'], kind), []).append(job[kind])
-        self.assertEqual(set(parts), {(system, kind) for system in ('windows-latest', 'ubuntu-latest', 'macos-latest')
-                                      for kind in ('shard', 'adversarial')})
-        for of, listed in parts.items():
-            self.assertEqual(listed, [f'{k}/{len(listed)}' for k in range(1, len(listed) + 1)], of)
-        runs = {step.get('if'): step.get('run', '') for step in suite['steps']}
-        self.assertIn('tests/test_regression.py', runs['matrix.shard'])
-        self.assertEqual(suite['env']['OSK_REGRESSION_SHARD'], '${{ matrix.shard }}')
-        self.assertIn('tests/test_adversarial.py', runs['matrix.adversarial'])
-        self.assertIn('--part ${{ matrix.adversarial }}', runs['matrix.adversarial'])
+            shards.setdefault(job['os'], []).append(job['shard'])
+        self.assertEqual(set(shards), {'windows-latest', 'ubuntu-latest', 'macos-latest'})
+        for system, listed in shards.items():
+            self.assertEqual(listed, [f'{k}/{len(listed)}' for k in range(1, len(listed) + 1)], system)
+        run, = (step for step in suite['steps'] if 'tests/' in step.get('run', ''))
+        self.assertEqual((run['run'], run.get('if')), ('python _governance/_engine/tests/test_regression.py', None))
+        env = suite['env']
+        self.assertEqual(env['OSK_REGRESSION_SHARD'], '${{ matrix.shard }}')
+        self.assertEqual(env['OSK_ADVERSARIAL_SEED'], '${{ github.run_number }}')     # turns the harness on
+        condition, narrowed, whole = re.fullmatch(r"\$\{\{ (.+) && '(\w+)' \|\| '(\w*)' \}\}", env['OSK_REGRESSION_SCOPE']).groups()
+        self.assertEqual((narrowed, whole), ('system', ''))
+        self.assertEqual({system for system in shards if not holds(condition, matrix={'os': system})}, {'ubuntu-latest'})
 
-    def test_harness_parts_cover_every_trial_once(self):
-        for n in range(1, 7):
-            dealt = [test_adversarial.part_trials(12, f'{k}/{n}') for k in range(1, n + 1)]
-            self.assertEqual(sorted(i for part in dealt for i in part), list(range(12)), n)
-            for part in dealt:              # each part holds as many crashes as malicious releases
-                self.assertEqual(sum(i % 2 for i in part) * 2, len(part), (n, part))
-        for trials, part in ((12, '0/2'), (12, '3/2'), (12, 'a/b'), (12, ''), (2, '2/2')):
-            with self.assertRaises(ValueError, msg=(trials, part)):
-                test_adversarial.part_trials(trials, part)
+    @unittest.skipUnless(SYNC_WORKFLOW.exists(), 'canonical sync workflow required')
+    def test_sync_checks_step_aside_only_where_the_full_check_runs_them(self):
+        checks = yaml.load(SYNC_WORKFLOW.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)['jobs']['checks']
+
+        def runs(base):
+            return holds(checks['if'], github={'repository': 'lpaiu-cs/osk-system', 'base_ref': base})
+        self.assertFalse(runs('main'))
+        self.assertTrue(runs('v4-devel'))
+        modules = [step['run'].rsplit('/', 1)[1] for step in checks['steps'] if 'tests/' in step.get('run', '')]
+        self.assertTrue(modules)
+        listed = SUITES.read_text(encoding='utf-8')
+        self.assertEqual([m for m in modules if f'"{m}"' not in listed], [])
 
 
 if __name__ == '__main__':
