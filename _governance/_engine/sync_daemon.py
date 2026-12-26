@@ -187,7 +187,10 @@ def _protect_ignored(root: Path, additions: set[str]) -> None:
         return
     # --directory would collapse cache/private into cache/ and incorrectly
     # block a separate cache/shared file from the other device.
-    ignored = _paths(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    scan = ("ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    ignored = _paths(root, *scan)
+    if sys.platform == "darwin":
+        ignored |= _paths(root, "-c", "core.precomposeunicode=false", *scan)
     protected = {naming.portable_name_key(p) for p in ignored}
     parents = {part for path in protected for part in _parents(path)}
     for path in sorted(additions):
@@ -208,7 +211,8 @@ def _check_paths(root: Path, remote: str, fork: str | None) -> None:
     """Before add/rebase, include external edits and names added independently by peers."""
     local = _paths(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
                    "--exclude=/.osk/*")
-    local -= vault_sync.precomposed_aliases(root)
+    projections, additions = vault_sync.precomposed_paths(root)
+    local = (local - projections) | additions
     # Replacing a file with a directory leaves a filesystem entry at the
     # indexed path, so ls-files --deleted alone can miss this removal.
     local -= _paths(root, "diff", "-z", "--name-only", "--diff-filter=D", "--no-renames", "--")

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -728,6 +729,117 @@ def portable_paths():
     print('portable Git paths: PASS (incoming, independent edits, outgoing, repair)')
 
 
+def offline_folder_aliases():
+    """Keep the original Git directory while staging edits, deletes and new siblings offline."""
+    if sys.platform != 'darwin':
+        return
+    import sync_daemon as sync
+    import vault_sync as vs
+    from sync_roundtrip import git
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td).resolve()
+        git(root, 'init', '-q', '-b', 'main')
+        git(root, 'config', 'user.name', 'fixture')
+        git(root, 'config', 'user.email', 'fixture@example.invalid')
+        git(root, 'config', 'commit.gpgsign', 'false')
+        git(root, 'config', 'core.precomposeunicode', 'false')
+        parent = '00_Scope/' + unicodedata.normalize('NFD', '한글') + '/내부 폴더'
+        folder = root / parent
+        folder.mkdir(parents=True)
+        secret = f'{parent}/장치.private'
+        raw = ('-c', 'core.precomposeunicode=false')
+        ignored = ('ls-files', '-z', '--others', '--ignored', '--exclude-standard')
+        # The very first commit has no indexed parent to hint at the NFD spelling.
+        (root / '.gitignore').write_bytes(f'*.local\n{parent}/*.private\n'.encode())
+        (root / secret).write_bytes(b'local only')
+        git(root, 'config', 'core.precomposeunicode', 'true')
+        assert secret in git(root, *raw, *ignored).split('\0')
+        assert vs.commit_local(root, 'first')[1] == 'ok'
+        assert git(root, 'ls-files') == '.gitignore'
+        git(root, 'config', 'core.precomposeunicode', 'false')
+        (folder / '기존.md').write_bytes(b'old\n')
+        (folder / 'delete.md').touch()
+        (folder / 'data.bin').write_bytes(b'\0untouched')
+        git(root, 'add', '-A')
+        git(root, 'commit', '-qm', 'original')
+        git(root, 'config', 'core.precomposeunicode', 'true')
+        (folder / '기존.md').write_bytes(b'edit\n')
+        (folder / 'delete.md').unlink()
+        (folder / 'ignored.local').write_bytes(b'private')
+        sync._check_paths(root, 'HEAD', 'HEAD')
+        (folder / '새 폴더').mkdir()
+        new = ('추가.md', '새 폴더/기록.md', 'a[1].md')
+        for name in new:
+            (folder / name).write_bytes(name.encode())
+        (root / 'unrelated').touch()
+        for _ in range(2):
+            result = vs.commit_local(root, 'offline')
+            assert result[1] == 'ok', result
+            paths = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            expected = {f'{parent}/{name}' for name in (*new, '기존.md', 'data.bin')}
+            assert paths == expected | {'.gitignore', 'unrelated'}, paths
+            assert git(root, 'rev-list', '--count', 'HEAD') == '3'
+            assert not git(root, '-c', 'core.precomposeunicode=false', 'status', '--porcelain')
+            assert git(root, 'config', 'core.precomposeunicode') == 'true'
+        # A link, a hard link or a nested repository beside the notes must not stop the backup.
+        (folder / 'link.pdf').symlink_to('data.bin')
+        os.link(root / 'unrelated', folder / 'hard.pdf')
+        (folder / 'repo').mkdir()
+        git(folder / 'repo', 'init', '-q')
+        (folder / 'repo/file').touch()
+        for name in ('first', 'second'):
+            (root / 'unrelated').write_bytes(name.encode())
+            result = vs.commit_local(root, name)
+            assert result[1] == 'ok', result
+            sync._check_paths(root, 'HEAD', 'HEAD')
+            paths = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            linked = {f'{parent}/{file}' for file in ('link.pdf', 'hard.pdf')}
+            assert paths == expected | linked | {'.gitignore', 'unrelated'}, paths
+            assert git(root, 'show', 'HEAD:unrelated') == name
+        shutil.rmtree(folder / 'repo')
+        # Suppressing the local projection must not let a remote name overwrite it.
+        for spelling in (secret, unicodedata.normalize('NFC', secret)):
+            try:
+                sync._protect_ignored(root, {spelling})
+            except RuntimeError as exc:
+                assert 'ignored local' in str(exc), exc
+            else:
+                raise AssertionError(f'Ignored path exposed to incoming checkout: {spelling}')
+        assert (root / secret).read_bytes() == b'local only'
+
+        # An older engine committed new notes under the NFC spelling while offline. The index
+        # then names one folder twice. Keep committing without moving either entry and never send
+        # that tree. Dropping the NFC entries (see SETUP.md) returns the notes to the original folder.
+        twin = unicodedata.normalize('NFC', parent) + '/other.md'
+        nested = '00_Scope/한글/' + unicodedata.normalize('NFD', '다른') + '/other.md'
+        for path in (nested, twin):
+            before = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            target = root / path
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes(b'split')
+            blob = git(root, 'hash-object', '-w', str(target))
+            git(root, *raw, 'update-index', '--add', '--cacheinfo', f'100644,{blob},{path}')
+            for name in ('split', 'split again'):
+                (root / 'unrelated').write_bytes(name.encode())
+                result = vs.commit_local(root, name)
+                assert result[1] == 'ok' and git(root, 'show', 'HEAD:unrelated') == name, result
+                assert set(git(root, 'ls-files', '-z').split('\0')) - {''} == before | {path}
+            try:
+                sync._check_paths(root, 'HEAD', 'HEAD')
+            except RuntimeError as exc:
+                assert 'paths collide' in str(exc), exc
+            else:
+                raise AssertionError('A folder indexed under two names was accepted for sending')
+            git(root, 'rm', '-rq', '--cached', '--', '00_Scope/한글')
+            result = vs.commit_local(root, 'repaired')
+            assert result[1] == 'ok' and target.read_bytes() == b'split', result
+            sync._check_paths(root, 'HEAD', 'HEAD')
+            paths = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            assert before < paths and len(paths) == len(before) + 1, paths
+    print('NFD folder offline edits, links and split index: PASS')
+
+
 def local_only():
     """No origin, or an origin that is the public canonical repository: the daemon commits and
     never fetches or pushes. A remote under another name is no remote to it (#254 review)."""
@@ -912,5 +1024,6 @@ if __name__ == '__main__':
     receiving_device()
     untrack_ahead_remote()
     portable_paths()
+    offline_folder_aliases()
     local_only()
     daemon_skip_ci_boundary()
