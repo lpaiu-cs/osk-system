@@ -20,7 +20,7 @@ If the user names a specific problem, check only that problem.
 | Check OSK tracking in this chat, 이 대화 추적을 점검해 줘 | Check [this chat's tracking](#check-tracking-in-this-chat). A connected app can still miss replies. |
 | Check OSK backup | Use the sync finding in [connection diagnostics](#check-the-connection). Say whether changes leave this device and what the user needs to decide. |
 | Check OSK workflows | Check the upstream workflow finding. Explain what could run and ask before removing anything. |
-| Check OSK background review | Check the affected app's fork and any security block. Give the applicable next step. Never unblock it on a status request. |
+| Check OSK background review | [Check the affected chat](#check-background-review-in-this-chat) and any security block. Give the applicable next step. Never unblock it on a status request. |
 | What should OSK improve next based on recent feedback? 최근 피드백으로 OSK 개발 과제를 제안해 줘 | Prepare a [developer report](#developer-report) on this device. |
 | Clean up OSK, check saved memory | Follow [Check the vault](#check-the-vault-clean-up-osk-is-my-memory-sound). Separate a request to inspect from permission to repair. |
 
@@ -301,6 +301,19 @@ name, an installed CLI or a shared Codex registration alone is insufficient.
 - To add an app at the user's request, use the [installer](INSTALL-AGENT.md#4-plan-the-installation)
   with the selected app. Uninstalling `--harness codex` removes the shared
   registration for both Codex apps. Explain that before removal.
+
+## Check background review in this chat
+
+When a Codex chat reports a version mismatch, use `fork doctor --harness codex
+--session ID --json` on the original device with the ID from the session banner.
+If there are several matching files, supply `--transcript PATH` for the
+original chat. Compare the running Codex version with the configured CLI.
+An app-wide sign-in check alone cannot confirm that a specific chat can run.
+On macOS, Codex Desktop may ship its own CLI inside ChatGPT.app. Check that
+binary's version before recommending a change to the device's
+`.osk/response-growth.json`. Preserve other apps and explicit opt-outs.
+After a requested change, repeat the chat-specific check. It does not start
+a review or clear pending turns.
 
 ## Check tracking in this chat
 

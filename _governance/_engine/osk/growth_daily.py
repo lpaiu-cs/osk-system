@@ -58,7 +58,7 @@ BACKLOG_COMMAND = ("Run `osk growth run --daily --backlog --command-file .osk/gr
                    "if a Claude worker is available). This processes only Scope batches, with no daily cap, "
                    "until the queue is empty. Each provider pauses when its weekly usage reaches 0.9 of its "
                    "quota")
-DAYS = Path(".osk/growth/days.jsonl")    # 하루 실행의 멈춘 까닭과 묶음 수 — 기기 소유(Mechanism §9-4 5항)
+DAYS = growth_ledger.LOCAL_DAYS    # 하루 실행의 멈춘 까닭과 묶음 수 — 기기 소유(Mechanism §9-4 5항)
 
 
 def _epoch(value) -> float | None:

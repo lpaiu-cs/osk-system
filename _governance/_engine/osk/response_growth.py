@@ -138,8 +138,11 @@ def route(vault: Vault, env: dict) -> dict:
         if previous and previous['mode'] == 'off':
             previous = None
         due = verdict is None and _probe_due(state, path)
-        selected = verdict or ({'mode': asked['mode'], 'reason': asked.get('reason')} if asked else
-                               previous or {'mode': 'background', 'reason': None})
+        if verdict is None and asked:
+            verdict = {'mode': asked['mode'], 'reason': asked.get('reason')}
+            if asked.get('warning'):
+                verdict['warning'] = asked['warning']
+        selected = verdict or previous or {'mode': 'background', 'reason': None}
         failed = (state.get('response_growth') or {}).get('failed') or {}
         if (selected['mode'] == 'background' and failed.get('count', 0) >= FALLBACK_AFTER
                 and 0 <= time.time() - failed.get('at', 0) < RETRY_AFTER):
@@ -261,11 +264,17 @@ def check(vault: Vault, harness: str, sid: str | None, path: str | None, cwd: st
             return None
         # Before its first row a conversation names no folder; the hook names the one it runs in.
         own = _own_profile(vault, path, harness, sid)
+        env = {**worker_preflight.subscription_env(), **runtime_env(harness, sid)}
+        # An app-wide doctor run inside Codex still knows the invoking runtime.
+        # Never borrow it for an explicit, potentially different conversation.
+        if not sid and not path:
+            sid = adapters.get(harness).ambient_session()
         source = {'harness': harness, 'conversation_id': sid, 'cwd': cwd, **(own or {})}
-        worker_preflight.preflight(vault, source, executable, {**worker_preflight.subscription_env(), **runtime_env(harness, sid)}, require_version=False,
-                  timeout=timeout)
+        worker_preflight.preflight(vault, source, executable, env, require_version=False, timeout=timeout)
         # The CLI version is in the conversation's own rows: without them the verdict is provisional.
         return {'mode': 'background', 'reason': None, **({'unread': True} if path and own is None else {})}
+    except worker_preflight.VersionCheckFailed as exc:
+        return {'mode': 'foreground', 'reason': str(exc), 'issue': 'check', 'warning': 'cli_version'}
     except worker_preflight.ForkIssue as exc:
         return {'mode': 'foreground', 'reason': str(exc), 'issue': exc.issue}
     except (OSError, json.JSONDecodeError, UnicodeError, subprocess.TimeoutExpired) as exc:
@@ -345,8 +354,9 @@ def doctor(vault: Vault, harness: str, sid: str | None = None, transcript: str |
     env = {**worker_preflight.subscription_env(), **runtime_env(harness, sid)}
     expected = worker_preflight.source_version(source or {})
     if harness == 'codex':
-        report['runtime_version'] = env.get('CODEX_VERSION')
-        expected = env.get('CODEX_VERSION') or expected
+        thread = env.get('CODEX_THREAD_ID')
+        report['runtime_version'] = env.get('CODEX_VERSION') if thread and (not sid or thread == sid) else None
+        expected = report['runtime_version'] or expected
     folder = cwd if Path(cwd).is_dir() else None
     executable = fact('configured', lambda: configured(vault, harness))
     cli = executable and fact('cli', lambda: native_cli.resolve(executable, version=expected, env=env))

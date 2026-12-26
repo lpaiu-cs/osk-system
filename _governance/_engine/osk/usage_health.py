@@ -8,11 +8,13 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from . import conversation_capture, daemon_control, env_boot, placement, sync_status, transcripts
+from . import conversation_capture, daemon_control, env_boot, growth_ledger, placement, sync_status, transcripts
 from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
 DAY = 86400
+IDLE = "Unreviewed chats idle for a week"
+IDLE_NO_LOG = IDLE + " with no daily review log on this device"
 _FAILED = (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError, subprocess.SubprocessError)
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -169,7 +171,11 @@ def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: 
     apps = out["growth"].get("apps", {})
     flag("Blocked capture", sum(a["blocked"] for a in apps.values()), "urgent")
     flag("Repeated review failures", sum(a["repeated_failures"] for a in apps.values()))
-    flag("Unreviewed chats idle for a week", sum(a["idle_week"] for a in apps.values()))
+    # A missing log alone is normal on a second device. Only surface it with
+    # an actual local backlog. No shared completion can read these originals.
+    idle = sum(a["idle_week"] for a in apps.values())
+    if idle:
+        flag(IDLE if (vault.root / growth_ledger.LOCAL_DAYS).is_file() else IDLE_NO_LOG, idle)
     backup = out["backup"]
     if "dirty_since" in backup and now - backup["dirty_since"] >= DAY:
         flag("Uncommitted changes without automatic backup", 1)

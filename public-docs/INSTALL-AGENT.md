@@ -71,7 +71,9 @@ interpreter you installed in every command below (`py -3.12` on Windows,
   URL only if the user chooses remote storage.
 - **Review.** Keep the default background review settings. For optional
   features the user requests, follow [Turn a feature on or off](OPERATE-AGENT.md#turn-a-feature-on-or-off).
-  Leave periodic runs off by default.
+  Leave periodic runs off by default. Explain that short or older conversations
+  can remain pending on the device where they were recorded. A scheduled run
+  elsewhere shares its results but cannot review those local conversations.
 
 ## 3. Download the selected release archive
 

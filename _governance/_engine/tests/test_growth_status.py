@@ -46,6 +46,34 @@ class GrowthStatusTests(unittest.TestCase):
                                     encoding='utf-8', timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_idle_chats_explain_missing_local_log_without_requiring_a_schedule(self):
+        self.check_case('''
+            from osk import usage_health as U, health_check as H
+            import time
+            now = time.time()
+            def observe():
+                with patch.object(U, "_backup", return_value={"state":"no_repository"}):
+                    return U.collect(VAULT, now, {}, {}, {})
+            assert not observe()['alerts']
+            original = VAULT.root / 'chat.jsonl'
+            original.write_text('{}')
+            cursor('short', 2, 0, prompt_count=2, transcript_path=str(original))
+            assert not observe()['alerts']
+            old = now - 8 * U.DAY
+            os.utime(original, (old, old))
+            data = observe()
+            assert list(data['alerts']) == [U.IDLE_NO_LOG], data
+            H.record(VAULT, 'PASS', {}, usage=data)
+            agent, user, receipt = H.session_notice(VAULT)
+            assert 'no daily review log' in user and 'on this device' in user, user
+            H.mark_told(VAULT, receipt)
+            assert not H.session_notice(VAULT)[1]
+            log = VAULT.root / growth_ledger.LOCAL_DAYS
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(json.dumps({'day':'2026-10-01','batches':1}))
+            assert list(observe()['alerts']) == [U.IDLE]
+        ''')
+
     def test_usage_separates_decisions_receipts_and_capture_errors(self):
         self.check_case('''
             from osk import usage_health as U, health_check as H, doctor

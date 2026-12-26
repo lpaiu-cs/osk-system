@@ -66,6 +66,7 @@ root = VAULT.root
 validate.make_mini_vault(VAULT, root)
 subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True, capture_output=True)
 home = Path.home()
+harness.codex._MAC_CODEX = home / 'ChatGPT.app' / 'codex'
 claude_home = Path(os.environ['CLAUDE_CONFIG_DIR'])
 codex_home = Path(os.environ['CODEX_HOME'])
 for folder in (claude_home, codex_home):
@@ -810,6 +811,31 @@ rep, code = S.run(VAULT, only=['claude'], apply=True, uninstall=True)
 assert code == 2 and apps.read(VAULT) == ['claude'], rep
 rep, code = S.run(VAULT, only=['claude'], apply=True, uninstall=True)
 assert code == 0 and apps.read(VAULT) == [], rep
+''')
+
+    def test_macos_desktop_prefers_its_bundle_only_for_new_desktop_settings(self):
+        self.check_case(r'''
+from osk import response_growth
+fake_clis()
+baseline()
+desktop = ['codex-desktop']
+def cli(apps):
+    return S.plan(VAULT, apps)['fork']['entries']['codex']['path']
+with mock.patch.object(S.sys, 'platform', 'darwin'):
+    fallback = cli(desktop)
+    harness.codex._MAC_CODEX.parent.mkdir()
+    harness.codex._MAC_CODEX.write_bytes(b'')
+    harness.codex._MAC_CODEX.chmod(0o755)
+    assert fallback and fallback != str(harness.codex._MAC_CODEX)
+    assert cli(desktop) == str(harness.codex._MAC_CODEX)
+    assert cli(['codex-cli']) == cli(desktop + ['codex-cli']) == fallback
+    plan = S.plan(VAULT, desktop)['fork']
+    assert S._write_fork(VAULT, plan, False, 'test')['ok']
+    path = response_growth.config_path(VAULT)
+    assert read(path)['codex'] == str(harness.codex._MAC_CODEX)
+    for value in (fallback, None, False):
+        path.write_text(json.dumps({'codex':value}))
+        assert cli(desktop) == value
 ''')
 
     def test_desktop_and_cli_share_explicit_fork_choices(self):

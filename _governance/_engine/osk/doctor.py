@@ -426,8 +426,9 @@ def _fork(vault: Vault, adapter) -> dict:
     except (OSError, ValueError) as exc:
         return dict(_item("warn", "fork", f"Could not evaluate the configuration — {exc}"), issue="unknown")
     if verdict["mode"] == "background":
-        return _item("ok", "fork", "Background fork review is ready to use your subscription — reviews run "
-                                   "after every 9 Stop events for successful final answers")
+        return _item("ok", "fork", "Subscription CLI check passed. Review is scheduled after every 9 Stop "
+                     "events for successful final answers. Check a specific chat with "
+                     f"`fork doctor --harness {adapter.name} --session ID`")
     return dict(_item("warn", "fork", f"Using in-session review — {verdict.get('reason')}",
                       f"Run `fork doctor --harness {adapter.name}` to see the evidence"), issue=issue)
 

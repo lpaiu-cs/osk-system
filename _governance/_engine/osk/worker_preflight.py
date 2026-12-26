@@ -786,15 +786,20 @@ def _preflight_antigravity(source: dict, executable: str, cwd: str, env: dict,
     return executable
 
 
+class VersionCheckFailed(ValueError):
+    """The CLI did not demonstrate compatibility with the source session."""
+
+
 def _check_version(harness: str, executable: str, expected: str | None, cwd: str, env: dict,
                    require_version: bool, timeout: float, *, check_verified: bool = True) -> None:
     version = cli_query(executable, ['--version'], cwd, env, timeout)
     if harness == 'antigravity':
         _check_antigravity_version(version, check_verified)
         return
-    if (version.returncode or require_version and not expected or
-            expected and not re.search(r'(?<![\w.])' + re.escape(expected) + r'(?![\w.])', version.stdout)):
-        raise ValueError('configured CLI version differs from the source harness; fork was not started')
+    if version.returncode or require_version and not expected:
+        raise VersionCheckFailed('CLI or source version unavailable; fork was not started')
+    if expected and not re.search(r'(?<![\w.])' + re.escape(expected) + r'(?![\w.])', version.stdout):
+        raise VersionCheckFailed('configured CLI version differs from the source harness; fork was not started')
     # Claude Code has no fork upper version bound. It ships almost daily, so a pinned `verified`
     # turned every fork off within a day of each bump (2.1.281 pinned 09-26, gated 11-30, 2.1.335
     # by 12-06). Containment is the PreToolUse deny in `CLAUDE_FORK_SETTINGS`, and

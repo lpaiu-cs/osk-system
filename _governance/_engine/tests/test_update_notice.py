@@ -330,6 +330,8 @@ assert ctx.count("Relay once in Korean") == ctx.count('Clean up OSK') == 1, ctx
 assert 'doctor --apps' in ctx and '--told' in ctx and '--ack' in ctx
 assert ctx.index('[OSK warning]') < ctx.index('[OSK info]')
 line = next(x for x in ctx.splitlines() if 'Blocked capture' in x)
+assert 'review on this device' in line and 'scheduled review runs elsewhere' in line, line
+assert 'review on this device' in health_check.session_notice(VAULT)[1]
 assert 'doctor' not in line and all(x in line for x in ('(7)', '(1)', '(47)', 'Evidence section: 8', 'lines: 7'))
 assert health_check.session_notice(VAULT)[2], "sending context is not delivery"
 assert not update_check.acked(VAULT, 'v4.10.0')
