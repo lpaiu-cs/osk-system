@@ -382,10 +382,11 @@ class Launchd(Backend):
             with file.open("rb") as created:
                 identity = os.fstat(created.fileno())
                 self._call(["launchctl", "bootstrap", self._domain(), str(file)])
-        except (OSError, subprocess.SubprocessError):
-            # Never boot out a label that may have been claimed by somebody else.
-            if (identity is not None and file.is_file() and os.path.samestat(identity, file.lstat())
-                    and file.read_bytes() == payload):
+        except OSError:
+            # A timeout may leave an in-flight request, so let it propagate with the plist intact.
+            # Even a reported failure only permits cleanup after confirming the service is absent.
+            if (identity is not None and self._run(["launchctl", "print", target]).returncode == 113
+                    and file.is_file() and os.path.samestat(identity, file.lstat()) and file.read_bytes() == payload):
                 file.unlink()
             raise
         return {"id": data["Label"], "installed": True, "file": str(file)}

@@ -3,7 +3,7 @@
 데몬이 도는 채로 엔진 파일을 바꾸면 옛 코드가 새 파일 위에서 돈다. 데몬을 찾아 멈추고, 동기화
 잠금을 쥔 채 적용한 뒤, 멈춘 데몬을 다시 띄운다."""
 from __future__ import annotations
-import base64, os, re, subprocess, time
+import base64, getopt, os, re, subprocess, time
 from contextlib import contextmanager
 from pathlib import Path
 from .core import mutation_lock_path as core_mutation_lock_path
@@ -64,16 +64,12 @@ def _daemon_argv(vault: Vault, executable: str, argv: list[str]) -> bool:
     """Only Python executing the daemon script, never readers or an argument to another script."""
     if not re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)?)?t?(?:\.exe)?", Path(executable).name, re.I):
         return False
-    args = argv[1:]
-    while args:
-        if re.fullmatch(r"-[BEIOsSu]+", args[0]):
-            args = args[1:]
-        elif args[0] in ("-X", "-W"):
-            args = args[2:]
-        else:
-            break
-    if args and args[0] == "--":
-        args = args[1:]
+    # Stop at the first script, including after --. -c and -m run something else,
+    # so neither is accepted, even in a bundle like -Bc. -X and -W take a value.
+    try:
+        _, args = getopt.getopt(argv[1:], "bBdEiIOPqsSuvxW:X:", ["check-hash-based-pycs="])
+    except getopt.GetoptError:
+        return False
     if not args:
         return False
     script = Path(args[0])
@@ -89,7 +85,13 @@ def _matches_daemon(vault: Vault, proc) -> bool:
         return False
     # Vault.open() honors an explicit root. A shared script can serve a different vault.
     root = proc.environ().get("OSK_VAULT_ROOT")
-    return (not root or Path(root).is_absolute() and Path(root).samefile(vault.root)) and proc.is_running()
+    if root:
+        path = Path(root)
+        if not path.is_absolute():
+            path = Path(proc.cwd()) / path
+        if not path.is_absolute() or not path.samefile(vault.root):
+            return False
+    return proc.is_running()
 
 
 def daemon_processes(vault: Vault) -> dict[int, float]:

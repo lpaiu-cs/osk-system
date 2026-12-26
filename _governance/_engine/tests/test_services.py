@@ -174,27 +174,60 @@ assert calls == []
 def launch(argv):
     calls.append(argv[1])
     if argv[1] == 'print':
+        if replace and len(calls) == 3:
+            # At the second probe the bootstrap handle is closed even on Windows.
+            # Swap in a different file with identical bytes before the ownership check.
+            other = target.with_suffix('.other')
+            other.write_bytes(target.read_bytes())
+            replacement.append(other.stat())
+            other.replace(target)
         return subprocess.CompletedProcess(argv, status, b'', b'')
     assert argv[1] == 'bootstrap'
-    if replace:
-        other = target.with_suffix('.other')
-        other.write_bytes(target.read_bytes())
-        other.replace(target)
     return subprocess.CompletedProcess(argv, 5, b'', b'bootstrap failed')
 m = services.Launchd(VAULT, launch)
 target = m.plist('sync')
+replacement = []
 for status, replace in [(0, False), (1, False), (113, False), (113, True)]:
     calls.clear()
     try:
         m.install('sync', sync, 'test')
-    except OSError:
-        pass
+    except OSError as exc:
+        if status == 113:
+            assert 'bootstrap failed' in str(exc), exc
     else:
         raise AssertionError('bootstrap was reported as successful')
-    assert calls == (['print', 'bootstrap'] if status == 113 else ['print']), calls
-    assert target.exists() == replace
-    if not replace:
+    assert calls == (['print', 'bootstrap', 'print'] if status == 113 else ['print']), calls
+    assert target.exists() == replace, (status, replace)
+    if replace:
+        assert os.path.samestat(target.stat(), replacement[0])
+    else:
         assert services.plan(VAULT, m, 'sync', None, True)['action'] == 'absent'
+''')
+
+    def test_uncertain_bootstrap_keeps_the_registration_for_recovery(self):
+        self.check_case(r'''
+def launch(argv):
+    calls.append(argv[1])
+    if argv[1] == 'print':
+        status = 113 if len(calls) == 1 else after
+        return subprocess.CompletedProcess(argv, status, b'', b'')
+    assert argv[1] == 'bootstrap'
+    if timeout:
+        raise subprocess.TimeoutExpired(argv, 120)
+    return subprocess.CompletedProcess(argv, 5, b'', b'bootstrap failed')
+m = services.Launchd(VAULT, launch)
+file = m.plist('sync')
+for timeout, after in [(True, 0), (False, 0), (False, 1)]:
+    calls.clear()
+    try:
+        m.install('sync', sync, 'test')
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    else:
+        raise AssertionError('inconclusive bootstrap reported as success')
+    assert file.is_file() and 'bootout' not in calls, (timeout, after, calls)
+    assert services.plan(VAULT, m, 'sync', None, True)['action'] == 'remove'
+    file.unlink()
 ''')
 
     def test_unrelated_truncated_plist_does_not_block_plans_or_diagnosis(self):
@@ -283,7 +316,11 @@ engine.mkdir(parents=True)
 daemon_py.touch()
 for exe in ('python3.12', 'pythonw.exe', 'python.exe'):
     assert dc._daemon_argv(VAULT, exe, [exe, '-u', str(daemon_py), '--interval', '60'])
+for flags in (['-Xutf8'], ['-Wignore', '-IB'], ['-B', '-X', 'utf8', '-W', 'default'],
+              ['-bqPXutf8'], ['--check-hash-based-pycs', 'default', '--']):
+    assert dc._daemon_argv(VAULT, 'python', ['python', *flags, str(daemon_py)]), flags
 for argv in (['tail', '-f', str(daemon_py)], ['python', '-c', 'pass', str(daemon_py)],
+             ['python', '-Xutf8', '-Bc', 'pass', str(daemon_py)], ['python', '-mmain', str(daemon_py)],
              ['python', '-m', 'other', str(daemon_py)], ['python', 'reader.py', str(daemon_py)]):
     assert not dc._daemon_argv(VAULT, argv[0], argv)
 with mock.patch.object(psutil, 'Process') as process, mock.patch.object(dc.subprocess, 'run') as taskkill:
@@ -328,8 +365,9 @@ if os.name != 'nt':
     python.symlink_to(sys.executable)
 children = []
 try:
-    for args, folder in (([str(daemon_py)], root), ([str(reader), str(daemon_py)], root), ([str(daemon_py)], home)):
-        p = subprocess.Popen([str(python), *args], stdout=subprocess.PIPE,
+    for args, cwd, folder in (([str(daemon_py)], root, '.'), ([str(reader), str(daemon_py)], root, root),
+                              ([str(daemon_py)], home, '.'), ([str(daemon_py)], root, home)):
+        p = subprocess.Popen([str(python), *args], stdout=subprocess.PIPE, cwd=cwd,
                              env=dict(os.environ, OSK_VAULT_ROOT=str(folder)))
         children.append(p)
         assert p.stdout.readline().strip() == b'ready'
