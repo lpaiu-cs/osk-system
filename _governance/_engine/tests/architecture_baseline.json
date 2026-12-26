@@ -9,7 +9,7 @@
   "vault_unthreaded": 0,
   "broad_except": 0,
   "boundary_excepts": 42,
-  "isolated_excepts": 44,
+  "isolated_excepts": 45,
   "late_loads": 0,
   "harness_branches": 128
  },
@@ -52,7 +52,7 @@
   "osk.integration": 2,
   "osk.publish": 1,
   "osk.rechecks": 1,
-  "osk.response_growth": 2,
+  "osk.response_growth": 3,
   "osk.routing": 3,
   "osk.scope_memory": 1,
   "osk.signatures": 1,
@@ -80,7 +80,7 @@
   "osk.doctor": 8,
   "osk.evidence_migration": 1,
   "osk.growth": 3,
-  "osk.growth_daily": 7,
+  "osk.growth_daily": 4,
   "osk.harness.activation": 6,
   "osk.harness.runs": 2,
   "osk.integration": 6,
@@ -91,7 +91,7 @@
   "osk.setup": 12,
   "osk.transcripts": 11,
   "osk.worker_preflight": 9,
-  "osk.worker_usage": 6,
+  "osk.worker_usage": 9,
   "scripts.hooks.claude_session_start": 1
  }
 }

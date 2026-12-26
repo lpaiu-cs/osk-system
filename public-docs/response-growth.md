@@ -76,14 +76,39 @@ restores Stop scheduling without resetting review state. Authentication is check
 just before inference; failure there preserves the due Stop attempt for a later retry.
 `response_growth_route` exposes the selected mode and reason in integration status.
 
-The existing supervisor receives one Scope job including recovery instructions. It does
-not select another conversation or a Domain batch. Busy execution defers work; native
+The fork receives one Scope job including recovery instructions. Its snapshot contains
+only the original conversation. Busy execution defers work. Native
 IDs let a later Stop catch up. The daily run takes a conversation's finished turns once its oldest unreviewed
 request is twelve hours old, even while the conversation goes on, and reads just those turns from the transcript. A new turn
 or changed source metadata before launch refuses the fork without spending the Stop
 attempt, preserving the pending review; native trailer rows written after Stop do not. Source movement
 during execution also makes cumulative cache accounting unconfirmed. A harness upgrade
 can require updating the configured native CLI path.
+
+### Recovery of an overdue conversation (#653)
+
+After recording the original review and releasing its lock, the detached worker
+can start a separate subscription session in the vault. If this device has gone
+24 hours without a completed chat review, a new successful final answer before
+the ninth Stop also qualifies. These early checks scan at most hourly per harness.
+The worker uses the current verified CLI and model. It inherits neither chat's
+session. An old transcript's CLI version is irrelevant to this fresh session.
+
+Only other conversations from the same local vault and harness with a readable
+source and completed capture qualify. The daily twelve-hour rule applies. Old
+automatic Desktop exclusions and failed reviews take priority over deferred
+reviews, then short chats. Explicit off and in-session settings stop recovery.
+The worker rechecks the oldest pending turn under the shared execution lock
+before selecting up to nine turns. It runs no other queue. A normal receipt
+closes only the reviewed range.
+
+Codex and Claude Code share one extra attempt per rolling 24 hours per device
+and vault. OSK requires ordinary Codex allowance and both five-hour and weekly
+usage below 90%, or a Claude weekly reading below 90% from an unexpired window.
+Unknown limits stop recovery. A failed range waits two, four, then seven days.
+The local clock stores timestamps, outcomes and hashed retry keys. The existing
+growth ledger reports usage and results under `invocation=recovery`. This work
+does not count as a daily run or activate a second scheduler.
 
 ### Fork tool restriction (#85)
 

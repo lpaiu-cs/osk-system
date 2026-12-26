@@ -153,6 +153,11 @@ selected app. Background review is on by default for Claude Code, interactive
 Codex CLI, Codex Desktop and Antigravity (`agy` CLI). Keep the same options throughout,
 including `--no-fork` if the user chose in-session review.
 
+For Claude Code and Codex, explain that background reviews can also use the
+subscription for one overdue chat on this device every 24 hours per vault,
+up to nine turns. Choosing `--no-fork` disables that extra review. Periodic
+runs have their own setting.
+
 For an optional preview, run the command without `--apply`.
 
 ```bash

@@ -205,6 +205,13 @@ def codex_overrides(source: dict) -> list[str]:
     return [part for key, value in settings.items() for part in ('-c', key + '=' + _toml_value(value))] + _codex_hook_args()
 
 
+def codex_recovery_args(source: dict, python: str, server: str, root: str) -> list[str]:
+    """A standalone, read-only review with only the original device's vault MCP."""
+    config = {adapters.MCP_NAME: {'command': python, 'args': [server], 'env': {'OSK_VAULT_ROOT': root},
+                                  'default_tools_approval_mode': 'approve'}}
+    return [*codex_overrides(source), '-c', 'mcp_servers=' + _toml_value(config)]
+
+
 def _codex_hook_args() -> list[str]:
     return ['-c', 'features.hooks=true', '-c', 'hooks=' + _toml_value(CODEX_FORK_HOOKS)]
 

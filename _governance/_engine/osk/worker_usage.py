@@ -10,13 +10,15 @@ from pathlib import Path
 import re
 import subprocess
 import threading
-from . import harness as adapters, worker_preflight, worker_process
+import time
+from . import growth_ledger, harness as adapters, worker_preflight, worker_process
 from .vault import Vault
 
 
 PROVIDERS = ("codex", "claude")          # 선호 순서 — Codex 예산을 넘는 몫은 Claude가 맡는다
 
 
+REST_AT = 0.9  # 주간 사용률이 여기에 닿으면 정기 실행과 추가 대화 검토 모두 쉰다(#306).
 MISS_BELOW = 0.9                         # 적중률(캐시 읽기 ÷ 입력)이 이보다 낮은 요청이 미스다
 
 
@@ -79,6 +81,59 @@ def codex_limits(vault: Vault, executable: str, timeout: float = 30) -> dict:
             "ordinary": result.get("ordinaryUsageAllowed"), "credits": credits.get("balance"),
             "has_credits": credits.get("hasCredits"), "reached": snap.get("rateLimitReachedType"),
             "spend_control": snap.get("spendControlReached")}
+
+
+def claude_week(vault: Vault, rows: list[dict], now: float | None = None) -> float | None:
+    """Claude의 7일 사용률(0~1) — 가장 최근 Claude 실행(정기 묶음·대화 검토 fork) 출력의 한도 알림
+    (`rate_limit_event`의 `unifiedWindows.seven_day`)에서 읽는다. Claude에는 모델을 부르지 않는 조회가
+    없다. 그 창이 이미 새로 열렸거나 읽은 값이 없으면 None이다. 최근 Claude 실행 20개까지만 본다."""
+    now = time.time() if now is None else now
+    seen = 0
+    for r in reversed(rows):
+        if r.get("kind") != "run" or r.get("provider") != "claude" or not r.get("output"):
+            continue
+        seen += 1
+        for step in (r.get("followup"), r.get("retry"), r):
+            if not isinstance(step, dict) or not step.get("output"):
+                continue
+            try:
+                events = output_events(vault.root / step["output"] / "stdout.txt")
+            except OSError:
+                continue
+            for e in reversed(events):
+                week = ((e.get("rate_limit_info") or {}).get("unifiedWindows") or {}).get("seven_day") \
+                    if e.get("type") == "rate_limit_event" else None
+                if isinstance(week, dict) and isinstance(week.get("utilization"), (int, float)):
+                    return float(week["utilization"]) if (week.get("resetsAt") or 0) > now else None
+        if seen >= 20:
+            break
+    return None
+
+
+def pause_reason(vault: Vault, who: str, command: list[str], *, extra: bool = False) -> tuple[str | None, dict | None]:
+    """Use the same provider ceiling for daily batches and optional local recovery.
+    Recovery also needs positive evidence of remaining subscription allowance."""
+    if who == "codex":
+        checked = worker_process.check_command(vault, command, follow_desktop_update=not extra)
+        if not checked["ok"]:
+            return ("invalid_command" if extra else None), None
+        limits = codex_limits(vault, checked["executable"])
+        if limits["exhausted"]:
+            return ("exhausted" if limits["signal"] else "no_signal"), limits
+        if extra:
+            windows = [limits.get("weekly"), limits.get("five_hour")]
+            if (not limits["signal"] or limits.get("ordinary") is not True
+                    or any(type(w) not in (int, float) or not 0 <= w <= 100 for w in windows)):
+                return "no_signal", limits
+            if max(windows) >= REST_AT * 100:
+                return "rest", limits
+        return ("rest" if (limits.get("weekly") or 0) >= REST_AT * 100 else None), limits
+    if who == "claude":
+        used = claude_week(vault, growth_ledger.ledger_records(vault))
+        if extra and (used is None or not 0 <= used <= 1):
+            return "no_signal", None
+        return ("rest" if (used or 0) >= REST_AT else None), None
+    return ("no_signal" if extra else None), None
 
 
 def output_events(output: Path) -> list[dict]:

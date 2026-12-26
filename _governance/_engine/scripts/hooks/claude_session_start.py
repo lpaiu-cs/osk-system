@@ -751,7 +751,8 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
                                        "counters and pending reviews are unchanged.]")])
             return result([Block("route", "[osk conversation review — after every 9 Stop events for final answers, "
                                    "a fork running on your subscription reviews the original conversation "
-                                   "using the same harness and model. Check the results in integration "
+                                   f"using the same harness and model.{response_growth.recovery_notice(harness)} "
+                                   "Check the results in integration "
                                    "status.]"
                           if startup else "")])
         if selected["changed"] and selected.get("warning") == "cli_version":
