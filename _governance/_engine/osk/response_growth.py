@@ -19,7 +19,8 @@ from . import (core, growth, health_check, integration, transcripts, native_cli,
 from . import harness as adapters
 from ._portalock import lock_exclusive, unlock
 from .vault import Vault
-from . import worker_preflight, worker_usage
+from . import worker_preflight, worker_usage, review_recovery
+from .harness.base import engine_dir
 
 
 def config_path(vault: Vault) -> Path:
@@ -90,6 +91,13 @@ def _executable(entries: dict, harness: str) -> str | bool | None:
 def configured(vault: Vault, harness: str) -> str | bool | None:
     """The harness's fork CLI path; False when its review is turned off (`OFF`), None when unset."""
     return _executable(settings(vault), harness)
+
+
+def recovery_notice(harness: str) -> str:
+    if harness not in worker_usage.PROVIDERS:
+        return ''
+    return (' A separate subscription session may review one other overdue chat on this device '
+            'per 24 hours, up to 9 turns. See growth status.')
 
 
 def _own_profile(vault: Vault, path: str | None, harness: str, sid: str) -> dict | None:
@@ -436,6 +444,7 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
     if gated is not None:
         return gated
     # ponytail: one worker per conversation; missed Stops catch up by native IDs.
+    allow_recovery = False
     lock_path = conversation_state.state_path(vault, harness, sid).with_suffix('.growth.lock')
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open('a+b') as lock:
@@ -471,7 +480,12 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
                         state['response_growth'] = {'counter': 'finals', 'seen': source['finals'][:-1],
                                                     'count': 0, 'attempted_count': 0, 'history_baselined': True}
                         conversation_state.save_state(p, state)
+                    before = state['response_growth']['count']
                 clock = observe(vault, source)
+                allow_recovery = (clock['count'] > before and not captured.get('capture_pending')
+                                  and not captured.get('excluded')
+                                  and ('permission_mode' not in source
+                                       or env.get('permission_mode') == source['permission_mode']))
                 if not clock['due']:
                     result = {'ok': not bool(captured['capture_error']), 'state': 'not_due', **clock}
                 elif harness == 'claude' and env.get('permission_mode') != source.get('permission_mode'):
@@ -494,6 +508,15 @@ def process_stop(vault: Vault, env: dict, *, flush_timeout: float = 5) -> dict:
         state['response_growth_stop'] = {**{k: result[k] for k in ('ok', 'state', 'error') if k in result},
                                          'reviewed': _review_done(result)}
         conversation_state.save_state(p, state)
+    # Stop already returned to the app. No other conversation shares the fork,
+    # the triggering conversation's lock, or its result and failure counters.
+    completed = bool(result.get('scope_outcomes')) and _review_done(result)
+    if allow_recovery and (completed or result.get('state') == 'not_due' and result.get('ok')):
+        try:
+            review_recovery.consider(vault, source, completed, lambda: _recovery_worker(vault, source, executable),
+                                     lambda: configured(vault, harness) == executable)
+        except Exception as exc:  # 격리: 별도 복구의 실패는 이미 저장한 이 대화의 검토 결과를 바꾸지 않는다
+            print(f'OSK recovery skipped: {type(exc).__name__}', file=sys.stderr)
     return result
 
 
@@ -718,7 +741,16 @@ def attempt(vault: Vault, source: dict, job: dict, executable: str) -> dict:
     return result
 
 
-def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]:
+def _recovery_worker(vault: Vault, source: dict, executable: str) -> tuple[list[str], dict]:
+    """Verify the working subscription, then start fresh in this vault, with no parent ID."""
+    env = {**worker_preflight.subscription_env(), **runtime_env(source['harness'], source['conversation_id'])}
+    argv = command(vault, source, executable, env, recovery=True)
+    for key in ('CODEX_THREAD_ID', 'CODEX_VERSION', native_cli.DESKTOP_ENV, 'CLAUDE_CODE_SESSION_ID'):
+        env.pop(key, None)
+    return argv, env
+
+
+def command(vault: Vault, source: dict, executable: str, env: dict, *, recovery: bool = False) -> list[str]:
     """Fail closed before inference. Never fall back to API credentials or a cheaper model."""
     harness, sid = source['harness'], source['conversation_id']
     conversation_state.conversation_key(vault, harness, sid)
@@ -730,14 +762,31 @@ def command(vault: Vault, source: dict, executable: str, env: dict) -> list[str]
     model = source.get('model')
     if not worker_preflight.valid_source_model(model):
         raise ValueError('actual source model is unavailable')
+    if recovery:
+        # Also check provider, login and tool controls in the actual working
+        # directory. The old chat contributes no CLI, version, cwd or policy.
+        if harness not in worker_usage.PROVIDERS or worker_usage.provider([executable]) != harness:
+            raise ValueError('no verified recovery worker for this subscription')
+        fresh = worker_preflight.preflight(vault, {'harness': harness, 'cwd': str(vault.root)},
+                                            executable, env, require_version=False)
+        if fresh != executable:
+            raise ValueError('recovery executable changed during preflight')
+        server = str(engine_dir(vault) / 'mcp_server.py')
     if harness == 'antigravity':
         return [executable, '--input-format', 'stream-json', '--output-format', 'stream-json',
                 '--disable-slash-commands', '--model', model, '--settings', worker_preflight.AGY_FORK_SETTINGS]
     if harness == 'codex':
+        if recovery:
+            return [executable, 'exec', '--json', '--ignore-user-config', '--model', model,
+                    *worker_preflight.codex_recovery_args(source, sys.executable, server, str(vault.root)), '-']
         # Validated persistent fallback. The worker first tries an in-memory app-server
         # fork so retries and the scope brief can share the same child.
         return [executable, 'exec', 'fork', '--json', '--model', model,
                 *worker_preflight.codex_overrides(source), sid, '-']
+    if recovery:
+        argv = adapters.get(harness).growth_argv(executable, sys.executable, server, str(vault.root))
+        argv[argv.index('--settings') + 1] = worker_preflight.CLAUDE_FORK_SETTINGS
+        return [*argv, '--model', model]
     # Persist the forked Claude session briefly so preserved reviews can receive a Turn-2
     # scope_brief follow-up; growth.run cleans up the child fork transcript after the run.
     return [executable, '-p', '--resume', sid, '--fork-session',

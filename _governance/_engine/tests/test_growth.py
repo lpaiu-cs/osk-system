@@ -11,9 +11,10 @@ from growth_cases.rechecks import RecheckCases
 from growth_cases.packets import PacketCases
 from growth_cases.workers import WorkerCases
 from growth_cases.queues import QueueCases
+from growth_cases.recovery import RecoveryCases
 
 
-class GrowthTests(RecheckCases, PacketCases, WorkerCases, QueueCases, unittest.TestCase):
+class GrowthTests(RecheckCases, PacketCases, WorkerCases, QueueCases, RecoveryCases, unittest.TestCase):
 
     def check_case(self, source):
         with tempfile.TemporaryDirectory(prefix="osk-growth-test-") as sandbox:

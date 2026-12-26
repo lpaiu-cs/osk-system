@@ -29,11 +29,12 @@ from pathlib import Path
 import time
 
 from . import (core, growth, integration, growth_plan, growth_status, raw, transcripts, conversation_capture,
-               conversation_review, conversation_state, growth_ledger, person_setup, worker_process)
+               conversation_review, conversation_state, growth_ledger, person_setup)
 from . import harness as adapters
 from ._portalock import lock_exclusive
 from .vault import Vault
 from . import worker_usage
+from .worker_usage import claude_week
 
 DAY_SECONDS = 90 * 60                    # 하루 벽시계 예산; 작업 스케줄러 제한은 이것 + 30분이다
 SCOPE_ROUNDS = growth.SCOPE_ROUNDS_PER_JOB
@@ -47,7 +48,6 @@ QUEUES = {"scope": ("scope_jobs",), "light": LIGHT, "recheck": RECHECK}      # �
 BUSY_WAIT = max(a.fork_timeout for a in adapters.ADAPTERS if a.fork)
 BUSY_POLL = 60
 WEEK = 7                                 # D — 소진일에도 Claude로 대신 돌므로 매일 돈다
-REST_AT = 0.9                            # 공급자의 주간 사용률이 이 이상이면 쉰다(#306 D3)
 ITEM_FAULTS = 2                          # 진척 없이 항목 오류만 낸 묶음이 연달아 이만큼이면 그 큐를 멈춘다(#420)
 OLD_SHARE = 4                            # 오래된 대기는 4주에 나눠 갚는다
 LIMIT_FLOOR, LIMIT_BEFORE = 6, 3         # L의 하한, 첫 조정 전의 L(기존 --limit 3)
@@ -305,30 +305,6 @@ def _next_kind(done: dict, left: set, limit: int, last: str | None) -> str | Non
     return "recheck" if "recheck" in left and (kind is None or last != "recheck") else kind
 
 
-def claude_week(vault: Vault, rows: list[dict], now: float | None = None) -> float | None:
-    """Claude의 7일 사용률(0~1) — 가장 최근 Claude 실행(정기 묶음·대화 검토 fork) 출력의 한도 알림
-    (`rate_limit_event`의 `unifiedWindows.seven_day`)에서 읽는다. Claude에는 모델을 부르지 않는 조회가
-    없다. 그 창이 이미 새로 열렸거나 읽은 값이 없으면 None이다. 최근 Claude 실행 20개까지만 본다."""
-    now = time.time() if now is None else now
-    seen = 0
-    for r in reversed(rows):
-        if r.get("kind") != "run" or r.get("provider") != "claude" or not r.get("output"):
-            continue
-        seen += 1
-        try:
-            events = worker_usage.output_events(vault.root / r["output"] / "stdout.txt")
-        except OSError:
-            events = []
-        for e in reversed(events):
-            week = ((e.get("rate_limit_info") or {}).get("unifiedWindows") or {}).get("seven_day") \
-                if e.get("type") == "rate_limit_event" else None
-            if isinstance(week, dict) and isinstance(week.get("utilization"), (int, float)):
-                return float(week["utilization"]) if (week.get("resetsAt") or 0) > now else None
-        if seen >= 20:
-            break
-    return None
-
-
 def _choose(vault: Vault, commands: dict, off: dict) -> tuple[str | None, dict | None, dict]:
     """이 묶음의 공급자 — 선호 순서대로, 그날 막힌 공급자(`off`)·소진(신호 없음 포함)·주간 사용률이
     0.9에 닿은 공급자(`rest`)를 건너뛴다. Codex는 묶음마다 다시 조회하고, Claude는 최근 실행의 한도
@@ -338,18 +314,11 @@ def _choose(vault: Vault, commands: dict, off: dict) -> tuple[str | None, dict |
         if who in off:
             skipped[who] = off[who]
             continue
-        if who == "codex":
-            # 실행기가 띄울 바이너리로 묻는다 — Desktop이 갱신되면 명령 파일의 옛 경로는 지워진다.
-            # 쓸 수 없는 명령은 묻지 않는다: 그 묶음이 `invalid_command`로 알린다.
-            checked = worker_process.check_command(vault, commands[who])
-            if checked["ok"] and (limits := worker_usage.codex_limits(vault, checked["executable"]))["exhausted"]:
-                skipped[who] = "exhausted" if limits["signal"] else "no_signal"
-                continue
-            if checked["ok"] and (limits.get("weekly") or 0) >= REST_AT * 100:
-                skipped[who] = "rest"
-                continue
-        elif who == "claude" and (claude_week(vault, growth_ledger.ledger_records(vault)) or 0) >= REST_AT:
-            skipped[who] = "rest"
+        reason, snapshot = worker_usage.pause_reason(vault, who, commands[who])
+        if snapshot is not None:
+            limits = snapshot
+        if reason:
+            skipped[who] = reason
             continue
         return who, limits, skipped
     return None, limits, skipped

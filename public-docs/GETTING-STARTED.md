@@ -1048,6 +1048,15 @@ your **subscription** login. If the CLI is unavailable, signed out or fails the
 version or containment checks, reviews fall back to the session with a warning.
 Kiro and OpenCode also review inside the session.
 
+With background reviews enabled, Codex and Claude Code can use your subscription
+for **one more chat every 24 hours per vault on this device**. After a successful
+review, a fresh session can review up to nine turns from another chat in the
+same harness whose first pending request is at least 12 hours old. If no chat
+review has finished here in 24 hours, a successful answer in a short chat can
+also trigger this check. OSK skips this step when it cannot confirm available
+quota. See `growth status` for the result. Choosing `--no-fork` also disables
+these extra reviews.
+
 Setup does item 1 by default for Claude Code, Codex CLI, Codex Desktop and Antigravity.
 Specify the app with `--harness`. For example, to keep reviews in the session
 for Claude Code alone, run `setup.py --harness claude --apply --no-fork`.
