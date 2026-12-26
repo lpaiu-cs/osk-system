@@ -12,7 +12,6 @@ from pathlib import Path
 import queue
 import re
 import sys
-import time
 
 import vault_sync
 from mcp_process import Worker
@@ -100,18 +99,11 @@ def _python(root: Path) -> str:
     return str(python)
 
 
-def _receive(events, timeout=45, stopping=lambda: False):
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            _, data = events.get(timeout=1)
-            break
-        except queue.Empty:
-            now = time.monotonic()
-            if stopping():
-                deadline = min(deadline, now + 20)
-            if now >= deadline:
-                raise RuntimeError("Sync worker timed out")
+def _receive(events, timeout=None):
+    try:
+        _, data = events.get(timeout=timeout)
+    except queue.Empty:
+        raise RuntimeError("Sync worker timed out") from None
     if data is None:
         raise RuntimeError("Sync worker stopped without a result")
     return data
@@ -157,9 +149,12 @@ class Replacement:
             finally:
                 unlock_rw(lock)
 
-    def cycle(self, stopping) -> str:
+    def cycle(self) -> str:
+        """Wait for the whole cycle, also when the service is stopping. During a rebase the worker
+        holds this device's `.osk/` bytes only in memory: killing it would lose them. Each Git
+        command has its own timeout, and a worker that exits ends the wait."""
         self.child.send({"cycle": self.revision})
-        result = _receive(self.events, timeout=1800, stopping=stopping)
+        result = _receive(self.events)
         if not isinstance(result.get("status"), str):
             raise RuntimeError("Invalid sync worker response")
         return result["status"]

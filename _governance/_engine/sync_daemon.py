@@ -37,6 +37,7 @@ from osk.sync_status import lock_path as _lock_path, record as _record  # noqa: 
 from osk.vault import Vault  # noqa: E402
 
 _stop = False
+_OLD_ENGINE = "Remote sync paused — waiting for the updated engine"
 
 
 def _on_signal(signum, frame):
@@ -110,13 +111,11 @@ def _apply(root: Path, fetched: tuple[str, str | None] | None = None) -> tuple[s
             return "locked", None
         if (root / ".osk" / "txn" / "manifest.json").is_file():
             return "pending-txn", None
-        # A rejected push can lead to a second fetch inside this cycle.
-        # Do not let the old worker start another mutation after replacing itself.
-        if epoch.stale():
-            return "Remote sync paused — waiting for the updated engine", None
         # 로컬 복구 파일은 전송되지 않는다. 복원된 본문을 커밋하기 전에 출처 취소도 마친다.
         vault = Vault.open(root)
         if provenance.revert_plan_path(vault).exists():
+            if epoch.stale():
+                return _OLD_ENGINE, None
             provenance.finish_revert(vault)
         return _once_locked(root, fetched)
     finally:
@@ -269,6 +268,10 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
         return f"Could not ensure the required branch was checked out — sync skipped: {detail}", None
     if switched:
         print(f"sync: {detail}", file=sys.stderr)
+    # The engine to compare is the one on main. A rejected push can also lead to a second fetch inside
+    # this cycle: do not let the old worker start another mutation after replacing itself.
+    if epoch.stale():
+        return _OLD_ENGINE, None
     if fetched:
         try:
             _check_paths(root, *fetched)
@@ -367,6 +370,9 @@ def main():
     if os.environ.get("SYNC_ENABLED", "").lower() not in ("1", "true", "yes"):
         sys.exit("Sync disabled — set SYNC_ENABLED=1 to enable it explicitly (the template requires sync to "
                  "stay off if the key is missing)")
+    # A service manager can signal the worker too (systemd does). Both finish the cycle in progress.
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
     if a.worker:
         _serve(root)
         return
@@ -375,8 +381,6 @@ def main():
         lock_exclusive(lock, blocking=False)
     except OSError:
         sys.exit("sync_daemon is already running (singleton lock)")
-    signal.signal(signal.SIGTERM, _on_signal)
-    signal.signal(signal.SIGINT, _on_signal)
     if a.once:
         try:
             print(once(root))
@@ -394,12 +398,14 @@ def main():
                 if worker and worker.revision != disk:
                     worker.close()
                     worker = None
-                if worker is None and disk != epoch.loaded():
+                # Another branch can hold another engine. Let this process return to main first (`_once_locked`).
+                if (worker is None and disk != epoch.loaded()
+                        and vault_sync.current_branch(root) == vault_sync.SYNC_BRANCH):
                     worker = sync_worker.Replacement(Vault.open(root), disk)
                     print(f"Sync worker loaded engine {disk}", file=sys.stderr)
                 if _stop:
                     break
-                st = worker.cycle(lambda: _stop) if worker else once(root, report_errors=True)
+                st = worker.cycle() if worker else once(root, report_errors=True)
                 if not st.startswith("ok"):
                     print(f"Sync status: {st}", file=sys.stderr)
                 # Finish the captured push before handing over. Do not wait
