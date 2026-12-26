@@ -454,6 +454,11 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
             each = (argv if path == file else out["claude_command"].get("argv")
                     or json.loads(path.read_text(encoding="utf-8-sig")))
             checked = worker_process.check_command(vault, each)
+            if checked["ok"] and isinstance(manager, services.Launchd) and not os.path.dirname(each[0]):
+                scheduled = shutil.which(each[0], path=services.LAUNCHD_PATH)
+                if scheduled != checked["executable"]:
+                    checked = {"ok": False, "violations": [
+                        f"launchd cannot find the same {each[0]} on its PATH. Use an absolute executable path in {path}."]}
         except (OSError, ValueError) as e:
             checked = {"ok": False, "violations": [str(e)]}
         if checked["ok"]:
@@ -1033,16 +1038,16 @@ def _stop_daemon(vault: Vault) -> list[int]:
     """이 vault의 데몬을 멈춘다 — 작업 스케줄러의 작업은 데몬을 띄우고 끝나므로 작업을 지워도
     데몬은 남는다. 갱신과 같은 규율로 작업 트리 변경 잠금을 먼저 잡는다."""
     from ._portalock import unlock
-    pids = daemon_control.daemon_pids(vault)
-    if pids:
+    snapshot = daemon_control.daemon_processes(vault)
+    if snapshot:
         with open(daemon_control.sync_lock_path(vault), "w") as lock:
             daemon_control.lock_within(lock, 120, "Working tree modification lock has not cleared after more "
                                                   "than 2 minutes — retry shortly")
             try:
-                daemon_control.kill_processes(pids)
+                return daemon_control.kill_processes(snapshot, vault)
             finally:
                 unlock(lock)
-    return pids
+    return []
 
 
 def _write_targets(vault: Vault, part: dict, uninstall: bool) -> dict:

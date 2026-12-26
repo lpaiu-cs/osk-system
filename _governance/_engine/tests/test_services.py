@@ -27,6 +27,10 @@ growth_py, daemon_py = engine / 'scripts' / 'growth_run.py', engine / 'sync_daem
 calls = []
 def run(argv):
     calls.append(argv)
+    if argv[:2] == ['launchctl', 'print']:
+        label = argv[2].rsplit('/', 1)[-1]
+        if not (Path.home() / 'Library/LaunchAgents' / (label + '.plist')).exists():
+            return subprocess.CompletedProcess(argv, 113, b'', b'No such service')
     return subprocess.CompletedProcess(argv, 0, b'', b'')
 command_file = root / '.osk' / 'growth-command.json'
 growth = services.job(VAULT, 'growth', command_files=[command_file], at='07:30')
@@ -136,6 +140,247 @@ write(kiro.hook_files()[0], {'hooks': [{'trigger': kiro.events['stop'], 'disable
                                        'action': {'type': 'command', 'command': 'stop'}}]})
 assert kiro.registrations()[1][0]['disabled']
 ''')
+
+    def test_launchd_collisions_never_remove_or_overwrite_either_file(self):
+        self.check_case(r'''
+m = services.Launchd(VAULT, run)
+m.folder().mkdir(parents=True)
+target = m.plist('sync')
+own = plistlib.dumps(m.definition('sync', sync))
+foreign = plistlib.dumps({'Label': m.ident('sync'), 'ProgramArguments': ['/other/program']})
+target.write_bytes(own)
+approved = services.plan(VAULT, m, 'sync', None, True)
+for filename in ('a.plist', 'z.plist'):
+    other = target.with_name(filename)
+    other.write_bytes(foreign)
+    assert services.plan(VAULT, m, 'sync', sync, False)['action'] == 'error'
+    assert services.plan(VAULT, m, 'sync', None, True)['action'] == 'error'
+    assert not services.apply(VAULT, m, 'sync', None, approved, True, 'test')['ok']
+    assert target.read_bytes() == own and other.read_bytes() == foreign
+    other.unlink()
+target.unlink()
+add = services.plan(VAULT, m, 'sync', sync, False)
+for data in (plistlib.dumps({'Label': 'another.app'}), b'<?xml version="1.0"?><plist><dict>'):
+    target.write_bytes(data)
+    assert services.plan(VAULT, m, 'sync', sync, False)['action'] == 'error'
+    assert not services.apply(VAULT, m, 'sync', sync, add, False, 'test')['ok']
+    assert target.read_bytes() == data
+    target.unlink()
+assert calls == []
+''')
+
+    def test_launchd_does_not_claim_an_external_job_or_leave_a_failed_bootstrap_owned(self):
+        self.check_case(r'''
+def launch(argv):
+    calls.append(argv[1])
+    if argv[1] == 'print':
+        if replace and len(calls) == 3:
+            # At the second probe the bootstrap handle is closed even on Windows.
+            # Swap in a different file with identical bytes before the ownership check.
+            other = target.with_suffix('.other')
+            other.write_bytes(target.read_bytes())
+            replacement.append(other.stat())
+            other.replace(target)
+        return subprocess.CompletedProcess(argv, status, b'', b'')
+    assert argv[1] == 'bootstrap'
+    return subprocess.CompletedProcess(argv, 5, b'', b'bootstrap failed')
+m = services.Launchd(VAULT, launch)
+target = m.plist('sync')
+replacement = []
+for status, replace in [(0, False), (1, False), (113, False), (113, True)]:
+    calls.clear()
+    try:
+        m.install('sync', sync, 'test')
+    except OSError as exc:
+        if status == 113:
+            assert 'bootstrap failed' in str(exc), exc
+    else:
+        raise AssertionError('bootstrap was reported as successful')
+    assert calls == (['print', 'bootstrap', 'print'] if status == 113 else ['print']), calls
+    assert target.exists() == replace, (status, replace)
+    if replace:
+        assert os.path.samestat(target.stat(), replacement[0])
+    else:
+        assert services.plan(VAULT, m, 'sync', None, True)['action'] == 'absent'
+''')
+
+    def test_uncertain_bootstrap_keeps_the_registration_for_recovery(self):
+        self.check_case(r'''
+def launch(argv):
+    calls.append(argv[1])
+    if argv[1] == 'print':
+        status = 113 if len(calls) == 1 else after
+        return subprocess.CompletedProcess(argv, status, b'', b'')
+    assert argv[1] == 'bootstrap'
+    if timeout:
+        raise subprocess.TimeoutExpired(argv, 120)
+    return subprocess.CompletedProcess(argv, 5, b'', b'bootstrap failed')
+m = services.Launchd(VAULT, launch)
+file = m.plist('sync')
+for timeout, after in [(True, 0), (False, 0), (False, 1)]:
+    calls.clear()
+    try:
+        m.install('sync', sync, 'test')
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    else:
+        raise AssertionError('inconclusive bootstrap reported as success')
+    assert file.is_file() and 'bootout' not in calls, (timeout, after, calls)
+    assert services.plan(VAULT, m, 'sync', None, True)['action'] == 'remove'
+    file.unlink()
+''')
+
+    def test_unrelated_truncated_plist_does_not_block_plans_or_diagnosis(self):
+        self.check_case(r'''
+from osk import daemon_control, doctor
+from unittest import mock
+m = services.Launchd(VAULT, run)
+m.folder().mkdir(parents=True)
+broken = m.folder() / 'broken.plist'
+broken.write_bytes(b'<?xml version="1.0"?><plist><dict>')
+for kind, job in [('growth', growth), ('sync', sync)]:
+    plan = services.plan(VAULT, m, kind, job, False)
+    assert plan['action'] == 'add' and 'invalid' in plan['notes'][0], plan
+    assert services.plan(VAULT, m, kind, None, True)['action'] == 'absent'
+m.plist('sync').write_bytes(plistlib.dumps(m.definition('sync', sync)))
+with mock.patch.object(services, 'backend', return_value=m), mock.patch.object(daemon_control, 'daemon_pids', return_value=[]):
+    item, = doctor._daemon_items(VAULT)
+    assert 'Service registration' in item['detail'], item
+assert broken.exists()
+''')
+
+    def test_launchd_only_removes_after_bootout_or_confirmed_absence(self):
+        self.check_case(r'''
+def launch(argv):
+    status = 1 if argv[1] == 'bootout' else print_status
+    return subprocess.CompletedProcess(argv, status, b'', b'Operation not permitted')
+m = services.Launchd(VAULT, launch)
+m.folder().mkdir(parents=True)
+target = m.plist('sync')
+original = plistlib.dumps(m.definition('sync', sync))
+target.write_bytes(original)
+plan = services.plan(VAULT, m, 'sync', None, True)
+for print_status in (0, 1, 112):
+    try:
+        services.apply(VAULT, m, 'sync', None, plan, True, 'test')
+    except OSError as error:
+        assert 'Operation not permitted' in str(error), error
+    else:
+        raise AssertionError('bootout failure was reported as success')
+    assert target.read_bytes() == original
+print_status = 113
+assert services.apply(VAULT, m, 'sync', None, plan, True, 'test')['ok']
+assert not target.exists()
+# Another app replaces the file while launchctl is busy.
+target.write_bytes(original)
+def swap(argv):
+    target.write_bytes(b'changed')
+    return run(argv)
+m = services.Launchd(VAULT, swap)
+try:
+    services.apply(VAULT, m, 'sync', None, plan, True, 'test')
+except OSError:
+    assert target.read_bytes() == b'changed'
+else:
+    raise AssertionError('removed a different file after bootout')
+''')
+
+    @unittest.skipUnless(os.name == 'posix', 'launchd uses POSIX executable paths')
+    def test_schedule_checks_the_launchd_path_and_preserves_existing_command(self):
+        self.check_case(r'''
+from osk import setup
+m = services.Launchd(VAULT, run)
+executable = home / '.local' / 'bin' / 'test-osk-worker'
+executable.parent.mkdir(parents=True)
+executable.write_text('#!/bin/sh\nexit 0\n')
+executable.chmod(0o700)
+os.environ['PATH'] = str(executable.parent) + ':' + services.LAUNCHD_PATH
+command_file.parent.mkdir(parents=True)
+command_file.write_text(json.dumps([executable.name]))
+plan = setup._schedule(VAULT, m, None, '07:30', False)
+assert 'absolute' in plan['error'] and 'launchd' in plan['error'], plan
+assert json.loads(command_file.read_text()) == [executable.name]
+for command in (str(executable), 'sh'):
+    command_file.write_text(json.dumps([command]))
+    plan = setup._schedule(VAULT, m, None, '07:30', False)
+    assert plan['task']['action'] == 'add', plan
+assert not calls
+''')
+
+    def test_daemon_argv_and_pid_reuse(self):
+        self.check_case(r'''
+from unittest import mock
+import psutil
+from osk import daemon_control as dc
+engine.mkdir(parents=True)
+daemon_py.touch()
+for exe in ('python3.12', 'pythonw.exe', 'python.exe'):
+    assert dc._daemon_argv(VAULT, exe, [exe, '-u', str(daemon_py), '--interval', '60'])
+for flags in (['-Xutf8'], ['-Wignore', '-IB'], ['-B', '-X', 'utf8', '-W', 'default'],
+              ['-bqPXutf8'], ['--check-hash-based-pycs', 'default', '--']):
+    assert dc._daemon_argv(VAULT, 'python', ['python', *flags, str(daemon_py)]), flags
+for argv in (['tail', '-f', str(daemon_py)], ['python', '-c', 'pass', str(daemon_py)],
+             ['python', '-Xutf8', '-Bc', 'pass', str(daemon_py)], ['python', '-mmain', str(daemon_py)],
+             ['python', '-m', 'other', str(daemon_py)], ['python', 'reader.py', str(daemon_py)]):
+    assert not dc._daemon_argv(VAULT, argv[0], argv)
+with mock.patch.object(psutil, 'Process') as process, mock.patch.object(dc.subprocess, 'run') as taskkill:
+    proc = process.return_value
+    proc.exe.return_value = sys.executable
+    proc.cmdline.return_value = [sys.executable, str(daemon_py)]
+    proc.create_time.return_value = 200.
+    assert dc.kill_processes({123: 100.}, VAULT) == []
+    proc.cmdline.return_value = [sys.executable, 'other.py', str(daemon_py)]
+    assert dc.kill_processes({123: 200.}, VAULT) == []
+    proc.kill.assert_not_called()
+    taskkill.assert_not_called()
+    proc.cmdline.return_value = [sys.executable, str(daemon_py)]
+    proc.environ.return_value = {}
+    with mock.patch.object(dc, 'os') as win:
+        win.name = 'nt'
+        taskkill.return_value.returncode = 0
+        assert dc.kill_processes({123: 200.}, VAULT) == [123]
+        assert taskkill.call_args.args[0] == ['taskkill', '/PID', '123', '/T', '/F']
+        taskkill.return_value.returncode = 1
+        try:
+            dc.kill_processes({123: 200.}, VAULT)
+        except OSError:
+            pass
+        else:
+            raise AssertionError('taskkill failure was reported as success')
+''')
+
+    def test_real_daemon_detection_ignores_readers_and_locale(self):
+        self.check_case(r'''
+from osk import daemon_control as dc
+from unittest import mock
+import unicodedata
+engine.mkdir(parents=True)
+daemon_py.write_text("import time\nprint('ready', flush=True)\ntime.sleep(60)\n")
+reader = root / 'reader.py'
+reader.write_text(daemon_py.read_text())
+python = Path(sys._base_executable)
+if os.name != 'nt':
+    python = root / '.venv/bin/python'
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+children = []
+try:
+    for args, cwd, folder in (([str(daemon_py)], root, '.'), ([str(reader), str(daemon_py)], root, root),
+                              ([str(daemon_py)], home, '.'), ([str(daemon_py)], root, home)):
+        p = subprocess.Popen([str(python), *args], stdout=subprocess.PIPE, cwd=cwd,
+                             env=dict(os.environ, OSK_VAULT_ROOT=str(folder)))
+        children.append(p)
+        assert p.stdout.readline().strip() == b'ready'
+    for alias in (root, root.with_name(root.name.upper()), root.with_name(unicodedata.normalize('NFD', root.name))):
+        if alias.exists() and alias.samefile(root):
+            with mock.patch.dict(os.environ, LC_ALL='C', LANG='C'):
+                assert dc.daemon_pids(Vault.open(alias), checked=True) == [children[0].pid]
+finally:
+    for p in children:
+        if p.poll() is None:
+            p.terminate()
+        p.wait(timeout=15)
+''', vault='Mac 백업')
 
     def test_launchd_latest_local_slot_excludes_the_time_before_registration(self):
         self.check_case(r'''
@@ -385,7 +630,8 @@ def manager(argv):
     elif verb == 'is-enabled':
         return subprocess.CompletedProcess(argv, 0 if argv[-1] in enabled else 1, b'', b'')
     elif verb in ('is-active', 'print'):
-        return subprocess.CompletedProcess(argv, 0 if argv[-1].rsplit('/', 1)[-1] in running else 1, b'', b'')
+        missing = 113 if verb == 'print' else 1
+        return subprocess.CompletedProcess(argv, 0 if argv[-1].rsplit('/', 1)[-1] in running else missing, b'', b'')
     return subprocess.CompletedProcess(argv, 0, b'', b'')
 for m, kind in ((services.Systemd(VAULT, manager), 'growth'), (services.Launchd(VAULT, manager), 'sync')):
     job = growth if kind == 'growth' else sync
@@ -397,10 +643,14 @@ for m, kind in ((services.Systemd(VAULT, manager), 'growth'), (services.Launchd(
         pass
     if kind == 'growth':      # the timer is linked though its start failed
         assert m._ok(['systemctl', '--user', 'is-enabled', m.ident(kind) + '.timer'])
-    # The definition is on disk but not running: the next run retries instead of `keep`.
-    assert any(e['name'] == m.ident(kind) for e in m.entries())
+    # systemd leaves its unit enabled. A failed bootstrap cleans up only the new plist.
     p = services.plan(VAULT, m, kind, job, False)
-    assert (p['action'], p['remove']) == ('replace', [m.ident(kind)]), p
+    if kind == 'growth':
+        assert any(e['name'] == m.ident(kind) for e in m.entries())
+        assert (p['action'], p['remove']) == ('replace', [m.ident(kind)]), p
+    else:
+        assert 'bootstrap' not in failing and not m.plist(kind).exists()
+        assert p['action'] == 'add' and 'remove' not in p, p
     assert services.apply(VAULT, m, kind, job, p, False, '20260927-090001')['ok']
     assert services.plan(VAULT, m, kind, job, False)['action'] == 'keep'
 # Without a service manager nothing can be registered, and nothing needs removing.
