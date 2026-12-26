@@ -12,7 +12,7 @@ import hashlib, os, subprocess, sys, tempfile, time
 from pathlib import Path
 from unittest import mock
 
-from regression.support import check, ENGINE, FAIL, PASS, SKIP, skip
+from regression.support import check, ENGINE, FAIL, PASS, RUN_TMP, SKIP, skip
 
 
 SUITE_SKIP = 77     # 격리 수트가 "환경 때문에 돌지 못했다"를 알리는 종료 코드
@@ -132,6 +132,7 @@ def matrix_parts(shard=None):
 
 
 TOOK = {}   # 이 실행에서 실제로 돈 단위와 걸린 초 — 러너의 끝 점검과 요약이 읽는다
+CAPTURE_TMP = RUN_TMP / "capture"
 
 
 def took(unit, seconds):
@@ -151,6 +152,11 @@ def _suite(label, name, timeout=180, *, required=False, parts=None):
         return
     began = time.monotonic()
     try:
+        if name == "test_integration.py":
+            # 포착 기록은 부모가 끝 점검에서 확인한 뒤 지운다. private_tmp가 자식 종료 때
+            # 먼저 지우지 않도록 이 수트만 쓸 빈 폴더를 부모가 맡는다.
+            CAPTURE_TMP.mkdir(exist_ok=True)
+            env = {**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP", "OSK_TEST_TMP"), str(CAPTURE_TMP))}
         proc = subprocess.run([sys.executable, "-B", str(ENGINE / "tests" / name)],
                               capture_output=True, timeout=timeout,
                               stdin=subprocess.DEVNULL, env=env)

@@ -9,10 +9,10 @@
 샤드(CI): OSK_REGRESSION_SHARD=k/n — 전체를 겹치지 않는 n몫으로 나눠 k번째만 돈다(regression/suites.py).
 """
 from __future__ import annotations
-import hashlib, json, sys, time, traceback
+import json, sys, time, traceback
 from pathlib import Path
 
-from regression.support import check, FAIL, _LEAK_BEFORE, MINI, PASS, REAL_TMP, ROOT, RUN_TMP, SKIP, _TMP
+from regression.support import check, FAIL, _LEAK_BEFORE, MINI, PASS, REAL_TMP, SKIP, _TMP
 from regression.ledger import (
     test_anchor_no_order_fallback, test_case_procedure, test_conflict_candidates, test_conflicts_open_case_path, test_conflicts_semantics,
     test_cycle_normalization, test_fingerprint_move, test_fork_failclosed_and_reseal,
@@ -272,8 +272,7 @@ if __name__ == "__main__":
     # 디렉터리에 쌓인다(2026-09-24 실측). 격리 수트(자식)의 상태가 실행 자리에
     # 모였는가(돌림이 통째로 빠짐)와, 이 실행의 vault를 가리키는 상태가 실 임시
     # 디렉터리에 새로 생겼는가(일부 우회)를 함께 본다.
-    mini = f"osk-integration-{hashlib.sha256(str(ROOT).encode()).hexdigest()[:16]}-"
-    caught = [p for p in RUN_TMP.glob("osk-integration-*.json") if not p.name.startswith(mini)]
+    caught = list(suites.CAPTURE_TMP.glob("osk-integration-*.json"))
     run_root = Path(_TMP.name).resolve()
     try:
         _TMP.cleanup()
