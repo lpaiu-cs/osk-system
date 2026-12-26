@@ -1,37 +1,29 @@
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.ko.md">한국어</a> · <strong>简体中文</strong>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="public-docs/assets/readme/hero.zh-CN.dark.svg">
+    <img src="public-docs/assets/readme/hero.zh-CN.light.svg" alt="osk-system — 让对话沉淀为知识。" width="100%">
+  </picture>
 </p>
 
 <p align="center">
-  <img src="public-docs/assets/readme/hero.svg" alt="osk-system — 让对话沉淀为知识。" width="100%">
+  换用其他智能体，之前的决策和理由也会延续下来。<br>
+  依据有变时，OSK 会提示哪些决策需要复核。记忆以 Markdown 文件保存在本机。
 </p>
 
 <p align="center">
-  <strong>让对话沉淀为知识。</strong><br>
-  OSK 用本地 Markdown 文件保存记忆，把你和智能体的对话整理成有出处、相互关联的笔记，供下次工作时查用。
-</p>
-
-<p align="center">
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-18232d?style=for-the-badge&amp;logo=python&amp;logoColor=efc875" alt="Python"></a>
-  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-18232d?style=for-the-badge&amp;logo=modelcontextprotocol&amp;logoColor=ffffff" alt="Model Context Protocol"></a>
-  <a href="https://daringfireball.net/projects/markdown/"><img src="https://img.shields.io/badge/Markdown-18232d?style=for-the-badge&amp;logo=markdown&amp;logoColor=ffffff" alt="Markdown"></a>
-  <a href="https://obsidian.md/"><img src="https://img.shields.io/badge/Obsidian-18232d?style=for-the-badge&amp;logo=obsidian&amp;logoColor=b6a0ef" alt="Obsidian"></a>
-  <a href="https://git-scm.com/"><img src="https://img.shields.io/badge/Git-18232d?style=for-the-badge&amp;logo=git&amp;logoColor=f08d75" alt="Git"></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/lpaiu-cs/osk-system/releases"><img src="https://img.shields.io/github/v/release/lpaiu-cs/osk-system?style=flat-square&amp;color=9bd8c4&amp;labelColor=18232d" alt="最新版本"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e8c47c?style=flat-square&amp;labelColor=18232d" alt="MIT 许可证"></a>
-  <img src="https://img.shields.io/badge/data-local%20files-9bd8c4?style=flat-square&amp;labelColor=18232d" alt="数据保存在本地文件中">
+  <a href="https://github.com/lpaiu-cs/osk-system/releases"><img src="https://img.shields.io/github/v/release/lpaiu-cs/osk-system?style=flat-square&amp;color=7fe3c4&amp;labelColor=2b2452" alt="最新版本"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ffcb45?style=flat-square&amp;labelColor=2b2452" alt="MIT 许可证"></a>
 </p>
 
 <p align="center">
   <a href="#快速上手">快速上手</a> ·
-  <a href="#保存下来的笔记是什么样的">存储示例</a> ·
   <a href="#知识如何积累">工作原理</a> ·
-  <a href="#基准测试与实测数据">基准测试</a> ·
   <a href="#支持的智能体与技术栈">支持的智能体</a> ·
-  <a href="#治理机制">治理与文档</a>
+  <a href="#治理文档与使用指南">文档</a>
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.ko.md">한국어</a> · <strong>简体中文</strong>
 </p>
 
 ---

@@ -1,37 +1,29 @@
 <p align="center">
-  <strong>English</strong> · <a href="README.ko.md">한국어</a> · <a href="README.zh-CN.md">简体中文</a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="public-docs/assets/readme/hero.en.dark.svg">
+    <img src="public-docs/assets/readme/hero.en.light.svg" alt="osk-system — Let your sessions grow into knowledge." width="100%">
+  </picture>
 </p>
 
 <p align="center">
-  <img src="public-docs/assets/readme/hero.svg" alt="osk-system — Let your sessions grow into knowledge." width="100%">
+  Switch agents and your past decisions come along, with the reasons behind them.<br>
+  When a source changes, OSK flags the decisions to revisit. Your memory stays in Markdown files on your device.
 </p>
 
 <p align="center">
-  <strong>Let your sessions grow into knowledge.</strong><br>
-  A local Markdown memory for your agents. Conversations become linked notes with sources, ready for the next time you need them.
-</p>
-
-<p align="center">
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-18232d?style=for-the-badge&amp;logo=python&amp;logoColor=efc875" alt="Python"></a>
-  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-18232d?style=for-the-badge&amp;logo=modelcontextprotocol&amp;logoColor=ffffff" alt="Model Context Protocol"></a>
-  <a href="https://daringfireball.net/projects/markdown/"><img src="https://img.shields.io/badge/Markdown-18232d?style=for-the-badge&amp;logo=markdown&amp;logoColor=ffffff" alt="Markdown"></a>
-  <a href="https://obsidian.md/"><img src="https://img.shields.io/badge/Obsidian-18232d?style=for-the-badge&amp;logo=obsidian&amp;logoColor=b6a0ef" alt="Obsidian"></a>
-  <a href="https://git-scm.com/"><img src="https://img.shields.io/badge/Git-18232d?style=for-the-badge&amp;logo=git&amp;logoColor=f08d75" alt="Git"></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/lpaiu-cs/osk-system/releases"><img src="https://img.shields.io/github/v/release/lpaiu-cs/osk-system?style=flat-square&amp;color=9bd8c4&amp;labelColor=18232d" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e8c47c?style=flat-square&amp;labelColor=18232d" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/data-local%20files-9bd8c4?style=flat-square&amp;labelColor=18232d" alt="Stored in local files">
+  <a href="https://github.com/lpaiu-cs/osk-system/releases"><img src="https://img.shields.io/github/v/release/lpaiu-cs/osk-system?style=flat-square&amp;color=7fe3c4&amp;labelColor=2b2452" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ffcb45?style=flat-square&amp;labelColor=2b2452" alt="MIT license"></a>
 </p>
 
 <p align="center">
   <a href="#getting-started">Getting started</a> ·
-  <a href="#what-gets-saved">Storage</a> ·
   <a href="#how-knowledge-grows">How it works</a> ·
-  <a href="#benchmarks-and-measurements">Benchmarks</a> ·
   <a href="#supported-agents-and-tools">Supported agents</a> ·
-  <a href="#governance">Governance and docs</a>
+  <a href="#governing-documents-and-guides">Docs</a>
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README.ko.md">한국어</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 ---
