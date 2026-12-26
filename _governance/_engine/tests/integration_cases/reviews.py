@@ -332,7 +332,6 @@ class ReviewCases:
         own_digest = hashlib.sha256((str(VAULT.root) + "\0" + foreign_key).encode()).hexdigest()
         foreign_path = own_path.with_name(own_path.name.replace(own_digest, digest))
         self.assertNotEqual(foreign_path, D._job_path(VAULT, foreign_key))
-        self.addCleanup(foreign_path.unlink, missing_ok=True)
         nodefile.write_file(foreign_path, json.dumps(foreign).encode())
         found = D.discover(VAULT, own["pending_refs"])
         self.assertEqual([proof["key"] for proof in found["proofs"]], [key])
@@ -426,7 +425,6 @@ class ReviewCases:
         write.update_node(VAULT, saved["id"], body="A later writer changed this decision.",
                           expect_hash=saved["new_hash"])
         damaged = D._job_path(VAULT, self.sid + "-damaged")
-        self.addCleanup(damaged.unlink, missing_ok=True)
         nodefile.write_file(damaged, b"{bad-json")
         prompt = it.prompt(VAULT, "claude", self.sid)
         self.assertEqual(prompt["previous_distillations"], [])
@@ -462,7 +460,6 @@ class ReviewCases:
         late = conversation_cite.cite(VAULT, conversation, turn="aaaaaaaa-4")
         self.assertEqual(late["turn"], "aaaaaaaa-4-turn")
         key = self.sid + "-late"
-        self.addCleanup(D._job_path(VAULT, key).unlink, missing_ok=True)
         D.create_node(VAULT, {"key": key, "sources": [late["round_ref"]], "hub": "W1"}, title=self.sid,
                       summary="a later turn", body=evidenced("Knowledge from the latest turn.", late["round_ref"]),
                       drafter="test-model",
@@ -684,7 +681,6 @@ class ReviewCases:
 
     def test_no_value_closes_only_the_judged_turns_and_a_new_turn_reopens(self):
         key = self.sid + "-key"
-        self.forget(self.sid)
         self.transcript(claude_round(self.sid, 1))
         st = conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), key)
         done = conversation_review.acknowledge(VAULT, "claude", self.sid, st["through"], "no_value", "a one-off question")
@@ -709,7 +705,6 @@ class ReviewCases:
             path.write_text("".join(json.dumps(r) + "\n" for r in stamped(claude_round(sid, 1), at)),
                             encoding="utf-8")
             talks[name] = sid, path, conversation_capture.capture(VAULT, "claude", sid, str(path), "capture-tests")
-            self.forget(sid)
         sid, path, st = talks["reopened"]
         conversation_review.acknowledge(VAULT, "claude", sid, st["through"], "no_value", "fixture turn")
         path.write_text("".join(json.dumps(r) + "\n" for r in stamped(

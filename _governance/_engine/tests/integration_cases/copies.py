@@ -797,7 +797,6 @@ class CopyCases:
         # another conversation, catchup closes them without spawning a worker — whether they sit
         # at the leading prefix or in the middle after unique unreviewed turns.
         parent, child_lead, child_mid = self.sid + "-orig", self.sid + "-lead", self.sid + "-mid"
-        self.forget(parent, child_lead, child_mid)
         stamp_uuids = lambda owner, rows: [
             dict(r, uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, owner + r["uuid"]))) if "uuid" in r else dict(r)
             for r in rows]
@@ -863,7 +862,6 @@ class CopyCases:
 
         # A turn currently open in repair_pending is NOT treated as already reviewed for another conversation.
         p_rep, c_rep = self.sid + "-repp", self.sid + "-repc"
-        self.forget(p_rep, c_rep)
         tr_head = stamp_uuids(self.sid + "-srh", stamped(claude_round(p_rep, 98), old - 5))
         tr = stamp_uuids(self.sid + "-sr", stamped(claude_round(p_rep, 1), old))
         pp, pc = Path(TMP.name) / f"{p_rep}.jsonl", Path(TMP.name) / f"{c_rep}.jsonl"
@@ -884,7 +882,6 @@ class CopyCases:
         # #442 PR review P2 #3: Scope boundary — a turn closed in W1 (or unlanded) must NOT auto-close
         # a fork explicitly landed in another scope (Capture), whereas an unlanded target DOES close.
         s_w1, s_cap, s_unlanded = self.sid + "-sw1", self.sid + "-scap", self.sid + "-sunl"
-        self.forget(s_w1, s_cap, s_unlanded)
         ts_head = stamp_uuids(self.sid + "-sh", stamped(claude_round(s_w1, 95), old - 5))
         ts_shared = stamp_uuids(self.sid + "-ss", stamped(claude_round(s_w1, 96), old))
         ts_uhead = stamp_uuids(self.sid + "-suh", stamped(claude_round(s_unlanded, 97), old - 5))
@@ -927,7 +924,6 @@ class CopyCases:
         # deduped_refs binds each entry to the deduplicated turn hash so changed words are never skipped.
         at = time.time() - 2 * 86400
         rw_parent, rw_path, rw_orig = self.fork(at, at + 100)
-        self.forget(rw_parent, self.sid + "-r")
         with conversation_state.state_lock(VAULT, "claude", rw_parent) as lp:
             srw = conversation_state.load_state(VAULT, lp, "claude", rw_parent)
             dropped_ref = srw["rounds"][1]["ref"]

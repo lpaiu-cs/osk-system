@@ -124,7 +124,6 @@ class LandingCases:
 
     def test_an_unlanded_conversation_is_tracked_and_its_first_citation_lands_it(self):
         key = self.sid + "-key"
-        self.forget(self.sid)
         self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2))
         st = conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), key)
         self.assertTrue(st["ok"], st)
@@ -225,7 +224,6 @@ class LandingCases:
             # The MCP process may run in .gemini/config while the project is Documents/config.
             self.assertEqual(write.resolve_session(VAULT, "config"), "Capture")
             st = conversation_capture.hook_land(VAULT, harness.normalize({**given, "workspacePaths": []}), key)
-            self.addCleanup(conversation_state.state_path(VAULT, "antigravity", self.sid).unlink, missing_ok=True)
             self.assertTrue(st["workspace"]["no_project"], st)
             self.assertIsNone(st["space"])
 
@@ -261,7 +259,6 @@ class LandingCases:
             with self.subTest(case=case):
                 sid = self.sid + case
                 path = conversation_state.state_path(VAULT, "antigravity", sid)
-                self.addCleanup(path.unlink, missing_ok=True)
                 env = {"harness": "antigravity", "session_id": sid, "transcript_path": str(self.path)}
                 first = conversation_capture.hook_land(VAULT, {**env, "space": selected}, "config")
                 self.assertEqual(first["space"], selected or primary)
@@ -280,7 +277,6 @@ class LandingCases:
 
     def test_catchup_does_not_turn_an_automatic_landing_into_an_explicit_choice(self):
         from osk import workspaces
-        self.forget(self.sid)
         self.transcript(claude_round(self.sid, 1, finished=False))
         self.assertEqual(self.capture()["space"], "00_Scope/Capture")
         self.transcript(claude_round(self.sid, 1))
@@ -293,7 +289,6 @@ class LandingCases:
 
     def test_no_project_capture_survives_detached_worker_and_resumed_chat(self):
         from osk import workspaces
-        self.forget(self.sid)
         home = Path(TMP.name) / self.sid
         home.mkdir()
         self.transcript([{**r, "cwd": str(home)} for r in claude_round(self.sid, 1)])
@@ -322,7 +317,6 @@ class LandingCases:
             path = Path(TMP.name) / f"{sid}.jsonl"
             path.write_text("".join(json.dumps({**r, "cwd": str(cwd), "version": version}) + "\n"
                                     for r in claude_round(sid, 1)), encoding="utf-8")
-            self.forget(sid)
             return conversation_capture.capture(VAULT, "claude", sid, str(path), key)
 
         # The key also names an ordinary scope elsewhere: a binding made before the rule, or a
@@ -481,7 +475,6 @@ class LandingCases:
         cwd = root / "silver-gravity"
         cwd.mkdir(parents=True)
         parent = self.sid + "-parent"
-        self.forget(parent, self.sid)
         rows = [{**r, "cwd": str(cwd)} for r in claude_round(parent, 1)]
         rows[0]["uuid"] = str(uuid.uuid4())
         self.transcript(rows)
@@ -509,7 +502,6 @@ class LandingCases:
         cwd.mkdir(parents=True)
         write.bind_session(VAULT, "amber-quartz", "W1", "a repository key of the same name")
         parent = self.sid + "-parent"
-        self.forget(parent, self.sid)
         rows = [{**r, "cwd": str(cwd)} for r in claude_round(parent, 1)]
         rows[0]["uuid"] = str(uuid.uuid4())
         self.transcript(rows)
@@ -524,7 +516,6 @@ class LandingCases:
     def test_a_person_only_conversation_cites_and_distills_into_person_space(self):
         from osk import distillation
         key = self.sid + "-key"
-        self.forget(self.sid)
         self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2))
         conversation_capture.capture(VAULT, "claude", self.sid, str(self.path), key)
         cited = conversation_cite.cite(VAULT, f"claude/{self.sid}", quote="question 1")

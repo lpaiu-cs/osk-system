@@ -1,7 +1,7 @@
 """성장 실행의 수트의 한 갈래: 무엇을 고르는가 — 큐의 차례와 예산.
 
 `tests/test_growth.py`의 `GrowthTests`가 이 클래스를 이어받아 한 클래스로 돈다. 따로 돌리는 파일이 아니다."""
-
+from growth_cases.support import on_every_system
 
 
 class QueueCases:
@@ -107,6 +107,7 @@ class QueueCases:
             assert daily['work_order'][0]['queue'] == growth_ledger.QUEUES[0], daily
         """)
 
+    @on_every_system
     def test_eviction_settlement_needs_review_and_deferred_returns_to_queue(self):
         for deferred in (True, False):
             self.check_case("""
@@ -157,6 +158,7 @@ class QueueCases:
                 assert growth_reviews.checkpoint(VAULT, packet)['ok']
             """.replace('DEFERRED_CASE', repr(deferred)))
 
+    @on_every_system
     def test_unfinished_organization_is_remaining_work_not_a_failed_run(self):
         # read: whether the worker checked units. Checked units shrink what is left; a deferral without
         # them leaves it as it was.
@@ -620,6 +622,7 @@ class QueueCases:
             assert json.loads(plan)['scope_jobs'][0]['hub_tree'] == tree
         """)
 
+    @on_every_system
     def test_every_queue_and_its_later_candidate_get_turns_while_nothing_completes(self):
         self.check_case("""
             import os, subprocess, time

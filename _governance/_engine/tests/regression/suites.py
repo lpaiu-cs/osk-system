@@ -6,9 +6,12 @@
 CI가 한 기기의 수트를 러너 여럿에 나눠 돌린다. 나누는 단위는 프로세스 안 시험(`IN_PROCESS`)과 거기서 뗀
 갈래(`LANES`), 그리고 격리 수트 하나하나다. 전 셀(`OSK_MATRIX=full`) 업그레이드 행렬만은 한 단위가
 아니라 몫(`matrix_split`)이 저마다 단위이고, 샤드는 받은 몫의 칸을 `OSK_MATRIX_SHARD`로 한 번에 돈다.
-값이 없으면 지금처럼 전부 돈다."""
+값이 없으면 지금처럼 전부 돈다.
+
+범위: `OSK_REGRESSION_SCOPE=system`이면 OS에 따라 달라질 수 있는 것만 돈다 — `PORTABLE`을 건너뛰고, 업그레이드 행렬은
+출발판과 폴더 형식을 한 번씩만 거친다. CI의 Windows와 macOS가 쓴다. Ubuntu와 개발 기기는 전부 돈다."""
 from __future__ import annotations
-import hashlib, os, subprocess, sys, tempfile, time
+import contextlib, hashlib, math, os, subprocess, sys, tempfile, time
 from pathlib import Path
 from unittest import mock
 
@@ -18,9 +21,10 @@ from regression.support import check, ENGINE, FAIL, PASS, RUN_TMP, SKIP, skip
 SUITE_SKIP = 77     # 격리 수트가 "환경 때문에 돌지 못했다"를 알리는 종료 코드
 IN_PROCESS = "프로세스 안 시험"
 MATRIX = "test_upgrade_matrix.py"
-# 전 셀 행렬을 나누는 몫의 수(상한). 샤드 수보다 잘게 나눠야 다른 단위와 무게를 맞출 수 있다 — 무거운 격리
-# 수트를 받은 샤드는 행렬을 덜 받는다. 돌 칸이 이보다 적으면 칸 수만큼만 나눈다(`matrix_split`).
-MATRIX_PARTS = 20
+ADVERSARIAL = "test_adversarial.py"
+# 전 셀 행렬의 몫 하나에 드는 칸의 수. 행렬은 이만큼을 한꺼번에 돌고(`OSK_MATRIX_JOBS`의 기본값), 칸 하나를 혼자 돌 때나
+# 여럿을 함께 돌 때나 걸리는 시간이 비슷하다. 더 잘게 나누면 러너만 더 쓰고 빨라지지 않는다.
+MATRIX_CELLS_AT_ONCE = 4
 
 # 프로세스 안 시험에서 떼어 따로 배분하는 갈래(시험 모듈 → 단위 이름). 프로세스 안 시험은 mini-vault 하나를
 # 차례로 쓰므로 아무 갈래나 뗄 수는 없다. 여기 셋은 무겁고(합쳐 프로세스 안 시험의 70%), 새 mini-vault에서
@@ -34,37 +38,50 @@ LANES = {
 }
 
 
+# OS가 달라도 결과가 같은 수트. 노드·대장·대기열의 판정만 보거나, 소스만 읽거나, ubuntu-latest에서만 도는 발행 단계를
+# 본다. 프로세스의 띄우기·실패·멈추기나 잠금·경로·git을 보는 시험은 넣지 않는다 — 그런 경우가 섞이면 그것만 다른 파일이
+# 돈다(`test_growth_workers.py`).
+PORTABLE = ("test_growth.py", "test_distillation.py", "test_review_cadence.py", "test_architecture.py",
+            "test_release_workflow.py")
+
+
+def system_only():
+    """OS에 따라 달라질 수 있는 것만 도는 실행인가."""
+    return os.environ.get("OSK_REGRESSION_SCOPE") == "system"
+
+
 def lane(fn):
     """프로세스 안 시험 함수가 속한 배분 단위."""
     return LANES.get(fn.__module__, IN_PROCESS)
 
 
-# 샤드 배분의 무게 — 단위마다 (Windows, macOS, Linux)에서 걸린 초다. GitHub 러너(Python 3.11)에서 전체를 돈
-# 실행들의 중앙값이고(2026-12-24~26, Windows 8번·macOS 3번·Linux 10번), 러너가 끝에 적는 "단위별 소요(초)"
-# 줄로 다시 잰다. 기기마다 따로 두는 까닭: 같은 단위가 기기에 따라 몇 배씩 다르다(동기화는 Linux 4초·Windows
-# 80초). 어림이어도 된다 — 표에 없는 수트는 이름의 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히
-# 한 샤드에서 돈다. 틀린 무게는 샤드의 균형만 흐트러뜨린다. 같은 러너도 실행마다 ±30%쯤 흔들린다.
+# 샤드 배분의 무게 — 단위마다 (Windows, macOS, Linux)에서 걸린 초다. GitHub 러너(Python 3.11)에서 전체를 여섯 번 돈
+# 평균이고(2026-12-26), 러너가 끝에 적는 "단위별 소요(초)" 줄로 다시 잰다. CI가 Ubuntu에서만 도는 수트의 Windows·macOS
+# 값은 그 전의 실측에서 어림한 것으로, 로컬에서 나눠 돌릴 때만 쓴다. 기기마다 따로 두는 까닭: 같은 단위가 기기에
+# 따라 몇 배씩 다르다(`test_sync_network.py`는 Linux 10초·Windows 122초). 어림이어도 된다 — 표에 없는 수트는 이름의
+# 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히 한 샤드에서 돈다. 틀린 무게는 샤드의 균형만
+# 흐트러뜨린다. 같은 러너도 실행마다 ±30%쯤 흔들린다.
 SECONDS = {
-    "test_growth.py": (258, 146, 100), MATRIX: (169, 100, 78), "test_integration.py": (152, 74, 56),
-    IN_PROCESS: (91, 53, 42), "test_harness.py": (85, 36, 33), LANES["regression.sync"]: (80, 27, 4),
-    "test_sync_network.py": (77, 30, 6), LANES["regression.release_update"]: (70, 32, 21),
-    LANES["regression.publish"]: (70, 36, 26), "test_setup.py": (61, 24, 19), "test_mcp_proxy.py": (58, 41, 38),
-    "test_response_growth.py": (38, 22, 21), "test_update_notice.py": (38, 54, 10), "test_distillation.py": (33, 11, 10),
-    "test_release_workflow.py": (27, 16, 10), "test_cp949.py": (26, 1, 1), "test_organization.py": (24, 13, 12),
-    "test_growth_daily.py": (22, 12, 10), "test_opencode.py": (20, 10, 15), "test_update_review.py": (17, 11, 6),
-    "test_person_synthesis.py": (15, 4, 4), "test_hub_and_cluster_moves.py": (13, 5, 5), "test_services.py": (13, 1, 1),
-    "test_sync_hub.py": (37, 14, 6), "test_growth_status.py": (12, 8, 6), "test_node_rename.py": (10, 5, 4), "test_update_env.py": (10, 8, 5),
-    "test_codex_forks.py": (8, 2, 2), "test_integration_recovery.py": (8, 4, 3), "test_sync_reload.py": (8, 7, 5),
-    "test_migration_ledger.py": (7, 6, 4),
-    "test_review_cadence.py": (7, 1, 1), "test_search_lexical.py": (7, 4, 2), "test_retrieval.py": (6, 5, 4),
-    "test_architecture.py": (5, 5, 4), "test_space_layout.py": (5, 5, 2), "test_surface_ergonomics.py": (5, 3, 2),
-    "test_hidden_raw.py": (2, 1, 1), "test_mcp_process.py": (2, 2, 1), "test_node_delete.py": (2, 1, 1),
-    "test_raw_view.py": (2, 2, 2), "test_surface_snapshot.py": (1, 1, 1), "test_transcript_fixtures.py": (1, 1, 1),
-    "test_vault.py": (1, 1, 1), "test_recall_shadow.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
-    "test_turn_replay.py": (1, 1, 1),
+    "test_growth.py": (142, 89, 49), "test_sync_network.py": (119, 55, 10), "test_growth_workers.py": (115, 62, 40),
+    MATRIX: (107, 65, 74), IN_PROCESS: (80, 47, 37), "test_harness.py": (79, 45, 36),
+    "test_integration.py": (72, 30, 21), LANES["regression.publish"]: (66, 38, 24), "test_setup.py": (66, 31, 21),
+    LANES["regression.release_update"]: (64, 32, 20), "test_release_workflow.py": (57, 33, 17),
+    ADVERSARIAL: (56, 24, 15), "test_mcp_proxy.py": (54, 41, 37), LANES["regression.sync"]: (53, 21, 4),
+    "test_sync_hub.py": (52, 16, 4), "test_response_growth.py": (39, 24, 23), "test_update_notice.py": (34, 54, 11),
+    "test_cp949.py": (28, 1, 1), "test_distillation.py": (23, 10, 8), "test_growth_daily.py": (21, 14, 10),
+    "test_organization.py": (20, 16, 9), "test_opencode.py": (19, 10, 14), "test_update_review.py": (16, 8, 6),
+    "test_growth_status.py": (15, 10, 6), "test_hub_and_cluster_moves.py": (12, 5, 4),
+    "test_person_synthesis.py": (11, 7, 2), "test_node_rename.py": (11, 5, 4), "test_services.py": (10, 2, 2),
+    "test_sync_reload.py": (9, 7, 5), "test_update_env.py": (9, 7, 5), "test_migration_ledger.py": (8, 5, 4),
+    "test_search_lexical.py": (8, 4, 3), "test_codex_forks.py": (8, 2, 2), "test_integration_recovery.py": (7, 4, 3),
+    "test_retrieval.py": (6, 4, 4), "test_review_cadence.py": (6, 1, 1), "test_architecture.py": (5, 6, 5),
+    "test_space_layout.py": (4, 4, 3), "test_surface_ergonomics.py": (4, 3, 2), "test_hidden_raw.py": (3, 1, 1),
+    "test_node_delete.py": (3, 1, 1), "test_mcp_process.py": (2, 2, 1), "test_raw_view.py": (2, 2, 2),
+    "test_recall_shadow.py": (1, 1, 1), "test_surface_snapshot.py": (1, 1, 1), "test_task_baseline.py": (1, 1, 1),
+    "test_transcript_fixtures.py": (1, 1, 1), "test_turn_replay.py": (1, 1, 1), "test_vault.py": (1, 1, 1),
 }
-# 전 셀 행렬의 칸 하나 — 마이너·패치의 네 칸을 러너마다 한두 칸씩 나눠 돈 시간의 합 ÷ 4(2026-12-26, 두 번의 평균)
-MATRIX_CELL_SECONDS = (83.0, 38.5, 22.5)
+# 전 셀 행렬의 몫 하나 — 마이너·패치의 칸(Ubuntu 넷, 나머지 둘)을 한꺼번에 돈 시간이다
+MATRIX_PART_SECONDS = (107.0, 65.0, 74.0)
 COLUMN = {"win32": 0, "darwin": 1}.get(sys.platform, 2)
 
 
@@ -82,15 +99,14 @@ SHARD = parse_shard(os.environ.get("OSK_REGRESSION_SHARD"))
 
 
 def matrix_split():
-    """전 셀 행렬을 나누는 몫의 수와 몫 하나의 무게. 몫은 실제로 돌 칸보다 많지 않다 — `OSK_MATRIX_CELLS`로
-    칸 몇 개만 고르면 그만큼만 나눈다. 그래서 빈 몫이 없고, 몫을 받은 샤드는 반드시 칸을 돈다."""
+    """전 셀 행렬을 나누는 몫의 수와 몫 하나의 무게. 몫마다 한꺼번에 돌 칸을 채우므로 빈 몫이 없고, 몫을 받은
+    샤드는 반드시 칸을 돈다. 마이너·패치는 몫이 하나고, 칸이 많은 메이저 첫 판만 여러 샤드로 나뉜다."""
     import test_upgrade_matrix      # 칸의 표와 칸을 고르는 규칙 — 엔진을 읽지 않는 모듈이다
     try:
         cells = len(test_upgrade_matrix.selected_cells())
     except SystemExit:
         cells = 0       # 잘못 고른 칸은 수트가 스스로 거부한다 — 한 샤드가 통째로 받아 그 실패를 남긴다
-    parts = max(1, min(MATRIX_PARTS, cells))
-    return parts, MATRIX_CELL_SECONDS[COLUMN] * cells / parts
+    return max(1, math.ceil(cells / MATRIX_CELLS_AT_ONCE)), MATRIX_PART_SECONDS[COLUMN]
 
 
 def matrix_part(j, parts):
@@ -100,7 +116,10 @@ def matrix_part(j, parts):
 
 def weights():
     """배분할 단위와 이 기기에서의 무게. 전 셀 행렬은 한 단위 대신 몫 하나하나가 단위다."""
-    table = {unit: seconds[COLUMN] for unit, seconds in SECONDS.items()}
+    table = {unit: seconds[COLUMN] for unit, seconds in SECONDS.items()
+             if not (unit in PORTABLE and system_only())}
+    if not os.environ.get("OSK_ADVERSARIAL_SEED"):
+        del table[ADVERSARIAL]
     if os.environ.get("OSK_MATRIX") == "full":
         del table[MATRIX]
         parts, seconds = matrix_split()
@@ -123,7 +142,9 @@ def shard_of(unit, n):
 
 
 def runs_here(unit, shard=None):
-    """이 실행이 그 단위를 도는가 — 샤드가 없으면 늘 돈다."""
+    """이 실행이 그 단위를 도는가 — 샤드도 범위도 없으면 늘 돈다."""
+    if unit in PORTABLE and system_only():
+        return False
     shard = shard or SHARD
     return shard is None or shard_of(unit, shard[1]) == shard[0]
 
@@ -144,8 +165,8 @@ def took(unit, seconds):
     TOOK[unit] = TOOK.get(unit, 0.0) + seconds
 
 
-def _suite(label, name, timeout=180, *, required=False, parts=None):
-    """격리 수트 하나를 돌려 한 줄로 판정한다. 시간 초과·기동 실패도 그 수트의
+def _suite(label, name, timeout=180, *, required=False, parts=None, args=()):
+    """격리 수트 하나를 돌려 한 줄로 판정하고 그 출력을 돌려준다. 시간 초과·기동 실패도 그 수트의
     FAIL로 남긴다 — 예외가 러너로 새면 뒤의 수트가 조용히 실행되지 않는다.
     종료 코드 77은 SKIP이다. 필수 수트면 실행되지 않은 것도 FAIL이다.
     샤드에서는 제 몫의 수트만 돈다. `parts`는 몫으로 나눠 도는 수트가 받은 몫이다(환경 변수 이름과 값) —
@@ -162,7 +183,7 @@ def _suite(label, name, timeout=180, *, required=False, parts=None):
             # 먼저 지우지 않도록 이 수트만 쓸 빈 폴더를 부모가 맡는다.
             CAPTURE_TMP.mkdir(exist_ok=True)
             env = {**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP", "OSK_TEST_TMP"), str(CAPTURE_TMP))}
-        proc = subprocess.run([sys.executable, "-B", str(ENGINE / "tests" / name)],
+        proc = subprocess.run([sys.executable, "-B", str(ENGINE / "tests" / name), *args],
                               capture_output=True, timeout=timeout,
                               stdin=subprocess.DEVNULL, env=env)
     except Exception as e:
@@ -174,8 +195,9 @@ def _suite(label, name, timeout=180, *, required=False, parts=None):
     out = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
     if proc.returncode == SUITE_SKIP and not required:
         skip(label, (out.strip().splitlines() or [""])[-1])
-        return
-    check(label, proc.returncode == 0, out[-6000:])
+    else:
+        check(label, proc.returncode == 0, out[-6000:])
+    return out
 
 
 def test_sync_network_subprocess():
@@ -203,6 +225,14 @@ def test_upgrade_matrix_subprocess():
            MATRIX, timeout=2400, required=full, parts=("OSK_MATRIX_SHARD", parts) if parts else None)
 
 
+def test_adversarial_subprocess():
+    """적대적 하네스 — seed를 준 실행(`OSK_ADVERSARIAL_SEED`), 곧 CI에서만 함께 돈다. 죽이는 시점이 seed마다 달라
+    알려진 결함을 고정하는 로컬 정식 회귀에는 들지 않는다. 통과해도 출력을 남긴다 — 시점을 얼마나 놓치는지가 거기 있다."""
+    seed = os.environ.get("OSK_ADVERSARIAL_SEED")
+    if seed and (out := _suite("적대적 하네스", ADVERSARIAL, timeout=600, args=("--seed", seed))):
+        print(out)
+
+
 def test_release_workflow_subprocess():
     _suite("정식 발행은 검증한 SHA를 태그로 공개한다", "test_release_workflow.py")
 
@@ -225,25 +255,29 @@ def test_vault_subprocess():
     _suite("저장소 값: 한 프로세스에서 연 임시 저장소 둘이 섞이지 않는다", "test_vault.py")
 
 
-GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_node_delete.py", "test_surface_ergonomics.py", "test_hub_and_cluster_moves.py", "test_integration.py", "test_codex_forks.py", "test_integration_recovery.py", "test_growth.py", "test_person_synthesis.py", "test_growth_daily.py", "test_growth_status.py", "test_response_growth.py", "test_retrieval.py", "test_search_lexical.py", "test_organization.py", "test_hidden_raw.py", "test_migration_ledger.py", "test_raw_view.py", "test_space_layout.py", "test_update_review.py", "test_update_notice.py", "test_update_env.py", "test_mcp_process.py", "test_mcp_proxy.py", "test_harness.py", "test_opencode.py", "test_cp949.py", "test_transcript_fixtures.py", "test_turn_replay.py", "test_recall_shadow.py", "test_review_cadence.py", "test_task_baseline.py", "test_setup.py", "test_services.py")
+GROWTH_SUITES = ("test_distillation.py", "test_node_rename.py", "test_node_delete.py", "test_surface_ergonomics.py", "test_hub_and_cluster_moves.py", "test_integration.py", "test_codex_forks.py", "test_integration_recovery.py", "test_growth.py", "test_growth_workers.py", "test_person_synthesis.py", "test_growth_daily.py", "test_growth_status.py", "test_response_growth.py", "test_retrieval.py", "test_search_lexical.py", "test_organization.py", "test_hidden_raw.py", "test_migration_ledger.py", "test_raw_view.py", "test_space_layout.py", "test_update_review.py", "test_update_notice.py", "test_update_env.py", "test_mcp_process.py", "test_mcp_proxy.py", "test_harness.py", "test_opencode.py", "test_cp949.py", "test_transcript_fixtures.py", "test_turn_replay.py", "test_recall_shadow.py", "test_review_cadence.py", "test_task_baseline.py", "test_setup.py", "test_services.py")
 
 
 def test_growth_loop_subprocesses():
     # The 72-case capture suite exceeds 180s on hosted Windows runners
     # while still progressing. Keep a finite budget for its durable I/O.
     # The 67-case distillation child took 137s on Windows. Let its 240s timeout fire first.
-    # The growth suite starts a process per case. The v7.0.1 release took 198s on Windows and 91s on
+    # The growth suites start a process per case. The v7.0.1 release took 198s on Windows and 91s on
     # macOS for 111 cases; the 152 cases of v7.1.0 take 1.5 times that, and a runner varies by 30%.
-    slow_windows = {"test_integration.py": 300, "test_distillation.py": 300, "test_growth.py": 600}
+    slow_windows = {"test_integration.py": 300, "test_distillation.py": 300, "test_growth.py": 600,
+                    "test_growth_workers.py": 600}
     slow = {"test_growth.py": 300}
     for name in GROWTH_SUITES:
         timeout = (slow_windows if os.name == "nt" else slow).get(name, 180)
         _suite(f"성장 경로 격리 수트: {name}", name, timeout=timeout)
 
 
+@contextlib.contextmanager
 def _unsharded():
-    """아래 메타 시험은 샤드와 무관하게 전 수트를 흉내 낸다 — 그 호출은 이 실행의 몫(`TOOK`)에 세지 않는다."""
-    return mock.patch.multiple(sys.modules[__name__], SHARD=None, TOOK={})
+    """아래 메타 시험은 샤드와 범위와 무관하게 전 수트를 흉내 낸다 — 그 호출은 이 실행의 몫(`TOOK`)에 세지 않는다."""
+    with (mock.patch.multiple(sys.modules[__name__], SHARD=None, TOOK={}),
+          mock.patch.dict(os.environ, OSK_REGRESSION_SCOPE="")):
+        yield
 
 
 def test_suite_timeout_is_isolated():
@@ -310,19 +344,21 @@ def test_shards_cover_every_suite_once():
         test_upgrade_matrix._git("tag", "v42.2.8", cwd=repo)
         test_upgrade_matrix._git("checkout", "-q", "--detach", "v42.1.0", cwd=repo)
         with (mock.patch.object(test_upgrade_matrix, "_source", return_value=str(repo)),
-              mock.patch.dict(os.environ, OSK_MATRIX="full", OSK_MATRIX_CANDIDATE="", OSK_MATRIX_CELLS="")):
+              mock.patch.dict(os.environ, OSK_MATRIX="full", OSK_MATRIX_CANDIDATE="", OSK_MATRIX_CELLS="",
+                              OSK_REGRESSION_SCOPE="")):
             up = test_upgrade_matrix.Upstream(str(repo), Path(td))
             actual = test_upgrade_matrix.selected_cells(up.releases, up.head_candidate()[0])
             check("후보 생략: 태그가 붙은 HEAD에서 배분과 실행이 두 경로로 일치한다",
-                  matrix_split()[0] == len(actual) == 2 and test_upgrade_matrix.selected_cells() == actual)
+                  matrix_split()[0] == 1 and len(actual) == 2 and test_upgrade_matrix.selected_cells() == actual)
     rest = [IN_PROCESS, *LANES.values(), "test_sync_network.py", "test_sync_reload.py", "test_sync_hub.py", "test_release_workflow.py",
-            "test_architecture.py", "test_surface_snapshot.py", "test_vault.py", *GROWTH_SUITES,
+            "test_architecture.py", "test_surface_snapshot.py", "test_vault.py", *GROWTH_SUITES, ADVERSARIAL,
             "test_not_in_the_table.py"]
     # Use a fixed candidate and catalog even inside a release job for a different version.
     releases = test_upgrade_matrix.RELEASES
     with (mock.patch.object(test_upgrade_matrix, "release_catalog", return_value=releases),
           mock.patch.object(test_upgrade_matrix, "_source", return_value=None),
-          mock.patch.dict(os.environ, OSK_MATRIX_CANDIDATE="v6.0.0", OSK_MATRIX_CELLS="", OSK_MATRIX="full")):
+          mock.patch.dict(os.environ, OSK_MATRIX_CANDIDATE="v6.0.0", OSK_MATRIX_CELLS="", OSK_MATRIX="full",
+                          OSK_REGRESSION_SCOPE="", OSK_ADVERSARIAL_SEED="1")):
         _check_upgrade_shards(test_upgrade_matrix, rest, releases)
 
 
@@ -333,16 +369,18 @@ def _check_upgrade_shards(test_upgrade_matrix, rest, releases):
                           for layout in ("=", "00_")), cells)
     bad = {}
     # 이 실행에 `OSK_MATRIX_CELLS`가 있어도 아래는 제 값으로 본다 — 그 값은 몫의 수를 바꾼다.
-    for matrix, picked in (("", []), ("full", []), ("full", cells[:1]), ("full", cells[:3]), ("full", cells[:25])):
+    for matrix, picked, scope in (("", [], ""), ("full", [], ""), ("full", [], "system"), ("full", cells[:1], ""),
+                                  ("full", cells[:3], ""), ("full", cells[:25], "")):
         chosen = ",".join("/".join(c) for c in picked)
-        with mock.patch.dict(os.environ, {"OSK_MATRIX": matrix, "OSK_MATRIX_CELLS": chosen}):
+        with mock.patch.dict(os.environ, {"OSK_MATRIX": matrix, "OSK_MATRIX_CELLS": chosen,
+                                          "OSK_REGRESSION_SCOPE": scope}):
             parts = matrix_split()[0] if matrix else 0
             units = rest + ([matrix_part(j, parts) for j in range(1, parts + 1)] if matrix else [MATRIX])
             for n in range(1, 13):
                 for u in units:
                     homes = [k for k in range(1, n + 1) if runs_here(u, (k, n))]
-                    if len(homes) != 1:
-                        bad[(matrix, chosen, u, n)] = homes
+                    if len(homes) != (0 if scope and u in PORTABLE else 1):
+                        bad[(matrix, chosen, scope, u, n)] = homes
                 if matrix:
                     try:        # 빈 몫을 받은 샤드가 있으면 수트가 "holds none"으로 멈춘다
                         specs = [matrix_parts((k, n)) for k in range(1, n + 1)]
@@ -351,12 +389,17 @@ def _check_upgrade_shards(test_upgrade_matrix, rest, releases):
                         ran = [str(e)]
                     if sorted(ran) != (picked or cells):
                         bad[(matrix, chosen, "cells", n)] = ran[:3]
-    check("샤드: 모든 단위가 어느 n에서든 정확히 한 샤드에서 돈다", not bad, bad)
+    check("샤드: 모든 단위가 어느 n에서든 정확히 한 샤드에서 돈다. OS만 보는 실행은 `PORTABLE`만 뺀다", not bad, bad)
+    check("범위: OS와 무관하다고 적은 수트는 실제 수트다", set(PORTABLE) <= set(rest), sorted(set(PORTABLE) - set(rest)))
     catalog = {tag: "" for tag in ("v5.6.0", "v6.0.0", "v6.9.0", "v6.10.0", "v6.10.1", "v7.0.0")}
     for candidate, sources in (("v6.10.1", ("v6.0.0", "v6.10.0")), ("v6.1.0", ("v6.0.0",))):
         picked = test_upgrade_matrix.selected_cells(catalog, candidate)
         check(f"{candidate}: 첫 판과 직전 정식판의 두 형식을 중복 없이 검사한다",
               picked == [(t, layout) for t in sources for layout in ("=", "00_")], picked)
+        with mock.patch.dict(os.environ, OSK_REGRESSION_SCOPE="system"):
+            picked = test_upgrade_matrix.selected_cells(catalog, candidate)
+        check(f"{candidate}: OS만 보는 실행은 출발판과 형식을 한 번씩만 거친다",
+              picked == [(sources[0], "="), (sources[-1], "00_")], picked)
     check("메이저 첫 판에서 최신으로 올릴 때 직전 메이저 데이터를 이어 받는다",
           test_upgrade_matrix.carried_release(catalog, "v6.0.0", "v6.10.1") == "v5.6.0"
           and test_upgrade_matrix.carried_release(catalog, "v6.10.0", "v6.10.1") is None)
@@ -380,10 +423,10 @@ def _check_upgrade_shards(test_upgrade_matrix, rest, releases):
         test_upgrade_matrix_subprocess()
         test_growth_loop_subprocesses()
         mine = [n for n in GROWTH_SUITES if shard_of(n, 3) == 2]
-        parts = matrix_parts()
+        parts, whole = matrix_parts(), matrix_split()[0]
     del PASS[n_pass:]
     check("샤드: 전 셀 행렬은 받은 몫(OSK_MATRIX_SHARD)만 돈다",
-          seen[:1] == [(MATRIX, parts)] and parts and parts.endswith(f"/{MATRIX_PARTS}"), seen[:1])
+          seen[:1] == [(MATRIX, parts)] and parts and whole > 1 and parts.endswith(f"/{whole}"), seen[:1])
     check("샤드: 다른 격리 수트는 제 몫만 돌고 칸을 넘기지 않는다",
           seen[1:] == [(n, None) for n in mine] and mine, seen[1:])
     for spec in ("", "0/3", "4/3", "a/b", "1/"):

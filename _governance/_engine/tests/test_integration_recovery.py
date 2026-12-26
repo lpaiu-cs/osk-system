@@ -16,9 +16,10 @@ ENGINE = Path(__file__).resolve().parents[1]
 BOOT = """
 import json, sys
 from pathlib import Path
-from osk import core, distillation as D, growth, integration as it, raw, transcripts, validate, write, conversation_capture, conversation_cite, conversation_review, conversation_state, growth_ledger, growth_plan, growth_reviews, worker_process
+from osk import core, distillation as D, epoch, growth, integration as it, raw, transcripts, validate, write, conversation_capture, conversation_cite, conversation_review, conversation_state, growth_ledger, growth_plan, growth_reviews, worker_process
 from osk.vault import Vault
 VAULT = Vault.open()
+epoch._measure = epoch.loaded  # tests/fixed_engine.py
 validate.make_mini_vault(VAULT, VAULT.root)
 sid = 'receipt-recovery'
 native = VAULT.root / 'native.jsonl'
