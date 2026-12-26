@@ -68,7 +68,7 @@ During development, run only the relevant test modules, **each in its own Python
 - Run [test_architecture.py](_governance/_engine/tests/test_architecture.py) for engine code changes. Register new modules in `LAYERS` first.
 - When moving or refactoring engine code, or changing MCP tools or `osk` CLI options, run [test_surface_snapshot.py](_governance/_engine/tests/test_surface_snapshot.py).
 
-For release PRs, use the full [regression suite](_governance/_engine/tests/test_regression.py). See [release verification](public-docs/SETUP.md#정본-릴리스와-갱신) and the [CI workflow](.github/workflows/ci.yml) for the current platform and upgrade checks.
+A release candidate must pass the [release workflow](.github/workflows/release.yml) on its `vX.Y-devel` branch before the release PR is merged. It runs the full [regression suite](_governance/_engine/tests/test_regression.py) and upgrade checks on Windows, Ubuntu and macOS. See [release verification](public-docs/SETUP.md#정본-릴리스와-갱신) (in Korean) and the [CI workflow](.github/workflows/ci.yml).
 
 ## Repository Conventions
 
@@ -81,7 +81,7 @@ For release PRs, use the full [regression suite](_governance/_engine/tests/test_
 ## Pull Request Process
 
 1. Branch from the `vX.Y-devel` branch for your target release and open the PR against that same branch. `main` is reserved for release PRs (`vX.Y-devel` -> `main`).
-2. For normal development PRs targeting `vX.Y-devel`, include `[skip ci]` in commit subjects (omit `[skip ci]` on release PRs).
+2. For development PRs targeting `vX.Y-devel`, include `[skip ci]` in commit subjects. The CI workflow skips release PRs because the release workflow has already checked the same commit.
 3. For a linked issue, use a title such as `Task #123: Restore exact matches` and start the description with `Related issue: #123`. Otherwise, use a short descriptive title and remove the issue line.
 4. Review the entire diff, including AI-assisted changes. In the [PR template](.github/PULL_REQUEST_TEMPLATE.md), explain the change and how you checked it.
 
