@@ -96,6 +96,15 @@ def _read_json(path: Path) -> dict:
     return data
 
 
+def _same_hook_command(tokens: list[str], expected: list[str]) -> bool:
+    # Match each trusted entry independently. A fork group may have been
+    # registered through a different spelling than the original startup group.
+    return tokens == expected or (
+        sys.platform == "darwin" and len(tokens) == len(expected) == 2
+        and all(base.same_path(token, Path(path)) for token, path in zip(tokens, expected))
+    )
+
+
 def _codex_hook_change(adapter, event: str, groups: list, entries: list, path: Path,
                        desired: dict) -> tuple[str, list, list]:
     """신뢰 키는 파일·사건·묶음·순번을 포함하므로 기존 훅은 제자리에서만 고친다."""
@@ -105,7 +114,8 @@ def _codex_hook_change(adapter, event: str, groups: list, entries: list, path: P
 
     def stale(h):
         limit = h.get("timeout")
-        return h["tokens"] != expected or type(limit) not in (int, float) or limit < base.HOOK_TIMEOUT
+        return (not _same_hook_command(h["tokens"], expected)
+                or type(limit) not in (int, float) or limit < base.HOOK_TIMEOUT)
 
     local = [h for h in entries if h["file"] == path]
     remaining, overlap = adapter.hook_coverage(event, [h for h in entries if h["file"] != path])
@@ -210,11 +220,11 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
             desired = None
             if not uninstall:
                 command = _command(vault, adapter, event)
-                # An unchanged command keeps its original spelling and Codex trust record.
+                # Other adapters compare the full generated group. Keep its original spelling.
                 if sys.platform == "darwin" and len(matching) == 1:
                     tokens = matching[0]["tokens"]
-                    if len(tokens) == 2 and base.same_path(tokens[0], venv_python(vault)) and base.same_path(
-                            tokens[1], _script(vault, event)):
+                    expected = [venv_python(vault).as_posix(), _script(vault, event).as_posix()]
+                    if _same_hook_command(tokens, expected):
                         command = adapter.hook_command(tokens)
                 desired = adapter.hook_group(event, command)
         except ValueError as e:

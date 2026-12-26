@@ -63,6 +63,20 @@ def same_path(token: str, target: Path) -> bool:
     if sys.platform != "darwin":
         return fold(token) == fold(str(target))
     path = Path(token)
+    if ".." in path.parts:
+        # Collapse ordinary parent steps as normpath does. A link/.. step
+        # instead uses the link target's parent, possibly in another vault.
+        if not path.is_absolute():
+            return False
+        current = Path(path.anchor)
+        for part in path.parts[1:]:
+            if part == "..":
+                if current.is_symlink():
+                    return False
+                current = current.parent
+            else:
+                current /= part
+        path = current
     if path == target:
         return True
     if not path.is_absolute() or not target.is_absolute():

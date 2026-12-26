@@ -220,6 +220,26 @@ config.write_text(config.read_text().replace(', "--harness", "codex"', ''))
 assert 'manual_edit' in S._mcp(alias, harness.get('codex'), False)
 ''')
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS directory spellings')
+    def test_registered_paths_with_parent_components_respect_vault_ownership(self):
+        self.check_case(r'''
+(engine / 'scripts').mkdir(parents=True, exist_ok=True)
+server.touch()
+ordinary = engine / 'scripts' / '..' / server.name
+assert base.mentions([str(ordinary)], server)
+assert base.before(['python', str(ordinary)], server) == ['python']
+# A symlink followed by .. can land in another vault even if both servers
+# happen to use the same file.
+other = root.parent / 'other' / '_governance' / '_engine'
+(other / 'scripts').mkdir(parents=True)
+os.link(server, other / server.name)
+link = engine / 'via-other'
+link.symlink_to(other / 'scripts', target_is_directory=True)
+foreign = link / '..' / server.name
+assert foreign.samefile(server)
+assert not base.mentions([str(foreign)], server)
+''')
+
     @unittest.skipUnless(os.name == 'posix', 'literal backslashes in filenames')
     def test_different_vaults_keep_separate_registrations(self):
         self.check_case(r'''
@@ -614,6 +634,25 @@ config = codex_home / 'config.toml'
 config.write_text(''.join(f'[hooks.state.{json.dumps(h["trust_key"])}]\ntrusted_hash="fixture"\n'
                           for h in codex.registrations()[1]), encoding='utf8')
 assert not S._hooks(VAULT, codex, False).get('notes')
+alias = root.with_name(root.name.upper())
+if sys.platform == 'darwin' and alias.exists() and alias.samefile(root):
+    alternate = Vault.open(alias)
+    before = path.read_bytes(), config.read_bytes()
+    check = S._hooks(alternate, codex, False)
+    assert not check['changed'] and not check.get('review'), check
+    # Mixed spellings are also possible if fork was added via a different spelling.
+    split = read(path)
+    last = split['hooks']['SessionStart'][-1]['hooks'][0]
+    last['command'] = S._command(alternate, codex, 'start')
+    path.write_text(json.dumps(split), encoding='utf-8')
+    for vault in (VAULT, alternate):
+        assert not S._hooks(vault, codex, False)['changed']
+    last['timeout'] = 1
+    path.write_text(json.dumps(split), encoding='utf-8')
+    check = S._hooks(alternate, codex, False)
+    assert check['review'] == ['SessionStart (fork)'], check
+    path.write_bytes(before[0])
+    assert config.read_bytes() == before[1]
 assert S._hooks(VAULT, codex, True)['content']['hooks']['SessionStart'] == [groups[1]]
 shared = read(path)
 shared['hooks']['SessionStart'][0]['hooks'].insert(0, {'type':'command', 'command':'echo unrelated'})
