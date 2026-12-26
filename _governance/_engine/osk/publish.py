@@ -28,7 +28,8 @@ cherry-pick하는 방식이었고, 그것은 두 저장소의 **경로가 같다
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
-import gzip, io, tarfile, zipfile
+import gzip, io, tarfile, uuid, zipfile
+from contextlib import contextmanager
 
 from .core import posix_rel
 from . import layout, placement, secrets
@@ -423,46 +424,44 @@ def _verify_archive_attestation(items: list[tuple[Path, str]],
         raise PublishError(f"Files in the instance archive do not match the ratification attestation: {bad[:5]}")
 
 
-def _write_tar_gz(dest: Path, entries: list[tuple[str, bytes, int]]) -> None:
-    tmp_path: Path | None = None
-    done = False
+@contextmanager
+def _archive_output(dest: Path):
+    # On Windows tempfile can retry access denied as a name collision up to
+    # TMP_MAX times. Create a single exclusive sibling and fail on denial.
+    tmp = dest.with_name(f".osk-{uuid.uuid4().hex}.tmp")
     try:
-        with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.name}.",
-                                         suffix=".tmp", delete=False) as raw:
-            tmp_path = Path(raw.name)
-            with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
-                with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
-                    for rel, data, mode in entries:
-                        info = tarfile.TarInfo(name=rel)
-                        info.size = len(data)
-                        info.mtime = 0
-                        info.mode = mode
-                        tf.addfile(info, io.BytesIO(data))
-        os.replace(tmp_path, dest)
-        done = True
-    finally:
-        if not done and tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+        raw = open(tmp, "xb", opener=lambda path, flags: os.open(path, flags, 0o600))
+    except PermissionError as exc:
+        raise PublishError(f"Cannot create archive in {dest.parent}: {exc}") from exc
+    try:
+        with raw:
+            yield raw
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _write_tar_gz(dest: Path, entries: list[tuple[str, bytes, int]]) -> None:
+    with _archive_output(dest) as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                for rel, data, mode in entries:
+                    info = tarfile.TarInfo(name=rel)
+                    info.size = len(data)
+                    info.mtime = 0
+                    info.mode = mode
+                    tf.addfile(info, io.BytesIO(data))
 
 
 def _write_zip(dest: Path, entries: list[tuple[str, bytes, int]]) -> None:
-    tmp_path: Path | None = None
-    done = False
-    try:
-        with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.name}.",
-                                         suffix=".tmp", delete=False) as raw:
-            tmp_path = Path(raw.name)
-            with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for rel, data, mode in entries:
-                    info = zipfile.ZipInfo(filename=rel, date_time=(2026, 1, 1, 0, 0, 0))
-                    info.compress_type = zipfile.ZIP_DEFLATED
-                    info.external_attr = (0o100000 | mode) << 16
-                    zf.writestr(info, data)
-        os.replace(tmp_path, dest)
-        done = True
-    finally:
-        if not done and tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+    with _archive_output(dest) as raw:
+        with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for rel, data, mode in entries:
+                info = zipfile.ZipInfo(filename=rel, date_time=(2026, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = (0o100000 | mode) << 16
+                zf.writestr(info, data)
 
 
 def _mapped_roots(src_root: Path, man: dict, extra: tuple[str, ...] = ()) -> set[str]:
