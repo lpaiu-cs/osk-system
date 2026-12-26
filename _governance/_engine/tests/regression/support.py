@@ -44,6 +44,7 @@ os.environ["OSK_UPDATE_CHECK"] = "0"
 # 띄우지 않는다 — 실행 자리가 지워진 뒤에도 남는 자식이 없고, 작업자의 몫은 시험이 직접 부른다.
 os.environ["OSK_HOOK_WORKER"] = "0"
 
+import fixed_engine  # noqa: E402,F401
 from osk import core, validate, write  # noqa: E402
 from osk.vault import Vault  # noqa: E402
 VAULT = Vault.open()

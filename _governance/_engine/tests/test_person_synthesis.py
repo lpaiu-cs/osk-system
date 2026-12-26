@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import fixed_engine  # noqa: F401
 from osk import (contract, conversation_capture, conversation_cite, conversation_review, core, display, distillation, graph, growth,
                  growth_ledger, growth_plan, growth_reviews, integration, person_review, person_setup,
                  person_synthesis, provenance, raw, rechecks, search, update_state, validate, write)

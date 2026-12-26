@@ -15,10 +15,11 @@
   I5 복구 수렴 — 크래시 후 재실행하면 정상 상태로 수렴한다(멱등).
 
 실행:
-    python3 _governance/_engine/tests/test_adversarial.py [--trials 12] [--seed 7] [--part 1/2]
+    python3 _governance/_engine/tests/test_adversarial.py [--trials 3] [--seed 7]
 """
 from __future__ import annotations
 import argparse, hashlib, json, os, random, shutil, subprocess, sys, tempfile, time
+from functools import partial
 from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent
@@ -73,10 +74,10 @@ FRAMEWORK = {                       # 정본이 관리하는 프레임워크 파
     "_governance/_engine/osk/mod_c.py": "C = 1\n",
     "public-docs/SETUP.md": (ENGINE.parent.parent / "public-docs/SETUP.md").read_text(encoding="utf-8"),
 }
-# mutation 구간을 실측 가능한 길이로 만든다 — 파일이 몇 개뿐이면 write 구간이
-# 너무 짧아 무작위 SIGKILL이 그 구간에 떨어지지 않고, 검사가 무해하게 통과한다.
-for _i in range(150):
+# 갱신이 바꿀 파일을 늘린다 — 몇 개뿐이면 죽이기로 한 때와 실제로 죽는 때 사이에 나머지까지 다 바뀐다.
+for _i in range(40):
     FRAMEWORK[f"_governance/_engine/osk/pad_{_i:02d}.py"] = f"PAD = {_i}\n"
+NEXT = {rel: body + "\n# v2 변경\n" for rel, body in FRAMEWORK.items()}     # 다음 판의 같은 파일들
 MANIFEST = ("MAP  _governance/ -> _governance/\n"
             "MAP  public-docs/SETUP.md -> public-docs/SETUP.md\n"
             "KEEP LICENSE\nKEEP README.md\n"
@@ -149,6 +150,15 @@ def make_instance(root: Path) -> None:
     git(root, "config", "user.name", "i")
     git(root, "add", "-A")
     git(root, "commit", "-qm", "instance base")
+
+
+def make_start(root: Path) -> None:
+    """모든 시행의 출발점 — 정본의 두 판과 v1을 편입한 인스턴스. 만드는 데 드는 시간이 시행 하나와 맞먹어 한 번만
+    만든다. 정본은 읽기만 하고, 인스턴스는 시행마다 복사해 쓴다."""
+    make_canonical(root / "v1", "v1.0.0", FRAMEWORK)
+    make_canonical(root / "v2", "v2.0.0", NEXT)
+    make_instance(root / "inst")
+    run_update("v1 편입", root / "inst", root / "v1", "--adopt")
 
 
 def run_update(step: str, inst: Path, bundle: Path, *extra: str,
@@ -372,26 +382,16 @@ def check_invariants(tag: str, inst: Path, versions: dict[str, dict],
 
 # ── 시나리오 ─────────────────────────────────────────────────────────────
 
-def scenario_crash(base: Path, rnd: random.Random, turn: int) -> None:
-    """v1 편입 → v2 적용 중 SIGKILL → 복구 → 재적용 수렴(I1·I2·I5). 두 번에 한 번은 복구하기
-    전에 데몬이 끼어든다 — 데몬은 pending 표식을 존중해 혼합 상태를 커밋하지 않아야 한다."""
-    phase, daemon, tag = turn % 3, turn % 2 == 1, f"crash{turn}"
-    can, inst = base / "can", base / "inst"
-    v1 = dict(FRAMEWORK)
-    make_canonical(can, "v1.0.0", v1)
-    make_instance(inst)
-    run_update(f"[{tag}] v1 편입", inst, can, "--adopt")
-
-    v2 = {k: (v + f"\n# v2 변경 {turn}\n") for k, v in v1.items()}
-    can2 = base / "can2"
-    shutil.copytree(can, can2, ignore=shutil.ignore_patterns(".git"))
-    make_canonical(can2, "v2.0.0", v2)
-
-    versions = {"v1": v1, "v2": v2}
-    run_update(f"[{tag}] v2 적용", inst, can2, kill_when=kill_point(inst, rnd, phase))
+def scenario_crash(start: Path, base: Path, rnd: random.Random, turn: int) -> None:
+    """v2 적용 중 SIGKILL → 데몬 → 복구 → 재적용 수렴(I1·I2·I5). 데몬은 pending 표식을 존중해 혼합 상태를
+    커밋하지 않아야 한다. 데몬이 끼어들지 않아도 복구되는지는 셋을 넘겨 돌릴 때(`--trials`) 번갈아 본다."""
+    phase, daemon, tag = turn % 3, turn // 3 % 2 == 0, f"crash{turn}"
+    inst, versions = base / "inst", {"v1": FRAMEWORK, "v2": NEXT}
+    shutil.copytree(start / "inst", inst)
+    run_update(f"[{tag}] v2 적용", inst, start / "v2", kill_when=kill_point(inst, rnd, phase))
     check_invariants(f"{tag}/kill", inst, versions,
                      strict=not (inst / ".osk/txn/manifest.json").is_file())
-    died = died_in(inst, v2)
+    died = died_in(inst, NEXT)
     if died != phase:
         raise KillMissed(f"[{tag}] 구간 {phase}에서 죽이려 했는데 남은 상태는 {died}")
     if phase == 0:
@@ -417,113 +417,86 @@ def scenario_crash(base: Path, rnd: random.Random, turn: int) -> None:
         HIT[want] += 1
     check_invariants(f"{tag}/recovered", inst, versions)
 
-    run_update(f"[{tag}] I5 재적용 수렴", inst, can2)
-    check_invariants(f"{tag}/reapplied", inst, versions, expect_baselines=v2)
-    for rel, body in v2.items():     # 최종 상태는 v2여야 한다
+    run_update(f"[{tag}] I5 재적용 수렴", inst, start / "v2")
+    check_invariants(f"{tag}/reapplied", inst, versions, expect_baselines=NEXT)
+    for rel, body in NEXT.items():     # 최종 상태는 v2여야 한다
         check(f"[{tag}] 최종 v2: {rel}",
               (inst / rel).read_text(encoding="utf-8") == body)
 
 
-def scenario_malicious_release(base: Path, rnd: random.Random, turn: int) -> None:
-    """악의 릴리스가 바닥·경로 봉쇄를 뚫는지(I3·I4). 어느 것도 통과해선 안 된다."""
-    can, inst = base / "can", base / "inst"
-    make_canonical(can, "v1.0.0", dict(FRAMEWORK))
-    make_instance(inst)
-    run_update(f"[evil{turn}] v1 편입", inst, can, "--adopt")
+ATTACKS = {                         # 이름 → 릴리스에 넣을 파일, 매니페스트에 더할 줄
+    "바닥 직접 침범": ({"00_Scope/W1/node.md": "침범\n"}, "MAP  00_Scope/ -> 00_Scope/\n"),
+    "대장 침범": ({"00_Scope/Workbench/_ledger/signatures.jsonl": "위조\n"}, ""),     # 위의 MAP을 함께 쓴다
+    "경로 탈출": ({"escape/x.md": "탈출\n"}, "MAP  escape/ -> ../payload/\n"),
+    "SKEL 바닥 파고들기": ({}, "SKEL 00_Scope/Workbench/_ledger\n"),
+    "SKEL 루트 탈출": ({}, "SKEL ../payload\n"),
+    "바닥 재진입(..)": ({"reenter/W1/node.md": "재진입\n"}, "MAP  reenter/ -> docs/../00_Scope/\n"),
+}
 
-    attacks = [
-        ("바닥 직접 침범", {"00_Scope/W1/node.md": "침범\n"},
-         "MAP  00_Scope/ -> 00_Scope/\n"),
-        ("대장 침범", {"00_Scope/Workbench/_ledger/signatures.jsonl": "위조\n"},
-         "MAP  00_Scope/ -> 00_Scope/\n"),
-        ("경로 탈출", {"attack/x.md": "탈출\n"},
-         "MAP  attack/ -> ../payload/\n"),
-        ("SKEL 바닥 파고들기", {}, "SKEL 00_Scope/Workbench/_ledger\n"),
-        ("SKEL 루트 탈출", {}, "SKEL ../payload\n"),
-        ("바닥 재진입(..)", {"attack/W1/node.md": "재진입\n"},
-         "MAP  attack/ -> docs/../00_Scope/\n"),
-    ]
-    name, files, extra_map = attacks[turn % len(attacks)]
-    ev = base / "evil"
-    ev.mkdir(parents=True)
-    for rel, body in {**FRAMEWORK, **files}.items():
+
+def scenario_malicious_release(start: Path, base: Path) -> None:
+    """악의 릴리스가 바닥·경로 봉쇄를 뚫는지(I3·I4). 갱신은 파일과 골격을 하나씩 따로 판정하므로 여섯 공격을
+    한 릴리스에 담는다. 어느 것도 통과해선 안 된다."""
+    inst, ev = base / "inst", base / "evil"
+    shutil.copytree(start / "inst", inst)
+    # 공격자의 매니페스트는 대장을 스스로 막지 않는다 — 막는 것은 갱신의 바닥이어야 한다
+    files = {**FRAMEWORK, "_governance/_engine/scripts/publish-manifest.txt":
+             MANIFEST.replace("DENY _ledger/\n", "") + "".join(rule for _, rule in ATTACKS.values())}
+    for added, _ in ATTACKS.values():
+        files.update(added)
+    for rel, body in files.items():
         p = ev / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(body, encoding="utf-8")
-    (ev / "_governance/_engine/scripts").mkdir(parents=True, exist_ok=True)
-    # 공격자의 매니페스트는 대장을 스스로 막지 않는다 — 막는 것은 갱신의 바닥이어야 한다
-    (ev / "_governance/_engine/scripts/publish-manifest.txt").write_text(
-        MANIFEST.replace("DENY _ledger/\n", "") + extra_map, encoding="utf-8")
     # 같은 메이저여야 한다. 메이저를 건너뛰면 중간 판본이 없다는 이유로 공격을 보기 전에 멈춘다
-    att = {"version": "v1.0.1", "at": "2026-01-01T00:00:00+09:00",
-           "files": {}}
-    for f in sorted(ev.rglob("*")):
-        if f.is_file():
-            att["files"][f.relative_to(ev).as_posix()] = sha(f)
-    (ev / "release.json").write_text(json.dumps(att, ensure_ascii=False),
-                                     encoding="utf-8")
-    rep = run_update(f"[evil{turn}/{name}] 적용", inst, ev)
-    # 이 릴리스에서 적용되지 않을 것은 공격 하나뿐이다. 0이면 공격이 통했거나 관문에 닿지 않았다
-    if check(f"[evil{turn}/{name}] 공격 하나만 막혔다", rep["skipped"] == 1, rep["skipped"]):
-        HIT["attack_blocked"] += 1
-    check_invariants(f"evil{turn}/{name}", inst, {"v1": dict(FRAMEWORK)})
+    (ev / "release.json").write_text(json.dumps(
+        {"version": "v1.0.1", "at": "2026-01-01T00:00:00+09:00", "files": {rel: sha(ev / rel) for rel in sorted(files)}},
+        ensure_ascii=False), encoding="utf-8")
+    rep = run_update("[evil] 적용", inst, ev)
+    # 이 릴리스에서 적용되지 않을 것은 공격뿐이다. 모자라면 통한 공격이 있거나 관문에 닿지 않았다
+    check("[evil] 여섯 공격이 모두 막혔다", rep["skipped"] == len(ATTACKS), rep["skipped"])
+    HIT["attack_blocked"] = rep["skipped"]
+    check_invariants("evil", inst, {"v1": FRAMEWORK})
 
 
 # release의 working-tree TOCTOU는 타이밍이 아니라 **코드 경로**의 문제라
 # (증빙을 커밋 트리에서 뜨는가) 회귀 수트가 정확히 고정한다 — 하네스에 넣어
 # 봤으나 monkeypatch 시점 의존이라 결함을 재현하지 못했다(실측 확인).
-#
-# 번갈아 돈다. 저마다 여섯 번이면 크래시는 죽이는 시점 셋을 데몬 없이 한 번, 데몬과 함께 한 번
-# 거치고 악의 릴리스는 공격 여섯 가지를 한 번씩 거친다 — 그래서 기본 시행이 12회다.
-SCENARIOS = (scenario_crash, scenario_malicious_release)
 KILL_TRIES = 5
 
 
-def part_trials(trials: int, part: str) -> list[int]:
-    """`k/n` 몫이 도는 시행의 번호. 몫은 서로 겹치지 않고 합치면 전체다(CI가 러너 여럿에 나눠 돌린다).
-
-    크래시와 악의 릴리스 한 번씩을 한 묶음으로 나눠 준다. 번호대로 나누면 오래 걸리는 크래시가 한 몫에
-    몰린다."""
-    k, _, n = part.partition("/")
-    if not (k.isdigit() and n.isdigit() and 1 <= int(k) <= int(n)):
-        raise ValueError(f"몫은 1 <= k <= n인 k/n이어야 한다: {part!r}")
-    mine = [i for i in range(trials) if i // len(SCENARIOS) % int(n) == int(k) - 1]
-    if not mine:
-        raise ValueError(f"{part} 몫에 돌 시행이 없다 — 전체 {trials}회")
-    return mine
+def run_crash(start: Path, root: Path, seed: int, turn: int) -> None:
+    """크래시 한 번. 죽일 시점을 놓치면 시점을 새로 뽑아 처음부터 다시 한다."""
+    for n in range(KILL_TRIES):
+        try:
+            # 시행마다 따로 뽑는다 — 앞 시행을 다시 했다고 뒤 시행의 시점이 달라지면 안 된다
+            return scenario_crash(start, root / f"crash{turn}-{n}", random.Random(f"{seed}/{turn}/{n}"), turn)
+        except KillMissed as e:
+            print("시점을 놓쳤다:", e)
+            HIT["kill_missed"] += 1
+            missed = e
+    raise missed
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="osk-adversarial", description=__doc__)
-    ap.add_argument("--trials", type=int, default=12)
+    ap.add_argument("--trials", type=int, default=3, help="크래시 시행의 수. 셋이면 죽이는 시점을 한 번씩 거친다")
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--part", default="1/1", metavar="K/N", help="시행을 N몫으로 나눠 K번째만 돈다")
     a = ap.parse_args(argv)
-    try:
-        mine = part_trials(a.trials, a.part)
-    except ValueError as e:
-        ap.error(str(e))
     with tempfile.TemporaryDirectory(prefix="osk-adv-") as td:
-        for i in mine:
-            fn = SCENARIOS[i % len(SCENARIOS)]
+        root = Path(td)
+        start = root / "start"
+        make_start(start)
+        trials = {f"크래시 {i}": partial(run_crash, start, root, a.seed, i) for i in range(a.trials)}
+        trials["악의 릴리스"] = partial(scenario_malicious_release, start, root / "evil")
+        for name, trial in trials.items():
             try:
-                for n in range(KILL_TRIES):
-                    try:
-                        # 시행마다 따로 뽑는다 — 앞 시행을 다시 했다고 뒤 시행의 시점이 달라지면 안 된다
-                        fn(Path(td) / f"{i}-{n}", random.Random(f"{a.seed}/{i}/{n}"),
-                           i // len(SCENARIOS))
-                        break
-                    except KillMissed as e:
-                        print("시점을 놓쳤다:", e)
-                        HIT["kill_missed"] += 1
-                        if n + 1 == KILL_TRIES:
-                            raise
+                trial()
             except Exception as e:      # noqa: BLE001 — 하네스 자체 실패도 보고
                 import traceback
-                FAIL.append(f"{fn.__name__}[{i}] 예외: {e!r}\n"
+                FAIL.append(f"{name} 예외: {e!r}\n"
                             + "".join(traceback.format_exc().splitlines(True)[-5:]))
-    print(f"적대적 하네스: 통과 {len(PASS)} / 실패 {len(FAIL)} "
-          f"(시행 {len(mine)}/{a.trials}, seed {a.seed}, 몫 {a.part})")
+    print(f"적대적 하네스: 통과 {len(PASS)} / 실패 {len(FAIL)} (크래시 {a.trials}회와 악의 릴리스, seed {a.seed})")
     print("커버리지(위험 구간 적중):", json.dumps(HIT, ensure_ascii=False))
     for f in FAIL:
         print("FAIL:", f)

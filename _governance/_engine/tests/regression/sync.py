@@ -123,30 +123,62 @@ def test_sync():
               "conflict" in st2 or "rejected" in st2 or "failed" in st2, st2)
 
 
+GRAPH = '{"scale":1,"search":"all","showTags":true}\n'
+GRAPH_LOCAL, GRAPH_REMOTE = (GRAPH.replace('"scale":1', f'"scale":{n}') for n in (2, 3))
+
+
+def test_graph_scale_decision():
+    """배율만 다른가의 판정 — git 없이, 충돌한 두 blob만 건네 묻는다. 그 판정에 따라 원격과 합치거나 전체를
+    되돌리는 것은 아래의 실제 저장소 시험이 본다."""
+    import vault_sync
+
+    local, remote = GRAPH_LOCAL, GRAPH_REMOTE
+    for name, left, right, resolves in (
+        ("scale", local, remote, True),
+        ("crlf-settings", local.replace("all", "local").replace("\n", "\r\n"), remote.replace("\n", "\r\n"), False),
+        ("invalid-utf8-local", local.encode().replace(b"all", b"\xff"), remote, False),
+        ("invalid-utf8-remote", local, remote.encode().replace(b"all", b"\xff"), False),
+        # 뭉개서 읽으면 서로 다른 두 바이트가 같은 글자가 된다
+        ("invalid-utf8-both", local.encode().replace(b"all", b"\xff"), remote.encode().replace(b"all", b"\xfe"), False),
+        ("json-types", local.replace("true", "false"), remote.replace("true", "0"), False),
+        ("malformed", local.rstrip()[:-1], remote, False),
+        ("duplicate", local.replace('"all"', '"lost","search":"all"'), remote, False),
+        ("boolean-scale", local.replace('"scale":2', '"scale":true'), remote, False),
+        ("infinite-scale", local.replace('"scale":2', '"scale":1e999'), remote, False),
+        ("zero-scale", local.replace('"scale":2', '"scale":0'), remote, False),
+    ):
+        blobs = {":2:": right, ":3:": left}       # rebase에서 theirs(3)가 재적용 중인 로컬 커밋이다
+        wrote = []
+
+        def git(_root, args, _timeout, **_kw):
+            if args[0] == "ls-files":
+                out = "".join(f"100644 {'0' * 40} {stage}\t.obsidian/graph.json\0" for stage in (1, 2, 3))
+            elif args[0] == "show":
+                blob = blobs[args[1][:3]]
+                out = blob if isinstance(blob, bytes) else blob.encode()
+            else:
+                wrote.append(args[0])
+                out = ""
+            return subprocess.CompletedProcess(args, 0, out, "")
+
+        with mock.patch.object(vault_sync, "run_git", side_effect=git):
+            got = vault_sync._resolve_graph_scale("vault", 30)
+        check(f"graph 판정 {name}: {'해결' if resolves else '보류하고 아무것도 쓰지 않음'}",
+              got is resolves and wrote == (["checkout", "add"] if resolves else []), (got, wrote))
+
+
 def test_sync_graph_scale():
     """실제 rebase·push: 배율만 해결하고, 의미 있는 차이와 실패는 전체 원복한다."""
     import contextlib, io
     import sync_daemon, vault_sync
 
     path = ".obsidian/graph.json"
-    base = '{"scale":1,"search":"all","showTags":true}\n'
-    local = base.replace('"scale":1', '"scale":2')
-    remote = base.replace('"scale":1', '"scale":3')
+    base, local, remote = GRAPH, GRAPH_LOCAL, GRAPH_REMOTE
     cases = [
         ("scale", local, remote),
         ("cp949", local.replace("all", "한글"), remote.replace("all", "한글")),
         ("crlf", local.replace("\n", "\r\n"), remote.replace("\n", "\r\n")),
-        ("crlf-settings", local.replace("all", "local").replace("\n", "\r\n"),
-         remote.replace("\n", "\r\n")),
-        ("invalid-utf8-local", local, remote),
-        ("invalid-utf8-remote", local, remote),
         ("settings", local.replace('"all"', '"local"'), remote),
-        ("json-types", local.replace("true", "false"), remote.replace("true", "0")),
-        ("malformed", local.rstrip()[:-1], remote),
-        ("duplicate", local.replace('"all"', '"lost","search":"all"'), remote),
-        ("boolean-scale", local.replace('"scale":2', '"scale":true'), remote),
-        ("infinite-scale", local.replace('"scale":2', '"scale":1e999'), remote),
-        ("zero-scale", local.replace('"scale":2', '"scale":0'), remote),
         ("add-add", local, remote),
         ("delete-modify", None, remote),
         ("mixed-note", local, remote),
@@ -158,10 +190,6 @@ def test_sync_graph_scale():
         repo, bare = temp / "기기 repo", temp / "origin.git"
         left_bytes = left.encode("utf-8") if left is not None else None
         right_bytes = right.encode("utf-8")
-        if name == "invalid-utf8-local":
-            left_bytes = left_bytes.replace(b"all", b"\xff")
-        if name == "invalid-utf8-remote":
-            right_bytes = right_bytes.replace(b"all", b"\xff")
 
         def git(*args, root=repo):
             r = vault_sync.run_git(root, list(args), 30)

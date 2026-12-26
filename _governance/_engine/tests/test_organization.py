@@ -12,9 +12,10 @@ ENGINE = Path(__file__).resolve().parent.parent
 BOOT = """
 import json, sys
 from pathlib import Path
-from osk import core, contract, graph, write, validate, organization, distillation, cluster_gate, node_checks, node_moves, nodefile, placement, topology
+from osk import core, contract, epoch, graph, write, validate, organization, distillation, cluster_gate, node_checks, node_moves, nodefile, placement, topology
 from osk.vault import Vault
 VAULT = Vault.open()
+epoch._measure = epoch.loaded  # tests/fixed_engine.py
 validate.make_mini_vault(VAULT, VAULT.root)
 def node(name, body="Reusable evidence", edges=None):
     out = write.create_node(VAULT, name, name, body, "gpt-6-astra", space="00_Scope/W1", edges=edges)
