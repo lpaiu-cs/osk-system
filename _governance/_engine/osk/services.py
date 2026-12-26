@@ -24,8 +24,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from . import core
 from .harness import base
@@ -317,17 +319,35 @@ class Launchd(Backend):
         out = []
         for file in sorted(self.folder().glob("*.plist")):
             try:
-                data = plistlib.loads(file.read_bytes())
-            except (OSError, ValueError, plistlib.InvalidFileException):
-                continue
-            if not isinstance(data, dict):
+                raw = file.read_bytes()
+                data = plistlib.loads(raw)
+            except (OSError, ValueError, plistlib.InvalidFileException, ExpatError, LookupError, OverflowError):
+                data = None
+            label = data.get("Label") if isinstance(data, dict) else None
+            if not isinstance(label, str) or not label or "/" in label or "\0" in label:
+                # Keep the occupied filename visible even if we cannot identify its owner.
+                out.append({"id": None, "name": None, "file": str(file), "tokens": [], "definition": None})
                 continue
             args = data.get("ProgramArguments")
             tokens = [a for a in args if isinstance(a, str)] if isinstance(args, list) else (
                 [data["Program"]] if isinstance(data.get("Program"), str) else [])
-            label = data["Label"] if isinstance(data.get("Label"), str) else file.stem
-            out.append({"id": label, "name": label, "tokens": tokens, "file": str(file), "definition": data})
+            out.append({"id": label, "name": label, "tokens": tokens, "file": str(file), "definition": data,
+                        "digest": hashlib.sha256(raw).digest()})
         return out
+
+    def conflict(self, kind: str, rows: list[dict], mine: list[dict]) -> str | None:
+        """A label identifies a loaded job. Its filename is a separate resource."""
+        counts = Counter(row["id"] for row in rows)
+        labels = {row["id"] for row in mine}
+        for label in sorted(labels | {self.ident(kind)}):
+            if counts[label] > 1 or (counts[label] and label not in labels):
+                return f"LaunchAgent label {label} is already in use. Check the conflicting registrations."
+        target = self.plist(kind)
+        if os.path.lexists(target) and not any(Path(row["file"]) == target for row in mine):
+            return f"Cannot establish ownership of {target}. Inspect the existing file before continuing."
+        if any(Path(row["file"]).is_symlink() for row in mine):
+            return "A LaunchAgent file is a symbolic link. Inspect the registration before continuing."
+        return None
 
     def definition(self, kind: str, job: dict) -> dict:
         log = str(Path.home() / "Library" / "Logs" / f"osk-{kind}-{tag(self.vault)}.log")
@@ -348,17 +368,44 @@ class Launchd(Backend):
     def install(self, kind: str, job: dict, stamp: str) -> dict:
         data = self.definition(kind, job)
         file = self.plist(kind)
-        file.parent.mkdir(parents=True, exist_ok=True)
-        core.atomic_write(file, plistlib.dumps(data))
-        self._call(["launchctl", "bootout", f"{self._domain()}/{data['Label']}"], check=False)
-        self._call(["launchctl", "bootstrap", self._domain(), str(file)])
+        # A job can be loaded from outside ~/Library/LaunchAgents. Never adopt it by label.
+        target = f"{self._domain()}/{data['Label']}"
+        status = self._run(["launchctl", "print", target])
+        if status.returncode != 113:
+            reason = "already loaded" if not status.returncode else "could not verify availability"
+            raise OSError(f"Cannot register LaunchAgent {target} — {reason}")
+        payload = plistlib.dumps(data)
+        core.atomic_create(file, payload)
+        # Keep an open descriptor through bootstrap so even a same-content replacement is distinct.
+        identity = None
+        try:
+            with file.open("rb") as created:
+                identity = os.fstat(created.fileno())
+                self._call(["launchctl", "bootstrap", self._domain(), str(file)])
+        except (OSError, subprocess.SubprocessError):
+            # Never boot out a label that may have been claimed by somebody else.
+            if (identity is not None and file.is_file() and os.path.samestat(identity, file.lstat())
+                    and file.read_bytes() == payload):
+                file.unlink()
+            raise
         return {"id": data["Label"], "installed": True, "file": str(file)}
 
     def remove(self, entry: dict, stamp: str) -> dict:
         file = Path(entry["file"])
+        def check_file():
+            if file.is_symlink() or hashlib.sha256(file.read_bytes()).digest() != entry["digest"]:
+                raise OSError(f"The LaunchAgent changed during removal. Inspect {file} and re-plan setup.")
+        check_file()
         backup = _keep(file, file.name, stamp)
-        self._call(["launchctl", "bootout", f"{self._domain()}/{entry['id']}"], check=False)
-        file.unlink(missing_ok=True)
+        target = f"{self._domain()}/{entry['id']}"
+        result = self._run(["launchctl", "bootout", target])
+        # A stale plist may already be unloaded. Only an explicit service-not-found (113)
+        # confirms this. Missing access to the domain or failed bootout must retain the file.
+        if result.returncode and self._run(["launchctl", "print", target]).returncode != 113:
+            detail = _text(result.stderr or result.stdout).strip()[-300:]
+            raise OSError(f"launchctl bootout {target} failed (exit {result.returncode}) — {detail}")
+        check_file()
+        file.unlink()
         return {"id": entry["id"], "removed": True, "backup": backup}
 
 
@@ -482,12 +529,24 @@ def plan(vault: Vault, manager: Backend | None, kind: str, job: dict | None, uni
         rows = manager.entries()
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         return {**out, "action": "error", "error": f"Failed to read registration: {e}"}
+    return _plan_entries(vault, manager, kind, job, uninstall, rows)
+
+
+def _plan_entries(vault: Vault, manager: Backend, kind: str, job: dict | None, uninstall: bool,
+                  rows: list[dict]) -> dict:
+    out = {"backend": manager.name, "id": manager.ident(kind)}
     mine = [r for r in rows if owns(vault, kind, r["name"], r["tokens"])]
+    if isinstance(manager, Launchd):
+        if invalid := sum(r["definition"] is None for r in rows):
+            out["notes"] = [f"Skipped unreadable or invalid LaunchAgent files ({invalid})."]
+        if error := manager.conflict(kind, rows, mine):
+            return {**out, "action": "error", "error": error}
     inside = base.fold(str(vault.root)) + "/"
     others = [r["id"] for r in rows if not any(owns(vault, k, r["name"], r["tokens"]) for k in KINDS)
               and any(base.fold(t).startswith(inside) for t in r["tokens"])]
     if others:
-        out["notes"] = [f"{i}: Another registration targets this vault — leaving it untouched" for i in others]
+        out.setdefault("notes", []).extend(f"{i}: Another registration targets this vault — leaving it untouched"
+                                           for i in others)
     if uninstall:
         out["action"] = "remove" if mine else "absent"
     elif (len(mine) == 1 and mine[0]["name"] == manager.ident(kind)
@@ -506,13 +565,17 @@ def apply(vault: Vault, manager: Backend, kind: str, job: dict | None, approved:
           stamp: str) -> dict:
     """확인한 조치를 한다 — 실행 직전에 다시 계획해, 확인한 것과 다르면 하지 않는다."""
     step = {"step": f"{kind} ({manager.name})"}
-    now = plan(vault, manager, kind, job, uninstall)
+    # Recheck and act on one listing. A second scan could substitute another file with the same label.
+    entries = manager.entries()
+    now = _plan_entries(vault, manager, kind, job, uninstall, entries)
+    if now.get("error"):
+        return {**step, "ok": False, "error": now["error"]}
     if (now.get("action"), now.get("remove")) != (approved.get("action"), approved.get("remove")):
         return {**step, "ok": False, "error": (
             "Registration changed after confirmation — no changes were applied. Re-plan setup and get "
             "confirmation again")}
     done, backups_ = [], []
-    rows = {r["id"]: r for r in manager.entries()}
+    rows = {r["id"]: r for r in entries}
     for ident in now.get("remove", []):
         result = manager.remove(rows[ident], stamp)
         done.append(result["id"])
