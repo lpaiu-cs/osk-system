@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="../README.md">English</a> · <a href="README.ko.md">한국어</a> · <strong>简体中文</strong>
+  <a href="https://github.com/lpaiu-cs/osk-system/blob/main/README.md">English</a> · <a href="README.ko.md">한국어</a> · <strong>简体中文</strong>
 </p>
 
 <p align="center">
@@ -188,6 +188,6 @@ derived-from: "[[订单数据备份时间]]"
 
 ## 基准测试与实测数据
 
-[实验与复现方法](../benchmarks/README.md) · [搜索性能测试](performance-index.md)
+[实验与复现方法](https://github.com/lpaiu-cs/osk-system/blob/main/benchmarks/README.md) · [搜索性能测试](performance-index.md)
 
 [路线图](v6-roadmap.md) · [发行版本](https://github.com/lpaiu-cs/osk-system/releases) · [MIT 许可证](../LICENSE)

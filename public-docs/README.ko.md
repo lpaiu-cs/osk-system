@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="../README.md">English</a> · <strong>한국어</strong> · <a href="README.zh-CN.md">简体中文</a>
+  <a href="https://github.com/lpaiu-cs/osk-system/blob/main/README.md">English</a> · <strong>한국어</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -191,6 +191,6 @@ Claude Code, 대화형 Codex CLI, Antigravity에서 백그라운드 실행 조�
 
 ## 벤치마크와 실측 근거
 
-[자체 실험과 재현 방법](../benchmarks/README.md) · [검색 속도 측정](performance-index.md)
+[자체 실험과 재현 방법](https://github.com/lpaiu-cs/osk-system/blob/main/benchmarks/README.md) · [검색 속도 측정](performance-index.md)
 
 [로드맵](v6-roadmap.md) · [릴리스](https://github.com/lpaiu-cs/osk-system/releases) · [MIT 라이선스](../LICENSE)
