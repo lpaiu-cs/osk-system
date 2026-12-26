@@ -1,6 +1,6 @@
 {
  "version": "v7.2.0",
- "at": "2026-12-26T10:07:01+09:00",
+ "at": "2026-12-26T11:05:36+09:00",
  "files": {
   ".gitattributes": "sha256:6444a2b42e039c1892d904816251b9c4b48a1e367b8fa709c56d9346b235f57b",
   ".github/ISSUE_TEMPLATE/bug_report.md": "sha256:f452f455c347c2b2c3ea4511a62eafb571b341f520fa6b7f254f918432c43fb0",
@@ -210,7 +210,7 @@
   "_governance/_engine/tests/response_growth_cases/runtimes.py": "sha256:3e4c44ee81c7e55e54fc99335bc2abc82192cd850d1b008100013774fbe16121",
   "_governance/_engine/tests/response_growth_cases/support.py": "sha256:6414e629d2dd31df849d4509b5c6d02ccf34b647cd8261e950f75ad38e8434a0",
   "_governance/_engine/tests/surface_snapshot.json": "sha256:430024214efc199a9bce3af8baaf6d4c40582b38f27b1f02bcd7c3bf6aaf0c17",
-  "_governance/_engine/tests/test_adversarial.py": "sha256:b73bdafd8335c994df56b29ae2d2c0db8ca2ca8a32b8a220fd784fe8aef5c790",
+  "_governance/_engine/tests/test_adversarial.py": "sha256:7f4523c16fc216a47d5d1a51d6fef0c323b533f6484504da87166700394b87c4",
   "_governance/_engine/tests/test_architecture.py": "sha256:a71f05644db5ed340e21a41ba6dbb25bbed016f4ff077eae60916461d56e49ba",
   "_governance/_engine/tests/test_codex_forks.py": "sha256:426f670e6e8cdf5a3efdc2ec1e69e36890a2d6ae4e3e433ec2eb2019fc287f94",
   "_governance/_engine/tests/test_cp949.py": "sha256:bc85c760032635f3f002bf035ce5b1676a2860b56187d09a72ebf596360397a9",
