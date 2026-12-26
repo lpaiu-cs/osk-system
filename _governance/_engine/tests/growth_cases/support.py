@@ -1,10 +1,8 @@
 """성장 실행의 수트의 바탕 — 임시 저장소를 세우고, 갈래들이 함께 쓰는 도우미를 둔다.
 
 이 모듈을 읽는 것이 곧 격리다. 갈래 파일과 도는 파일은 엔진보다 이 모듈을 먼저 읽는다."""
-import inspect
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -278,9 +276,15 @@ UPGRADE_NO_PAIR = """
 """
 
 
-def starts_a_process(case):
-    """이 시험이 제 손으로 git이나 다른 프로세스를 띄우는가. 거기서 읽는 것은 OS마다 다를 수 있다. `GATE`는 git을 띄운다."""
-    return re.search(r"\bsubprocess\b|\bGATE\b", inspect.getsource(getattr(case, case._testMethodName))) is not None
+def on_every_system(test):
+    """Windows와 macOS에서도 돌릴 시험의 표시다(`test_growth_workers.py`). git이나 다른 프로세스를 스스로 띄우는 시험과 작업자가
+    실패로 끝난 뒤를 보는 시험에 붙인다 — 거기서 읽는 것은 OS마다 다를 수 있다. 작업자가 답만 돌려주는 시험에는 붙이지 않는다."""
+    test.on_every_system = True
+    return test
+
+
+def runs_on_every_system(case):
+    return hasattr(getattr(case, case._testMethodName), "on_every_system")
 
 
 class MiniVaultCase(unittest.TestCase):

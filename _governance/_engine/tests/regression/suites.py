@@ -39,7 +39,7 @@ LANES = {
 
 
 # OS가 달라도 결과가 같은 수트. 노드·대장·대기열의 판정만 보거나, 소스만 읽거나, ubuntu-latest에서만 도는 발행 단계를
-# 본다. 프로세스를 띄우고 멈추거나 잠금·경로·git을 다루는 시험은 넣지 않는다 — 그런 경우가 섞이면 그것만 다른 파일이
+# 본다. 프로세스의 띄우기·실패·멈추기나 잠금·경로·git을 보는 시험은 넣지 않는다 — 그런 경우가 섞이면 그것만 다른 파일이
 # 돈다(`test_growth_workers.py`).
 PORTABLE = ("test_growth.py", "test_distillation.py", "test_review_cadence.py", "test_architecture.py",
             "test_release_workflow.py")
@@ -62,8 +62,8 @@ def lane(fn):
 # 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히 한 샤드에서 돈다. 틀린 무게는 샤드의 균형만
 # 흐트러뜨린다. 같은 러너도 실행마다 ±30%쯤 흔들린다.
 SECONDS = {
-    "test_growth.py": (156, 98, 54), "test_sync_network.py": (119, 55, 10), MATRIX: (107, 65, 74),
-    "test_growth_workers.py": (102, 54, 35), IN_PROCESS: (80, 47, 37), "test_harness.py": (79, 45, 36),
+    "test_growth.py": (142, 89, 49), "test_sync_network.py": (119, 55, 10), "test_growth_workers.py": (115, 62, 40),
+    MATRIX: (107, 65, 74), IN_PROCESS: (80, 47, 37), "test_harness.py": (79, 45, 36),
     "test_integration.py": (72, 30, 21), LANES["regression.publish"]: (66, 38, 24), "test_setup.py": (66, 31, 21),
     LANES["regression.release_update"]: (64, 32, 20), "test_release_workflow.py": (57, 33, 17),
     ADVERSARIAL: (56, 24, 15), "test_mcp_proxy.py": (54, 41, 37), LANES["regression.sync"]: (53, 21, 4),

@@ -1,10 +1,11 @@
 """Run with python tests/test_growth_workers.py; every check owns a subprocess mini-vault.
 
-Launching a worker, stopping its process tree and refusing a busy lock differ by system. So can what comes back from Git
-or another process, so the cases of test_growth.py that start one themselves run here."""
+Launching a worker, stopping its process tree and refusing a busy lock differ by system. So can what comes back from Git,
+from another process or from a worker that failed, so the cases of test_growth.py that look at one run here. They are marked
+`on_every_system`."""
 import unittest
 
-from growth_cases.support import MiniVaultCase, starts_a_process
+from growth_cases.support import MiniVaultCase, runs_on_every_system
 from growth_cases.rechecks import RecheckCases
 from growth_cases.packets import PacketCases
 from growth_cases.workers import WorkerCases
@@ -16,13 +17,13 @@ class GrowthWorkerTests(WorkerCases, RecoveryCases, MiniVaultCase):
     pass
 
 
-class GrowthProcessTests(RecheckCases, PacketCases, QueueCases, MiniVaultCase):
+class GrowthMarkedTests(RecheckCases, PacketCases, QueueCases, MiniVaultCase):
     pass
 
 
 def load_tests(_loader, tests, _pattern):
     return unittest.TestSuite(case for group in tests for case in group
-                              if isinstance(case, GrowthWorkerTests) or starts_a_process(case))
+                              if isinstance(case, GrowthWorkerTests) or runs_on_every_system(case))
 
 
 if __name__ == '__main__':
