@@ -187,6 +187,64 @@ class SetupTests(unittest.TestCase):
         result = _run(SETUP + body)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS directory spellings')
+    def test_alias_keeps_hook_trust_and_mcp_options(self):
+        self.check_case(r'''
+fake_clis()
+baseline()
+alias = Vault.open(root.with_name(root.name.upper()))
+if not alias.root.exists() or not alias.root.samefile(root):
+    sys.exit(0)  # A case-sensitive volume.
+hosts = ['codex', 'claude']
+assert S.run(VAULT, apply=True, only=hosts, fork=False)[1] == 0
+config = codex_home / 'config.toml'
+config.write_text(config.read_text() + 'disabled_tools = ["update_node"]\n')
+claude = claude_home / '.claude.json'
+data = read(claude)
+data['mcpServers']['osk-system']['env'] = {'EXAMPLE': 'keep'}
+claude.write_text(json.dumps(data))
+files = [config, claude, *(harness.get(h).hook_files()[0] for h in hosts)]
+before = [p.read_bytes() for p in files]
+for remove, expected in [(False, 'keep'), (True, 'remove')]:
+    for item in S.plan(alias, only=hosts, uninstall=remove, fork=False)['hosts']:
+        assert item['mcp']['action'] == expected, item
+        assert set(item['hooks']['events'].values()) == {expected}, item
+assert S.run(alias, apply=True, only=hosts, fork=False)[1] == 0
+assert [p.read_bytes() for p in files] == before
+for h in hosts:
+    app = harness.get(h)
+    assert not S._missing_hooks(alias, app, app.hook_files()[0])['changed']
+    assert not S._hooks(alias, app, False)['changed']
+# An old registration without --harness still needs a manual edit under either spelling.
+config.write_text(config.read_text().replace(', "--harness", "codex"', ''))
+assert 'manual_edit' in S._mcp(alias, harness.get('codex'), False)
+''')
+
+    @unittest.skipUnless(os.name == 'posix', 'literal backslashes in filenames')
+    def test_different_vaults_keep_separate_registrations(self):
+        self.check_case(r'''
+left, right = root / 'part' / 'vault', root / r'part\vault'
+left.mkdir(parents=True)
+right.mkdir()
+a, b = Vault.open(left), Vault.open(right)
+assert not left.samefile(right)
+assert services.tag(a) != services.tag(b)
+# Sharing a script or even the entire engine is not proof of owning its registration.
+engine = base.engine_dir(a)
+engine.mkdir(parents=True)
+server = engine / 'mcp_server.py'
+server.touch()
+base.engine_dir(b).mkdir(parents=True)
+other = base.engine_dir(b) / server.name
+os.link(server, other)
+assert not base.mentions([str(server)], other)
+other.unlink()
+base.engine_dir(b).rmdir()
+base.engine_dir(b).symlink_to(engine, target_is_directory=True)
+assert not base.mentions([str(server)], other)
+assert not services.owns(b, 'sync', 'test', services.job(a, 'sync')['args'])
+''')
+
     def test_first_identity_only_fills_missing_fields_in_the_vault(self):
         self.check_case(FIRST_PROJECT + r'''
 defaults = {'user.name':'OSK User', 'user.email':'osk@users.invalid'}

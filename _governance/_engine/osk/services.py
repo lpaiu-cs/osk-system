@@ -188,7 +188,7 @@ def _win_tokens(execute: str, arguments: str) -> list[str]:
         tokens = shlex.split(f"{execute} {arguments}", posix=False)
     except ValueError:
         tokens = f"{execute} {arguments}".split()
-    return [t.strip('"') for t in tokens]
+    return [t.strip('"').replace("\\", "/") for t in tokens]
 
 
 class TaskScheduler(Backend):

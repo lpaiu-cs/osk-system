@@ -207,7 +207,16 @@ def _hooks(vault: Vault, adapter, uninstall: bool) -> dict:
             if h["event"] == name and h not in matching and (other := base.refers(h["tokens"], base.SCRIPTS[event])):
                 notes.add(f"{name}: Another vault's osk hooks also run here ({other}) — leaving them untouched")
         try:
-            desired = None if uninstall else adapter.hook_group(event, _command(vault, adapter, event))
+            desired = None
+            if not uninstall:
+                command = _command(vault, adapter, event)
+                # An unchanged command keeps its original spelling and Codex trust record.
+                if sys.platform == "darwin" and len(matching) == 1:
+                    tokens = matching[0]["tokens"]
+                    if len(tokens) == 2 and base.same_path(tokens[0], venv_python(vault)) and base.same_path(
+                            tokens[1], _script(vault, event)):
+                        command = adapter.hook_command(tokens)
+                desired = adapter.hook_group(event, command)
         except ValueError as e:
             return {"file": str(path), "error": f"{type(e).__name__}: {e}", "events": {}, "changed": False}
         action, result, matchers = _hook_change(adapter, event, groups, matching, path, desired)
@@ -264,9 +273,8 @@ def _mcp(vault: Vault, adapter, uninstall: bool) -> dict:
     ours = {base.fold(str(target))} if target else set()
     named = [s for s in servers if s["name"] == base.MCP_NAME and base.fold(str(s["file"])) in ours]
     mine = [s for s in named if base.mentions(s["tokens"], server)]
-    want = [base.fold(python.as_posix()), base.fold(server.as_posix())]
-    same = [s for s in mine if [base.fold(t) for t in s["tokens"][:2]] == want
-            and s["tokens"][2:] == ["--harness", adapter.name]]
+    same = [s for s in mine if s["tokens"][2:] == ["--harness", adapter.name]
+            and base.same_path(s["tokens"][0], python) and base.same_path(s["tokens"][1], server)]
     out: dict = {"file": str(target) if target else None}
     elsewhere = sorted({str(s["file"]) for s in servers
                         if s["name"] == base.MCP_NAME and base.fold(str(s["file"])) not in ours})

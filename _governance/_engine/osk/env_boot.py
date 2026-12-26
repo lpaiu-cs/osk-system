@@ -9,6 +9,11 @@ import re
 import subprocess
 import sys
 
+if sys.platform == "darwin":
+    import fcntl
+else:
+    fcntl = None
+
 POINTER = ".osk/active-env.json"
 PYTHON = "Scripts/python.exe" if os.name == "nt" else "bin/python"
 RECEIPT = "osk-environment.json"
@@ -32,14 +37,45 @@ def pointer(root: Path) -> Path:
     return path
 
 
+def directory_spelling(path: Path) -> Path:
+    """Return an existing directory's on-disk spelling on macOS, including its parents.
+
+    resolve() follows symlinks but preserves the caller's case and Unicode form.
+    Ask the filesystem instead of guessing whether the volume is case-sensitive.
+    """
+    if fcntl is not None:
+        try:
+            fd = os.open(path, os.O_EVTONLY | os.O_DIRECTORY)
+            try:
+                raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+                found = Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+                if found.is_absolute() and found.samefile(path):
+                    return found
+            finally:
+                os.close(fd)
+        except OSError:
+            pass  # A missing or inaccessible folder doesn't establish another spelling.
+    return path
+
+
+def _location(root: Path, generation: str) -> Path:
+    key = hashlib.sha256(os.fsencode(os.path.normcase(root))).hexdigest()[:16]
+    home = directory_spelling(Path.home().resolve())
+    return _direct(home / ".osk" / "envs" / key / generation)
+
+
 def location(root: Path, generation: str) -> Path:
     """No executable path from Git or user configuration. The ID names a local copy only."""
     if not isinstance(generation, str) or not re.fullmatch("[0-9a-f]{24}", generation):
         raise ValueError("Invalid OSK environment ID")
     root = root.resolve()
-    key = hashlib.sha256(os.fsencode(os.path.normcase(root))).hexdigest()[:16]
-    folder = _direct(Path.home().resolve() / ".osk" / "envs" / key / generation)
-    if folder.is_relative_to(root):
+    physical = directory_spelling(root)
+    folder = _location(root, generation)
+    # Keep existing generations at their original path. A new generation always
+    # starts under the physical spelling, even if setup was run from an alias.
+    if physical != root and not folder.exists():
+        folder = _location(physical, generation)
+    if folder.is_relative_to(root) or folder.is_relative_to(physical):
         raise ValueError("The local environment directory would be inside the vault")
     return folder
 
@@ -73,7 +109,11 @@ def redirect(root: Path) -> Path | None:
     prefix = Path(sys.prefix)
     # A launcher may reach the same vault through a parent alias such as /var on macOS.
     prefix = prefix.parent.resolve() / prefix.name
-    if prefix != root / ".venv":
+    launcher = root / ".venv"
+    if (prefix != launcher and prefix.name == ".venv"
+            and directory_spelling(prefix.parent) == directory_spelling(root)):
+        prefix = launcher
+    if prefix != launcher:
         if not re.fullmatch("[0-9a-f]{24}", prefix.name) or prefix != location(root, prefix.name):
             return None
     py = selected(root)
