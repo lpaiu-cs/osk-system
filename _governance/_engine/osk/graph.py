@@ -187,13 +187,24 @@ def note_path(cand: Path, candidates) -> Path:
     return cand
 
 
+def note_link(vault: Vault, path: Path) -> Path | None:
+    """Resolve a note's parent before matching the filename or checking old backlinks."""
+    parent = placement.note_directory(vault, path.parent)
+    if parent is None:
+        return None
+    actual = parent / path.name
+    return actual if resolve_in_root(vault, actual) == actual else None
+
+
 def link_paths(vault: Vault, target: str, candidates):
-    """A Unicode alias applies to a note filename only, never to its parent or an external path."""
     p = resolve_in_root(vault, target)
     if p is None:
         return
     for cand in (p, p.with_suffix(".md")):
         if placement.is_md(cand.name):
+            cand = note_link(vault, cand)
+            if cand is None:
+                continue
             cand = note_path(cand, candidates(cand.stem))
         yield cand
 

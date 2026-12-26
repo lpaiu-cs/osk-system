@@ -389,7 +389,15 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     # Git on macOS can compose a filename without updating its Markdown links.
     # Keep a hub named exactly like its folder and replay a journal's reserved path.
     if isinstance(title, str) and _identity is None:
-        folder = Path(space).name if space else resolve_session(vault, session)
+        bound = None if space else resolve_session(vault, session)
+        dest = space or (f"{vault.scope}/{bound}" if bound else None)
+        folder = Path(dest).name if dest else None
+        if dest and (requested := resolve_in_root(vault, dest)) is not None:
+            actual = placement.note_directory(vault, requested)
+            if actual is None:
+                raise WriteError(f"Cannot identify a unique, unlinked cluster directory: {dest}")
+            if actual != requested:
+                space, folder = posix_rel(actual, vault.root), actual.name
         title = folder if folder and nfc(folder) == nfc(title) else nfc(title)
     idx = graph.Index(vault) if _idx is None else _idx
     nodefile.require_complete(idx)

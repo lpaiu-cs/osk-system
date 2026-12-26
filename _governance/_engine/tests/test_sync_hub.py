@@ -1,0 +1,115 @@
+"""Only combine links produced by independent writes to the same unchanged hub."""
+import private_tmp  # noqa: F401
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import unicodedata
+import unittest
+from unittest.mock import patch
+
+from sync_roundtrip import ENGINE, git
+import vault_sync
+from osk import contract, validate, write
+from osk.vault import Vault
+
+
+class HubMergeTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.remote, self.a, self.b = (self.temp / name for name in ("origin.git", "sender", "receiver"))
+        git(self.temp, "init", "-qb", "main", "--bare", str(self.remote))
+        name = unicodedata.normalize("NFD", "한글")
+        self.space = f"00_Scope/{name}"
+        self.hub = Path(self.space) / (name + ".md")
+        for repo in (self.a, self.b):
+            git(self.temp, "clone", "-q", "-c", "core.precomposeunicode=false", str(self.remote), str(repo))
+            git(repo, "config", "user.name", "fixture")
+            git(repo, "config", "user.email", "fixture@example.invalid")
+            if repo == self.a:
+                validate.make_mini_vault(Vault.open(repo), repo)
+                (repo / ".gitignore").write_bytes(b".osk/\n")
+                shutil.copyfile(ENGINE.parents[1] / ".gitattributes", repo / ".gitattributes")
+                (repo / self.space).mkdir()
+                self.create(repo, name)
+                self.create(repo, "원본")
+                (repo / "other.txt").write_bytes(b"base\n")
+                self.commit(repo)
+                git(repo, "push", "-qu", "origin", "main")
+        self.first = self.create(self.a, "추가1")
+        self.second = self.create(self.b, "추가2")
+
+    def create(self, repo, title):
+        result = write.create_node(Vault.open(repo), title, "요약", f"본문 {title}", "fable-5", space=self.space)
+        self.assertTrue(result["ok"])
+        self.assertNotIn("placement_error", result)
+        return result["id"]
+
+    def commit(self, repo):
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "sync fixture")
+
+    def change(self, path, before, after):
+        data = path.read_bytes()
+        self.assertIn(before.encode(), data)
+        path.write_bytes(data.replace(before.encode(), after.encode()))
+
+    def replay(self, expected="conflict"):
+        self.commit(self.a)
+        self.commit(self.b)
+        git(self.a, "push", "-q", "origin", "main")
+        before = git(self.b, "rev-parse", "HEAD")
+        with vault_sync.fetch_snapshot(self.b) as (snapshot, status, detail):
+            self.assertEqual(status, "ok", detail)
+            _, status, detail = vault_sync.rebase_snapshot(self.b, snapshot)
+        self.assertEqual(status, expected, detail)
+        self.assertIsNone(vault_sync.in_progress(self.b, 5))
+        self.assertFalse(git(self.b, "status", "--porcelain"))
+        self.assertEqual(git(self.remote, "rev-parse", "main"), git(self.a, "rev-parse", "HEAD"))
+        if expected == "conflict":
+            self.assertEqual(git(self.b, "rev-parse", "HEAD"), before)
+        return detail
+
+    def test_disjoint_additions_preserve_both_bodies_and_latest_stamp(self):
+        self.create(self.a, "추가3")
+        stamp = "2099-12-31 12:00 (KST)"
+        self.change(self.a / self.hub, 'updated: "' + contract.parse(self.a / self.hub).meta["updated"],
+                    'updated: "' + stamp)
+        self.assertIn("Joined disjoint new hub links", self.replay("ok"))
+        node = contract.parse(self.b / self.hub)
+        self.assertEqual(node.wikilinks(), ["원본", "추가1", "추가3", "추가2"])
+        self.assertEqual(node.meta["updated"], stamp)
+        self.assertEqual(contract.parse(self.b / self.space / "추가1.md").id, self.first)
+        self.assertEqual(contract.parse(self.b / self.space / "추가2.md").id, self.second)
+
+    def test_hub_body_edited(self):
+        self.change(self.a / self.hub, "본문", "새 본문")
+        self.replay()
+
+    def test_existing_link_edited(self):
+        self.change(self.b / self.hub, "[[원본]]", "[[수정]]")
+        self.replay()
+
+    def test_hub_identity_changed(self):
+        path = self.a / self.hub
+        old = contract.parse(path).id
+        self.change(path, old, old[:7] + "aaaa-bbbbbbbb")
+        self.replay()
+
+    def test_child_identity_duplicated(self):
+        self.change(self.b / self.space / "추가2.md", self.second, self.first)
+        self.replay()
+
+    def test_missing_new_child(self):
+        (self.a / self.space / "추가1.md").unlink()
+        self.replay()
+
+    def test_other_conflict(self):
+        for repo in (self.a, self.b):
+            (repo / "other.txt").write_bytes(repo.name.encode())
+        self.replay()
+
+
+if __name__ == "__main__":
+    unittest.main()

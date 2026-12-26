@@ -728,6 +728,58 @@ def portable_paths():
     print('portable Git paths: PASS (incoming, independent edits, outgoing, repair)')
 
 
+def offline_folder_aliases():
+    """Keep the original Git directory while staging edits, deletes and new siblings offline."""
+    if sys.platform != 'darwin':
+        return
+    import vault_sync as vs
+    from sync_roundtrip import git
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td).resolve()
+        git(root, 'init', '-q', '-b', 'main')
+        git(root, 'config', 'user.name', 'fixture')
+        git(root, 'config', 'user.email', 'fixture@example.invalid')
+        git(root, 'config', 'commit.gpgsign', 'false')
+        git(root, 'config', 'core.precomposeunicode', 'false')
+        parent = '00_Scope/' + unicodedata.normalize('NFD', '한글') + '/내부 폴더'
+        folder = root / parent
+        folder.mkdir(parents=True)
+        (folder / '기존.md').write_bytes(b'old\n')
+        (folder / 'delete.md').touch()
+        (folder / 'data.bin').write_bytes(b'\0untouched')
+        (root / '.gitignore').write_bytes(b'*.local\n')
+        git(root, 'add', '-A')
+        git(root, 'commit', '-qm', 'original')
+        git(root, 'config', 'core.precomposeunicode', 'true')
+        (folder / '기존.md').write_bytes(b'edit\n')
+        (folder / 'delete.md').unlink()
+        (folder / 'ignored.local').write_bytes(b'private')
+        (folder / '새 폴더').mkdir()
+        new = ('추가.md', '새 폴더/기록.md', 'a[1].md')
+        for name in new:
+            (folder / name).write_bytes(name.encode())
+        (root / 'unrelated').touch()
+        for _ in range(2):
+            result = vs.commit_local(root, 'offline')
+            assert result[1] == 'ok', result
+            paths = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            expected = {f'{parent}/{name}' for name in (*new, '기존.md', 'data.bin')}
+            assert paths == expected | {'.gitignore', 'unrelated'}, paths
+            assert git(root, 'rev-list', '--count', 'HEAD') == '2'
+            assert not git(root, '-c', 'core.precomposeunicode=false', 'status', '--porcelain')
+            assert git(root, 'config', 'core.precomposeunicode') == 'true'
+        # Two real parents with different children must not be conflated.
+        blob = git(root, 'rev-parse', 'HEAD:unrelated')
+        twin = unicodedata.normalize('NFC', parent) + '/other.md'
+        git(root, 'update-index', '--add', '--cacheinfo', f'100644,{blob},{twin}')
+        before = git(root, 'ls-files', '-sz')
+        result = vs.commit_local(root, 'unsafe')
+        assert result[1] == 'error' and 'paths collide' in result[2], result
+        assert git(root, 'ls-files', '-sz') == before
+    print('NFD folder offline edits and ambiguous parents: PASS')
+
+
 def local_only():
     """No origin, or an origin that is the public canonical repository: the daemon commits and
     never fetches or pushes. A remote under another name is no remote to it (#254 review)."""
@@ -912,5 +964,6 @@ if __name__ == '__main__':
     receiving_device()
     untrack_ahead_remote()
     portable_paths()
+    offline_folder_aliases()
     local_only()
     daemon_skip_ci_boundary()
