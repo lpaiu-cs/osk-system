@@ -19,6 +19,7 @@ from . import (approvals, contract, conversation_capture, conversation_state, di
                graph, nodefile, person_review, prose, provenance, raw, region_tree, secrets, transcripts,
                write, placement)
 from .core import local_lock_path, mutation_lock, posix_rel, resolve_in_root, sha256_bytes, sha256_file
+from .naming import nfc
 from .vault import Vault
 
 # 증류가 쓰는 자리 — Person은 소속 scope 없는 세션이 Person에 둘 것만 남길 때다(시행령 §3 9항 3호).
@@ -988,6 +989,9 @@ class _Distilling:
         raw_summary = bool(job and not job.get("summary_stripped"))
         raw_drafter = bool(job and not job.get("drafter_normalized"))
         if self.operation == "create":
+            if job and nfc(request["title"]) == nfc(job["target"]["name"]):
+                # Reuse the reserved spelling, including jobs prepared before NFC writes.
+                request["title"] = job["target"]["name"]
             result = write.create_node_locked(self.vault,
                 **request, _before_write=self.prepare, _legacy_raw=legacy_raw,
                 _raw_summary=raw_summary, _raw_drafter=raw_drafter,

@@ -25,7 +25,7 @@ if __name__ == "__main__":
     env_boot.dispatch()
 
 import vault_sync  # noqa: E402
-from osk import core, epoch, provenance, raw, update_state  # noqa: E402
+from osk import core, epoch, naming, provenance, raw, update_state  # noqa: E402
 from osk._portalock import lock_exclusive, unlock  # noqa: E402
 # 잠금 자리와 마지막 주기의 기록은 `osk.sync_status`에 산다 — update·setup·doctor가 데몬을 import하지 않고 읽는다.
 from osk.sync_status import STALE, STATUS, last, trouble  # noqa: E402,F401
@@ -155,6 +155,79 @@ def _raw_boundary(root: Path, remote: str | None = None, *, base: str | None = N
     return errors
 
 
+def _paths(root: Path, *args: str) -> set[str]:
+    result = vault_sync.run_git(root, list(args), 30, text=False)
+    if result.returncode:
+        raise RuntimeError(f"could not inspect Git paths ({args[0]})")
+    paths = set()
+    for entry in result.stdout.split(b"\0"):
+        if entry:
+            try:
+                paths.add(entry.decode("utf-8"))
+            except UnicodeError as e:
+                raise RuntimeError(f"non-UTF-8 path {entry!r}") from e
+    return paths
+
+
+def _tree(root: Path, ref: str) -> set[str]:
+    return _paths(root, "ls-tree", "-rz", "--name-only", ref)
+
+
+def _protect_ignored(root: Path, additions: set[str]) -> None:
+    """Git may overwrite ignored files when checking out a peer's new paths."""
+    if not additions:
+        return
+    # --directory would collapse cache/private into cache/ and incorrectly
+    # block a separate cache/shared file from the other device.
+    ignored = _paths(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+    protected = {naming.portable_name_key(p) for p in ignored}
+    parents = {part for path in protected for part in _parents(path)}
+    for path in sorted(additions):
+        if path.startswith(".osk/"):
+            continue  # rebase_snapshot separately preserves legacy device state.
+        key = naming.portable_name_key(path)
+        if key in protected or key in parents or any(p in protected for p in _parents(key)):
+            raise RuntimeError(f"remote path {path!r} overlaps an ignored local file or folder")
+
+
+def _parents(path: str):
+    while "/" in path:
+        path = path.rsplit("/", 1)[0]
+        yield path
+
+
+def _check_paths(root: Path, remote: str, fork: str | None) -> None:
+    """Before add/rebase, include external edits and names added independently by peers."""
+    local = _paths(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                   "--exclude=/.osk/*")
+    # Replacing a file with a directory leaves a filesystem entry at the
+    # indexed path, so ls-files --deleted alone can miss this removal.
+    local -= _paths(root, "diff", "-z", "--name-only", "--diff-filter=D", "--no-renames", "--")
+    incoming = _tree(root, remote)
+    base = incoming if remote == fork else _tree(root, fork) if fork else set()
+    _protect_ignored(root, incoming - base)
+    for source, paths, other in (("local", local, incoming), ("remote", incoming, local)):
+        if source == "remote" and local == incoming:
+            continue
+        error = naming.portable_path_error(paths)
+        if error and fork and os.name != "nt":
+            # An old shared Windows-incompatible file may be renamed by either
+            # peer. Exempt only unchanged originals the other side eliminated.
+            removed = (paths & base) - other
+            if removed:
+                target = [remote] if source == "remote" else []
+                changed = _paths(root, "diff", "-z", "--name-only", "--no-renames", fork, *target, "--")
+                error = naming.repair_path_error(paths, base, removed - changed)
+        if error:
+            raise RuntimeError(f"{source}: {error}")
+    if fork and remote != fork and local != incoming:
+        # Keep explicit deletions and case-only renames. Never accept a new
+        # alias just because each side alone is a valid checkout.
+        combined = (incoming - (base - local)) | (local - base)
+        if combined != incoming and combined != local and (error := naming.portable_path_error(combined)):
+            raise RuntimeError(f"combined: {error}")
+
+
 def _keep_local(root: Path) -> None:
     """`.osk/`는 기기 로컬 설정이다(Mechanism §1-2 5항). 루트 무시 규칙에 `.osk/`가 없는
     옛 vault에서도 `git add -A`가 실행 기록과 이 기기의 CLI 경로를 싣지 않게 한다 — 자기만
@@ -186,6 +259,11 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
         return f"Could not ensure the required branch was checked out — sync skipped: {detail}", None
     if switched:
         print(f"sync: {detail}", file=sys.stderr)
+    if fetched:
+        try:
+            _check_paths(root, *fetched)
+        except (OSError, RuntimeError) as e:
+            return f"Remote sync paused — check filenames before syncing ({e})", None
     try:
         for source, ref in (("local", None), ("remote", fetched[0] if fetched else None)):
             if source == "remote" and not ref:
@@ -217,6 +295,13 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
     head = vault_sync.head_commit(root, 10)
     if not head:
         return "Push failed: cannot determine the commit SHA", None
+    # Git filters, hooks or writers outside the mutation lock may have changed
+    # the result. Check the exact commit that push_snapshot will send.
+    try:
+        if error := naming.portable_path_error(_tree(root, head)):
+            return f"Remote sync paused — outgoing commit: {error}", None
+    except (OSError, RuntimeError) as e:
+        return f"Remote sync paused — cannot check outgoing filenames: {e}", None
     try:
         errors = _raw_boundary(root, head, base=fetched[0])
         if errors:

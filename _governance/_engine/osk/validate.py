@@ -669,15 +669,15 @@ def _outgoing_refs(idx: "graph.Index", stem: str, members: set) -> set:
     압력이 증거 계층으로 샌다 — 근거는 조건부인데(헌법 9조 1항) 도달은
     필수이므로, 필수를 조건부 위에 얹지 않는다.
 
-    이름형·경로형 Link 모두 마지막 조각으로 접는다. 구성원이 아닌 대상 —
-    군집 밖 노드·비노드 — 은 마지막 교집합에서 떨어진다."""
+    전체 Link를 먼저 해석하고, 해당 군집의 실제 노드 경로만 센다."""
     n = idx.node(idx.nodes[stem][0])
     near = set()
     for t in set(n.wikilinks()):
-        base = t.rsplit("/", 1)[-1].strip()
-        near.add(base[:-3] if base.endswith(".md") else base)
+        hit = idx.locate(t)
+        if hit and hit[0].stem in members and idx.nodes[hit[0].stem][0] == hit[0]:
+            near.add(hit[0].stem)
     near.discard(stem)
-    return near & members
+    return near
 
 
 # 상주 표면 비용의 상한 — 초과는 회귀다. 이 blob(도구의 이름·설명·스키마)은
