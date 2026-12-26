@@ -181,9 +181,9 @@ def _tree(root: Path, ref: str) -> set[str]:
     return _paths(root, "ls-tree", "-rz", "--name-only", ref)
 
 
-def _protect_ignored(root: Path, additions: set[str]) -> None:
-    """Git may overwrite ignored files when checking out a peer's new paths."""
-    if not additions:
+def _protect_ignored(root: Path, created: set[str]) -> None:
+    """Git may overwrite ignored files when a checkout creates these paths."""
+    if not created:
         return
     # --directory would collapse cache/private into cache/ and incorrectly
     # block a separate cache/shared file from the other device.
@@ -193,12 +193,13 @@ def _protect_ignored(root: Path, additions: set[str]) -> None:
         ignored |= _paths(root, "-c", "core.precomposeunicode=false", *scan)
     protected = {naming.portable_name_key(p) for p in ignored}
     parents = {part for path in protected for part in _parents(path)}
-    for path in sorted(additions):
+    for path in sorted(created):
         if path.startswith(".osk/"):
             continue  # rebase_snapshot separately preserves legacy device state.
         key = naming.portable_name_key(path)
         if key in protected or key in parents or any(p in protected for p in _parents(key)):
-            raise RuntimeError(f"remote path {path!r} overlaps an ignored local file or folder")
+            raise RuntimeError(f"this would overwrite the ignored local file or folder at {path!r} — move it "
+                               "aside until sync succeeds")
 
 
 def _parents(path: str):
@@ -218,7 +219,11 @@ def _check_paths(root: Path, remote: str, fork: str | None) -> None:
     local -= _paths(root, "diff", "-z", "--name-only", "--diff-filter=D", "--no-renames", "--")
     incoming = _tree(root, remote)
     base = incoming if remote == fork else _tree(root, fork) if fork else set()
-    _protect_ignored(root, incoming - base)
+    if remote != fork:
+        # The rebase checks out the remote tree, then replays the commits not sent yet. Both can bring
+        # back a file this device stopped tracking, and replaying that change then deletes it.
+        replayed = _paths(root, "log", "-z", "--format=", "--name-only", "--no-renames", f"{fork}..HEAD") if fork else set()
+        _protect_ignored(root, (incoming | replayed) - local)
     for source, paths, other in (("local", local, incoming), ("remote", incoming, local)):
         if source == "remote" and local == incoming:
             continue
@@ -276,11 +281,13 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
     # this cycle: do not let the old worker start another mutation after replacing itself.
     if epoch.stale():
         return _OLD_ENGINE, None
+    paused = None
     if fetched:
         try:
             _check_paths(root, *fetched)
         except (OSError, RuntimeError) as e:
-            return f"Remote sync paused — check filenames before syncing ({e})", None
+            # Only the exchange has to stop. This device still gets its restore point below.
+            paused, fetched = f"Remote sync paused — check filenames before syncing ({e})", None
     try:
         for source, ref in (("local", None), ("remote", fetched[0] if fetched else None)):
             if source == "remote" and not ref:
@@ -299,9 +306,9 @@ def _once_locked(root: Path, fetched: tuple[str, str | None] | None) -> tuple[st
     msg = _commit_message(root)
     ok, st, detail = vault_sync.commit_local(root, msg)
     if st != "ok":
-        return f"Commit failed: {st} {detail}", None
+        return paused or f"Commit failed: {st} {detail}", None
     if not fetched:
-        return "ok", None
+        return f"{paused} (local commits only)" if paused else "ok", None
     _changed, st, detail = vault_sync.rebase_snapshot(root, fetched)
     if st == "conflict":
         return f"Pull conflict — manual intervention required: {detail}", None

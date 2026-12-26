@@ -27,10 +27,16 @@ vault at all.
 - Files or folders whose names differ only in letter case or in how Hangul is encoded,
   so they become the same name on another device
 
-The session start notice and `doctor` name the path. Rename it and sync resumes on
-the next cycle. If a Mac on an earlier release added notes to a Hangul-named folder
-while offline, you may need the commands in
+The session start notice and `doctor` name the path. Local commits on this device
+continue in the meantime. Rename the file and sync resumes on the next cycle. If a
+Mac on an earlier release added notes to a Hangul-named folder while offline, you may
+need the commands in
 [SETUP](SETUP.md#한글-폴더에-새-노트-추가) (Korean).
+
+**Sync no longer removes a file you took out of Git on this device.** If another
+device still had the file, sync could silently delete your copy. Remote sync now
+pauses and names the path. Move the file out of the vault for a moment, then put it
+back once sync succeeds.
 
 **OSK won't delete a note while `.trash` is a link.** If the trash points to another
 folder, a deleted note could leave the vault. Replace the link with an ordinary folder,

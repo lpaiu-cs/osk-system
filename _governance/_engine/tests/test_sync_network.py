@@ -568,7 +568,7 @@ def untrack_ahead_remote():
 
 
 def portable_paths():
-    """A path that would break another checkout never reaches add/rebase/push."""
+    """A path that would break another checkout never reaches rebase or push. This device's own commits go on."""
     import sync_daemon as sync
     import vault_sync as vs
     from osk import naming
@@ -657,12 +657,13 @@ def portable_paths():
                 assert result.returncode and name.encode() in result.stderr, result
             # Simulate a different machine pushing (our tracking ref is still at base).
             git('update-ref', 'refs/remotes/origin/main', base)
-            before = git('ls-files', '--stage')
+            dirty.write_bytes(f'edited before {name}'.encode())
             status = sync.once(root)
             assert status.startswith('Remote sync paused') and name in status, status
             assert sync.trouble(root) == status
-            assert dirty.read_bytes() == b'local changes' and git('rev-parse', 'HEAD') == base
-            assert git('ls-files', '--stage') == before and not git('for-each-ref', 'refs/osk-sync/')
+            # Only the exchange stops: the edit has a restore point and nothing of the peer came in.
+            assert git('show', 'HEAD:' + dirty.name) == dirty.read_text() == f'edited before {name}'
+            assert git('ls-files').split('\n') == ['.gitignore', dirty.name] and not git('for-each-ref', 'refs/osk-sync/')
         git('push', '-qf', 'origin', extra('cache/shared.txt') + ':main')
         git('update-ref', 'refs/remotes/origin/main', base)
         assert sync.once(root) == 'ok' and not sync.trouble(root)
@@ -681,11 +682,10 @@ def portable_paths():
             original = git('rev-parse', 'main', at=bare)
             bad = root / 'CON.md'
             bad.write_bytes(b'keep this')
-            assert bad.name in sync.once(root) and not git('ls-files', bad.name)
-            git('add', bad.name)
-            git('commit', '-qm', 'external commit')
-            assert bad.name in sync.once(root) and bad.read_bytes() == b'keep this'
-            assert git('rev-parse', 'main', at=bare) == original
+            for _ in range(2):          # saved here, never sent
+                assert bad.name in sync.once(root) and bad.read_bytes() == b'keep this'
+                assert git('show', 'HEAD:' + bad.name) == 'keep this'
+                assert git('rev-parse', 'main', at=bare) == original
             bad.rename(root / 'fixed.md')
             assert sync.once(root) == 'ok'
             assert git('show', 'main:fixed.md', at=bare) == 'keep this'
@@ -727,6 +727,60 @@ def portable_paths():
             from sync_roundtrip import legacy_note
             legacy_note(root, bare, Path(td))
     print('portable Git paths: PASS (incoming, independent edits, outgoing, repair)')
+
+
+def private_file():
+    """A file that this device stopped tracking keeps its bytes while the remote or an unsent commit still has it."""
+    import sync_daemon as sync
+    for shared, moved in ((True, False), (True, True), (False, True)):      # moved: another device pushed meanwhile
+        with tempfile.TemporaryDirectory() as td:
+            root, bare, peer = Path(td) / 'local', Path(td) / 'remote.git', Path(td) / 'peer'
+
+            def git(*args, at=root):
+                return subprocess.run(['git', '-C', str(at), *args], capture_output=True, check=True,
+                                      timeout=30).stdout.decode('utf-8').rstrip('\n')
+
+            root.mkdir()
+            git('init', '-q', '-b', 'main')
+            (root / '.gitignore').write_bytes(b'.osk/\n')
+            private = root / 'device.md'
+            for path in (root / 'other.md', *([private] if shared else [])):
+                path.write_bytes(b'shared')
+            git('init', '-q', '--bare', '-b', 'main', str(bare))
+            git('clone', '-q', str(bare), str(peer))
+            for at in (root, peer):
+                for key, value in (('user.name', 'fixture'), ('user.email', 'fixture@example.invalid'),
+                                   ('commit.gpgsign', 'false'), ('core.autocrlf', 'false')):
+                    git('config', key, value, at=at)
+            git('add', '-A')
+            git('commit', '-qm', 'base')
+            git('remote', 'add', 'origin', str(bare))
+            git('push', '-qu', 'origin', 'main')
+            approve(root, bare)
+
+            if not shared:
+                private.write_bytes(b'draft')
+                git('add', '-A')
+                git('commit', '-qm', 'not sent yet')
+            git('rm', '-q', '--cached', private.name)
+            # Git itself protects the file only while no rule in force ignores it.
+            rule = root / ('.gitignore' if shared else '.git/info/exclude')
+            rule.write_bytes(b'.osk/\ndevice.md\n')
+            private.write_bytes(b'only here')
+            if moved:
+                git('pull', '-q', at=peer)
+                (peer / 'other.md').write_bytes(b'from the peer')
+                git('commit', '-qam', 'unrelated', at=peer)
+                git('push', '-q', at=peer)
+                status = sync.once(root)
+                assert status.startswith('Remote sync paused') and private.name in status, status
+                assert private.read_bytes() == b'only here'
+                aside = private.rename(Path(td) / 'aside')      # what the status asks for
+                assert sync.once(root) == 'ok' and (root / 'other.md').read_bytes() == b'from the peer'
+                aside.rename(private)
+            assert sync.once(root) == 'ok' and private.read_bytes() == b'only here'
+            assert git('ls-tree', '--name-only', 'main', at=bare) == '.gitignore\nother.md'
+    print('file taken out of Git keeps its bytes: PASS (remote unchanged, another device pushed, unsent commit)')
 
 
 def offline_folder_aliases():
@@ -1024,6 +1078,7 @@ if __name__ == '__main__':
     receiving_device()
     untrack_ahead_remote()
     portable_paths()
+    private_file()
     offline_folder_aliases()
     local_only()
     daemon_skip_ci_boundary()
