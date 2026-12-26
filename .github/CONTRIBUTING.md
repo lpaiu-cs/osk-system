@@ -4,7 +4,7 @@ Thank you for your interest in contributing to `osk-system`.
 
 Write issues and pull requests in English or Korean. Edit the Markdown freely, keeping headings in English and removing sections that don't apply.
 
-The four governing documents under `_governance/` are maintained in Korean. See the [English summary](public-docs/GOVERNANCE-SUMMARY.md) and the [guide to the file format](public-docs/FORMAT.md) for background.
+The four governing documents under `_governance/` are maintained in Korean. See the [English summary](../public-docs/GOVERNANCE-SUMMARY.md) and the [guide to the file format](../public-docs/FORMAT.md) for background.
 
 ## Ways to Contribute
 
@@ -19,13 +19,13 @@ Keep vulnerability details private. See [SECURITY.md](SECURITY.md).
 
 ## Engine Changes
 
-Follow the [engine code standard](public-docs/CODE-STANDARD.md) (in Korean) and nearby conventions that agree with it. Keep the code clear and maintainable as you apply these rules.
+Follow the [engine code standard](../public-docs/CODE-STANDARD.md) (in Korean) and nearby conventions that agree with it. Keep the code clear and maintainable as you apply these rules.
 
 Fix problems where they originate. Check other callers and existing data before removing a workaround. Share code when callers rely on the same rule. When behavior, names or call relationships change, update or remove stale comments in the affected functions and their callers.
 
 ## Development Setup
 
-Install **Python 3.11+** and **Git**. See [public-docs/SETUP.md](public-docs/SETUP.md) for platform details.
+Install **Python 3.11+** and **Git**. See [public-docs/SETUP.md](../public-docs/SETUP.md) for platform details.
 
 **macOS / Linux:**
 
@@ -65,10 +65,10 @@ During development, run only the relevant test modules, **each in its own Python
 
 - Start a new test file with `import private_tmp`. It gives the test an empty temporary folder and removes it at the end; leftovers make later runs slower.
 - Register new engine files with `git add -N -- <new-file>` before checks that use Git's file list.
-- Run [test_architecture.py](_governance/_engine/tests/test_architecture.py) for engine code changes. Register new modules in `LAYERS` first.
-- When moving or refactoring engine code, or changing MCP tools or `osk` CLI options, run [test_surface_snapshot.py](_governance/_engine/tests/test_surface_snapshot.py).
+- Run [test_architecture.py](../_governance/_engine/tests/test_architecture.py) for engine code changes. Register new modules in `LAYERS` first.
+- When moving or refactoring engine code, or changing MCP tools or `osk` CLI options, run [test_surface_snapshot.py](../_governance/_engine/tests/test_surface_snapshot.py).
 
-A release candidate must pass the [release workflow](.github/workflows/release.yml) on its `vX.Y-devel` branch before the release PR is merged. It runs the full [regression suite](_governance/_engine/tests/test_regression.py) and upgrade checks on Windows, Ubuntu and macOS. See [release verification](public-docs/SETUP.md#정본-릴리스와-갱신) (in Korean) and the [CI workflow](.github/workflows/ci.yml).
+A release candidate must pass the [release workflow](workflows/release.yml) on its `vX.Y-devel` branch before the release PR is merged. It runs the full [regression suite](../_governance/_engine/tests/test_regression.py) and upgrade checks on Windows, Ubuntu and macOS. See [release verification](../public-docs/SETUP.md#정본-릴리스와-갱신) (in Korean) and the [CI workflow](workflows/ci.yml).
 
 ## Repository Conventions
 
@@ -83,8 +83,8 @@ A release candidate must pass the [release workflow](.github/workflows/release.y
 1. Branch from the `vX.Y-devel` branch for your target release and open the PR against that same branch. `main` is reserved for release PRs (`vX.Y-devel` -> `main`).
 2. For development PRs targeting `vX.Y-devel`, include `[skip ci]` in commit subjects. The CI workflow skips release PRs because the release workflow checks the same commit.
 3. For a linked issue, use a title such as `Task #123: Restore exact matches` and start the description with `Related issue: #123`. Otherwise, use a short descriptive title and remove the issue line.
-4. Review the entire diff, including AI-assisted changes. In the [PR template](.github/PULL_REQUEST_TEMPLATE.md), explain the change and how you checked it.
+4. Review the entire diff, including AI-assisted changes. In the [PR template](PULL_REQUEST_TEMPLATE.md), explain the change and how you checked it.
 
 ## Code of Conduct and License
 
-By participating in this project, you agree to abide by the [Code of Conduct](CODE_OF_CONDUCT.md). All contributions are licensed under the [MIT License](LICENSE).
+By participating in this project, you agree to abide by the [Code of Conduct](CODE_OF_CONDUCT.md). All contributions are licensed under the [MIT License](../LICENSE).

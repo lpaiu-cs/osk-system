@@ -697,7 +697,8 @@ def test_documented_one_liners():
       · 틀린 호출을 맞다고 보면 → 대조군 단언 둘이 실패"""
     import re
     repo = ENGINE.parent.parent
-    files = [*sorted(repo.glob("*.md")), *sorted((repo / "public-docs").rglob("*.md")), *sorted((repo / "_governance").glob("*.md"))]
+    files = [*sorted(repo.glob("*.md")), *sorted((repo / ".github").glob("*.md")), *sorted((repo / "public-docs").rglob("*.md")),
+             *sorted((repo / "_governance").glob("*.md"))]
     found = [(p.relative_to(repo).as_posix(), m.group(2)) for p in files if p.is_file()
              for m in re.finditer(r"""(?:python[\w.]*|py)(?: -\w+)* -c (["'])(.*\bosk\b.*)\1""",
                                   p.read_text(encoding="utf-8"))]

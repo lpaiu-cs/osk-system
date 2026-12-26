@@ -511,7 +511,7 @@ codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance
 ```
 
 This adds an `[mcp_servers.osk-system]` table with `command` and `args` to
-`~/.codex/config.toml`. Codex reads TOML, so do not paste `.mcp.json.example`
+`~/.codex/config.toml`. Codex reads TOML, so do not paste `public-docs/mcp.json.example`
 into it.
 
 **Check:** `codex mcp list` shows `osk-system` with status `enabled`.
