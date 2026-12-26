@@ -617,6 +617,15 @@ def portable_paths():
             # must work even if this test host cannot materialize both names.
             legacy = extra('Readme.md', 'README.md')
             sync._check_paths(root, legacy, legacy)
+            sync._check_paths(root, extra('Readme.md', 'README.md', 'journal.md'), legacy)
+            # The remote adds an alias of a path we retired. A checkout
+            # would collide before replay can remove the old path.
+            try:
+                sync._check_paths(root, extra('Old.md', 'OLD.md'), extra('Old.md'))
+            except RuntimeError as exc:
+                assert 'collide' in str(exc), exc
+            else:
+                raise AssertionError('a new alias escaped as a legacy repair')
         for name in ('bad:name.md', 'README.md'):
             git('push', '-qf', 'origin', extra(name) + ':main')
             if os.name == 'nt' and ':' in name:

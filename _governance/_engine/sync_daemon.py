@@ -217,13 +217,7 @@ def _check_paths(root: Path, remote: str, fork: str | None) -> None:
             if removed:
                 target = [remote] if source == "remote" else []
                 changed = _paths(root, "diff", "-z", "--name-only", "--no-renames", fork, *target, "--")
-                retiring = removed - changed
-                # A previously shared collision can itself be the subject of
-                # the repair. Never hide a collision with a newly added alias.
-                if paths <= base:
-                    error = naming.portable_path_error(paths - retiring)
-                else:
-                    error = naming.portable_path_error(paths, retiring=retiring)
+                error = naming.repair_path_error(paths, base, removed - changed)
         if error:
             raise RuntimeError(f"{source}: {error}")
     if fork and remote != fork and local != incoming:

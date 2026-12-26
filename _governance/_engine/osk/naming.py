@@ -47,7 +47,14 @@ def _reserved_device(name: str) -> bool:
     return name.split(".", 1)[0].rstrip(" ").upper() in _WIN_RESERVED
 
 
-def portable_path_error(paths: set[str], *, retiring: set[str] | None = None) -> str | None:
+def _components(path: str):
+    parts = path.split("/")
+    for i, name in enumerate(parts, 1):
+        prefix = "/".join(parts[:i])
+        yield portable_name_key(prefix), (prefix, i < len(parts)), name
+
+
+def portable_path_error(paths: set[str]) -> str | None:
     """Check Git tree entries, including directory aliases and file/directory conflicts.
 
     Ordinary Git filenames may contain link delimiters or start with a dot.
@@ -55,23 +62,32 @@ def portable_path_error(paths: set[str], *, retiring: set[str] | None = None) ->
     """
     seen = {}
     for path in sorted(paths):
-        parts = path.split("/")
-        for i, name in enumerate(parts, 1):
-            prefix = "/".join(parts[:i])
-            key = portable_name_key(prefix)
-            entry = (prefix, i < len(parts))
+        for key, entry, name in _components(path):
             previous = seen.get(key)
             if previous:
                 if previous != entry:
                     return f"paths collide on another device ({previous[0]!r}, {path!r})"
-                if not retiring:
-                    continue
-            seen[key] = entry
-            if retiring and path in retiring:
                 continue
+            seen[key] = entry
             if (_reserved_device(name) or name.endswith((".", " "))
                     or any(c in _BAD_TITLE_CHARS or ord(c) < 32 for c in name)):
                 return f"Windows cannot use {path!r}"
+    return None
+
+
+def repair_path_error(paths: set[str], base: set[str], retiring: set[str]) -> str | None:
+    """Exempt only unchanged old names removed by the other peer.
+
+    A newly introduced alias can still overwrite an old file during checkout,
+    even if that old file will be removed by the subsequent replay.
+    """
+    if error := portable_path_error(paths - retiring):
+        return error
+    added = {key: entry for path in paths - base for key, entry, _ in _components(path)}
+    for path in sorted(retiring):
+        for key, entry, _ in _components(path):
+            if key in added and added[key] != entry:
+                return f"paths collide on another device ({added[key][0]!r}, {path!r})"
     return None
 
 
