@@ -387,10 +387,20 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     space가 없으면 세션 라우팅으로 착지를 정하고, 라우팅이 없으면 space를
     요구한 뒤 성공 시 그 scope로 세션을 확정한다. 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     # Git on macOS can compose a filename without updating its Markdown links.
-    # Keep a hub named exactly like its folder and replay a journal's reserved path.
-    if isinstance(title, str) and _identity is None:
-        folder = Path(space).name if space else resolve_session(vault, session)
-        title = folder if folder and nfc(folder) == nfc(title) else nfc(title)
+    # Keep a hub named exactly like its folder. A distillation retry sends the original
+    # request again, so it must reach the same folder that the journal reserved.
+    if isinstance(title, str):
+        bound = None if space else resolve_session(vault, session)
+        dest = space or (f"{vault.scope}/{bound}" if bound else None)
+        folder = Path(dest).name if dest else None
+        if dest and (requested := resolve_in_root(vault, dest)) is not None:
+            actual = placement.note_directory(vault, requested)
+            if actual is None:
+                raise WriteError(f"Cannot identify a unique, unlinked cluster directory: {dest}")
+            if actual != requested:
+                space, folder = posix_rel(actual, vault.root), actual.name
+        if _identity is None:       # A retry already carries the title reserved in its journal.
+            title = folder if folder and nfc(folder) == nfc(title) else nfc(title)
     idx = graph.Index(vault) if _idx is None else _idx
     nodefile.require_complete(idx)
     dest, dest_dir, path, kind, meta, body, date_adjusted, obs_norm, data, errs, primary = _collect_create_validation(

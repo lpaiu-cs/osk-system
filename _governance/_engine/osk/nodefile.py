@@ -296,6 +296,10 @@ def match_old_path(vault: Vault, target: str, paths: dict[str, tuple[Path, str]]
     if p is None or p == root:
         return None
     for cand in (p, p.with_name(p.name + ".md")):
+        if placement.is_md(cand.name):
+            cand = graph.note_link(vault, cand)
+            if cand is None:
+                continue
         real = Path(os.path.realpath(cand))
         rel = posix_rel(real, root) if real.is_relative_to(root) else None
         aliases = {}
