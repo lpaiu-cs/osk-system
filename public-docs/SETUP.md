@@ -157,7 +157,10 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   확인하고 새 대화로 [자동 포착을 검증](#연결-점검-doctor)한다.
 - **백그라운드 대화 검토.** Claude Code·Codex·Antigravity에서 기본으로 CLI를 찾아
   `.osk/response-growth.json`에 적는다. Windows 데스크톱 앱의 CLI가 있으면 가장 새로
-  설치된 것을, 없으면 PATH의 CLI를 쓴다. 이미 설정한 유효한 경로는 유지한다.
+  설치된 것을 쓴다. macOS에서 Codex 앱 중 데스크톱만 고르면 `/Applications/ChatGPT.app`에
+  포함된 실행 파일을 우선한다. 해당 파일이 없으면 PATH에서 찾는다. 이미 설정한 유효한
+  경로는 유지한다. 버전 경고가 뜨면 해당 기기에서 `fork doctor --harness codex --session <대화ID>`로
+  대화의 버전과 실제 검토에 쓸 실행 파일의 버전을 대조한다.
   구독 로그인은 사용자가 직접 한다. [CLI 로그인 도움](OPERATE-AGENT.md#cli-sign-in-help)을
   요청하면 에이전트가 로그인 뒤 `fork doctor`로 확인한다. CLI가 없거나 준비 검사에 실패하면
   경고와 함께 9·15턴 세션 안 검토로 전환한다. Kiro와 OpenCode는 세션 안에서 검토한다.
@@ -175,7 +178,9 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
     워커 명령(`.osk/growth-command-claude.json`, 위와 같은 Claude 명령)도 만들어 함께 등록한다. Windows에서 CLI가 배치 파일(npm 설치의 `claude.cmd`)이면 cmd가 인자를 다시
     읽는다 — vault 경로에 `&`·`^`·`%`·`!`가 있으면 인자가 바뀌므로 계획에서 멈춘다. 그때는
     네이티브 CLI(`claude.exe`)를 쓴다. 정기 실행은 한 기기에만 둔다 — 결과는 대장으로 모든
-    기기가 나눈다.
+    기기가 나눈다. 대화 원본은 기기마다 따로 있어, 다른 기기의 미검토 대화는 그 대화를
+    나눈 기기에서 검토해야 한다. 짧은 대화나 이전 버전에서 검토가 꺼져 있던 대화가 여기에
+    포함될 수 있다. 먼저 그 기기에서 `doctor --vault`로 대기 현황을 확인한다.
   - `--sync` — 동기화 데몬(아래 '동기화 데몬')을 상시 서비스로 등록하고 띄운다. 먼저
     vault가 저장소 루트인지, 로컬 `main`이 있는지, 커밋할 작성자 정보가 있는지, `origin`의 fetch 주소와 모든 push 대상
     (`pushurl`·`pushInsteadOf`를 푼 실제 전송 자리)이 공개 정본이 아닌지, 묻지 않고 push할

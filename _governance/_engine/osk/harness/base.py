@@ -492,6 +492,10 @@ class Adapter:
             content["hooks"] = table
         return content
 
+    def bundled_review_cli(self, apps: list[str]) -> Path | None:
+        """선택한 앱에 포함된 대화 검토 CLI. 없으면 기존 CLI 탐색을 따른다."""
+        return None
+
     def cli_candidates(self) -> list[Path]:
         """PATH 밖에서 이 호스트의 네이티브 CLI가 놓이는 자리 — 데스크톱 앱이 둔 CLI."""
         return []

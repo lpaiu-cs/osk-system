@@ -709,7 +709,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
     저장된 커서로 세고, 새 턴의 포착과 CLI 판정은 분리 작업자가 한다
     (`response_growth.defer`). 세션 시작은 대화의 착지만 고정하고(`conversation_capture.hook_land`)
     마지막 포착 때의 대기를 싣는다 — 그 뒤의 턴은 작업자가 포착해 다음 입력부터 보인다."""
-    from osk import response_growth, conversation_capture, notices
+    from osk import response_growth, conversation_capture, notices, harness as adapters
     from osk.hook_text import Block
     ident = None
     early, supplement = [], None
@@ -754,6 +754,10 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
                                    "using the same harness and model. Check the results in integration "
                                    "status.]"
                           if startup else "")])
+        if selected["changed"] and selected.get("warning") == "cli_version":
+            title = adapters.get(harness).title
+            early.append(Block("route", notices.WARNING + f"OSK could not verify a matching {title} CLI version. "
+                               "Review will run in this chat at turns 9 and 15. Ask “Check OSK background review”."))
         warning = Block("warning", f"[osk review warning — {selected['reason']}. Integration will run in "
                                    "this session at turns 9 and 15, counted by UserPromptSubmit, without a "
                                    "separate fork. Pending reviews and counters are unchanged.]")

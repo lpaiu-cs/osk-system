@@ -5,6 +5,7 @@ from collections.abc import Iterable
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from .. import native_cli
@@ -12,6 +13,7 @@ from ..native_io import open_native, rollouts
 from .base import MCP_NAME, Adapter, fold
 
 APPS = ("codex-cli", "codex-desktop")
+_MAC_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 _SEMVER = r"\d+\.\d+\.\d+(?:-[\w.]+)?"
 # `codex exec`의 인자 가운데 `codex exec resume`(0.130 도움말)에 그대로 옮기는 것 — 값을 받는 것과 받지 않는 것.
 _RESUME_VALUED = {"-c", "--config", "-m", "--model", "--enable", "--disable"}
@@ -242,6 +244,12 @@ class Codex(Adapter):
         if sandbox and any(a in ("-c", "--config") and v.lstrip().startswith("sandbox_mode") for a, v in zip(out, out[1:])):
             return None
         return [*out, *sandbox, session, "-"]
+
+    def bundled_review_cli(self, apps):
+        if (sys.platform == "darwin" and "codex-desktop" in apps and "codex-cli" not in apps
+                and _MAC_CODEX.is_file() and os.access(_MAC_CODEX, os.X_OK)):
+            return _MAC_CODEX
+        return None
 
     def cli_candidates(self):
         # Windows 데스크톱 앱이 둔 CLI — 옛 `bin/<해시>/`와 Store(MSIX) `WindowsApps/OpenAI.Codex_*/app/resources/`.

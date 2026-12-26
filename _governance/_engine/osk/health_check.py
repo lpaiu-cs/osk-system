@@ -221,6 +221,8 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | 
     total = sum(state.get("failures", {}).values())
     news = state.get("told") != issues
     details = [operations] if operations else []
+    if usage_health.IDLE in alerts or usage_health.IDLE_NO_LOG in alerts:
+        details.append("These chats need review on this device, even when scheduled review runs elsewhere")
     if total:
         details.append(f"Validation issues ({when} KST) — {parts}")
     user = (notices.WARNING + " · ".join(details) + ". You can continue. Ask “Clean up OSK”." if news else "")
