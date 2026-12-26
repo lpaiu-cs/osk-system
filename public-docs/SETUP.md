@@ -2160,11 +2160,12 @@ gh pr create --base main --head vX.Y-devel
 `main`이 아닌 브랜치에서 부르면 부를 때마다 전부 검사하고 발행하지 않는다. 버전을 잘못 적었거나 증빙이 낡았으면
 시험을 돌리기 전에 멈춘다. 고친 후보로 다시 부르면 그 브랜치에서 돌던 같은 버전의 검사는 취소된다.
 
-통과하면 병합 커밋으로 병합한다. 병합된 `main`의 파일이 선언한 커밋과 같은지 확인하고 `main`에서 다시
-부른다. `git diff`가 차이를 내면 발행하지 않는다:
+통과하면 그 실행이 검사한 커밋만 병합 커밋으로 병합한다. 그사이 PR에 다른 커밋이 올라왔으면 `gh`가 거부한다.
+병합된 `main`의 파일이 선언한 커밋과 같은지 확인하고 `main`에서 다시 부른다. `git diff`가 차이를 내면
+발행하지 않는다:
 
 ```bash
-gh pr merge <PR 번호> --merge
+gh pr merge <PR 번호> --merge --match-head-commit <검사를 통과한 커밋 SHA>
 git fetch origin
 git diff --exit-code vX.Y-devel origin/main
 gh workflow run release.yml --ref main -f version=vX.Y.Z
@@ -2172,8 +2173,9 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z
 
 `main`의 실행은 파일이 완전히 같은 커밋(git 트리가 같은 커밋)을 통과시킨 `release` 실행을 찾고, 있으면
 시험을 다시 돌리지 않고 발행한다. 한 번에 통과한 실행만 쓴다. 다시 돌려 통과했으면 가끔 나는 결함일 수
-있으므로 한 번 더 검사한다. 찾지 못했거나 조회에 실패해도 전부 검사한 뒤 발행한다. 어느 쪽이든 발행하는
-커밋의 파일은 검사를 통과한 파일과 같다.
+있으므로 한 번 더 검사한다. 그 실행 뒤에 새 정식판이 나왔으면 업그레이드 검사의 출발판이 달라지므로 역시
+다시 검사한다. 찾지 못했거나 조회에 실패해도 전부 검사한 뒤 발행한다. 어느 쪽이든 발행하는 커밋의 파일은
+검사를 통과한 파일과 같다.
 
 업그레이드 행렬을 실행할 이력이 없으면 실패다. 필수 검사를 통과한 뒤에만 그 `main` 커밋에
 원격 태그와 정식 GitHub Release를 함께 만든다. 실행 중 `main`이 움직여도 대상을

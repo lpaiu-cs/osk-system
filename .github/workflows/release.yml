@@ -83,12 +83,14 @@ jobs:
             --archive "$work/check.zip" --require-attestation
 
           # 한 번에 통과한 실행만 쓴다. 다시 돌려 통과했으면 가끔 나는 결함일 수 있어 한 번 더 검사한다.
+          # 그 실행 뒤에 새 정식판이 나왔어도 쓰지 않는다 — 업그레이드 검사의 출발판이 달라진다.
           # 조회에 실패하면 없는 것으로 보고 전부 검사한다.
           tested=""
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             tree=$(git rev-parse 'HEAD^{tree}')
-            tested=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?event=workflow_dispatch&status=success&per_page=100" \
-                       | python3 -c 'import json,sys; runs=json.load(sys.stdin)["workflow_runs"]; print(next((r["html_url"] for r in runs if (r["head_commit"] or {}).get("tree_id")==sys.argv[1] and r["run_attempt"]==1), ""), end="")' "$tree") \
+            released=$(gh api "repos/$REPO/releases?per_page=100" --jq '[.[].published_at // empty] | max // ""') \
+              && tested=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?event=workflow_dispatch&status=success&per_page=100" \
+                            | python3 -c 'import json,sys; runs=json.load(sys.stdin)["workflow_runs"]; print(next((r["html_url"] for r in runs if (r["head_commit"] or {}).get("tree_id")==sys.argv[1] and r["created_at"]>sys.argv[2] and r["run_attempt"]==1), ""), end="")' "$tree" "$released") \
               || tested=""
             echo "같은 파일을 통과시킨 실행: ${tested:-없음 — 전부 검사한다}" | tee -a "$GITHUB_STEP_SUMMARY"
           fi

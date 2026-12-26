@@ -181,8 +181,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
                               capture_output=True, text=True, encoding='utf-8', timeout=30)
 
     def run_preflight(self, *, tag='v4.0.0', version='v4.0.0', edited=None, runs=(), runs_failure='0',
-                      ref='refs/heads/main'):
-        """Run the gate on a committed checkout. A run is (tree or None for the checkout's own, run_attempt)."""
+                      releases_failure='0', ref='refs/heads/main'):
+        """Run the gate on a committed checkout. A run is (tree or None for the checkout's own, run_attempt), created
+        at noon unless a third value gives the hour. The last release came out at ten."""
         gate = next(step for step in self.jobs['preflight']['steps'] if step.get('id') == 'gate')
         with tempfile.TemporaryDirectory(prefix='osk-release-preflight-', ignore_cleanup_errors=True) as td:
             path = Path(td)
@@ -196,10 +197,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
             tree = subprocess.run([*git, 'rev-parse', 'HEAD^{tree}'], cwd=checkout, check=True,
                                   capture_output=True, text=True).stdout.strip()
             listed = [{'html_url': f'https://github.com/fixture/repo/actions/runs/{i}', 'run_attempt': attempt,
+                       'created_at': f'2026-12-26T{(hour or [12])[0]:02}:00:00Z',
                        'head_commit': {'tree_id': own or tree} if own != 'gone' else None}
-                      for i, (own, attempt) in enumerate(runs, 1)]
+                      for i, (own, attempt, *hour) in enumerate(runs, 1)]
             proc = self._run_step(path, checkout, gate['run'], {
                 'TAG': tag, 'REPO': 'fixture/repo', 'CALLS': calls.as_posix(), 'RUNS_FAILURE': runs_failure,
+                'RELEASE_LOOKUP_FAILURE': releases_failure, 'EXISTING_RELEASE': '2026-12-26T10:00:00Z',
                 'RUNS': json.dumps({'workflow_runs': listed}), 'GITHUB_REF': ref, 'GITHUB_OUTPUT': output.as_posix(),
                 'GITHUB_STEP_SUMMARY': (path / 'summary.md').as_posix()})
             return proc, output.read_text(encoding='utf-8') if output.exists() else ''
@@ -208,12 +211,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
         reused = 'tested=https://github.com/fixture/repo/actions/runs/'
         for runs, expected in (([(None, 1)], reused + '1'), ([('b' * 40, 1), ('gone', 1), (None, 1)], reused + '3'),
                                ([], 'tested='), ([('b' * 40, 1)], 'tested='),
-                               ([(None, 2)], 'tested=')):          # passed only when run again
+                               ([(None, 2)], 'tested='),           # passed only when run again
+                               ([(None, 1, 9)], 'tested=')):       # before a release that upgrades now start from
             with self.subTest(runs=runs):
                 proc, output = self.run_preflight(runs=runs)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(output.strip(), expected)
-        for changes in ({'runs_failure': '1'}, {'ref': 'refs/heads/v4-devel'}):     # a branch always tests
+        for changes in ({'runs_failure': '1'}, {'releases_failure': '1'},
+                        {'ref': 'refs/heads/v4-devel'}):           # a branch always tests
             with self.subTest(changes=changes):
                 proc, output = self.run_preflight(runs=[(None, 1)], **changes)
                 self.assertEqual((proc.returncode, output.strip()), (0, 'tested='), proc.stdout + proc.stderr)
