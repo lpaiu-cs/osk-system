@@ -179,7 +179,7 @@ def test_personal_flood_preserves_work_and_exact_title():
 
 def test_equivalent_cluster_directories():
     from unicodedata import normalize
-    from osk import graph, node_moves, placement, search, validate, write
+    from osk import distillation, graph, node_moves, placement, search, validate, write
     from osk.vault import Vault
 
     for original, request in (("NFD", "NFC"), ("NFC", "NFD")):
@@ -204,6 +204,14 @@ def test_equivalent_cluster_directories():
                 hit = finder.work_search(title)[0]
                 assert hit["id"] == note["id"] and hit["path"] == note["path"], hit
             assert idx.locate(space + "X/추가노트") is None
+            # The journal reserves the real folder. The retry sends the original spelling again.
+            distill = {"key": "retry", "sources": [{"ref": note["id"], "hash": note["new_hash"]}], "hub": sub.name}
+            saved = dict(title="증류노트", summary="요약", body="증류한 내용", drafter="fable-5", space=space)
+            with mock.patch.object(write, "_create_node_bytes", side_effect=OSError("stopped before the write")):
+                assert distillation.create_node(vault, dict(distill), **saved)["distillation"]["status"] == "pending"
+            again = distillation.create_node(vault, dict(distill), **saved)
+            assert again["ok"] and again["distillation"]["status"] == "complete", again
+            assert again["path"] == (sub / "증류노트.md").relative_to(vault.root).as_posix()
             ref = vault.root / vault.scope / "W1" / "Ref.md"
             _write_node(ref, "261120-1140-cccc", f"[[{space}/추가노트]]", "참조")
             node_moves.rename_node(vault, note["id"], "바뀐노트")
@@ -220,6 +228,10 @@ def test_equivalent_cluster_directories():
             else:
                 assert placement.note_directory(vault, vault.root / space / "linked") is None
                 assert graph.Index(vault).locate(space + "/linked/거짓.md") is None
+                (sub / "별칭.md").symlink_to(sub / "바뀐노트.md")
+                for ref in (space + "/별칭", space + "/별칭.md"):
+                    assert graph.Index(vault).resolve(ref)[0] == "node", ref
+                (sub / "별칭.md").unlink()
 
             # NFC and NFD are distinct entries on NTFS and Linux. Neither wins.
             other = folder.with_name(normalize(request, folder.name))

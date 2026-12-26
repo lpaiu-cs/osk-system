@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -781,6 +782,22 @@ def offline_folder_aliases():
             assert git(root, 'rev-list', '--count', 'HEAD') == '3'
             assert not git(root, '-c', 'core.precomposeunicode=false', 'status', '--porcelain')
             assert git(root, 'config', 'core.precomposeunicode') == 'true'
+        # A link, a hard link or a nested repository beside the notes must not stop the backup.
+        (folder / 'link.pdf').symlink_to('data.bin')
+        os.link(root / 'unrelated', folder / 'hard.pdf')
+        (folder / 'repo').mkdir()
+        git(folder / 'repo', 'init', '-q')
+        (folder / 'repo/file').touch()
+        for name in ('first', 'second'):
+            (root / 'unrelated').write_bytes(name.encode())
+            result = vs.commit_local(root, name)
+            assert result[1] == 'ok', result
+            sync._check_paths(root, 'HEAD', 'HEAD')
+            paths = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            linked = {f'{parent}/{file}' for file in ('link.pdf', 'hard.pdf')}
+            assert paths == expected | linked | {'.gitignore', 'unrelated'}, paths
+            assert git(root, 'show', 'HEAD:unrelated') == name
+        shutil.rmtree(folder / 'repo')
         # Suppressing the local projection must not let a remote name overwrite it.
         for spelling in (secret, unicodedata.normalize('NFC', secret)):
             try:
@@ -791,26 +808,36 @@ def offline_folder_aliases():
                 raise AssertionError(f'Ignored path exposed to incoming checkout: {spelling}')
         assert (root / secret).read_bytes() == b'local only'
 
-        # Two real parents with different children must not be conflated.
-        # A deeper NFD component can mask an ambiguous ancestor if only
-        # the longest index prefix is checked.
-        blob = git(root, 'rev-parse', 'HEAD:unrelated')
+        # An older engine committed new notes under the NFC spelling while offline. The index
+        # then names one folder twice. Keep committing without moving either entry and never send
+        # that tree. Dropping the NFC entries (see SETUP.md) returns the notes to the original folder.
         twin = unicodedata.normalize('NFC', parent) + '/other.md'
         nested = '00_Scope/한글/' + unicodedata.normalize('NFD', '다른') + '/other.md'
-        head = git(root, 'rev-parse', 'HEAD')
         for path in (nested, twin):
+            before = set(git(root, 'ls-files', '-z').split('\0')) - {''}
             target = root / path
             target.parent.mkdir(exist_ok=True)
-            target.touch()
+            target.write_bytes(b'split')
+            blob = git(root, 'hash-object', '-w', str(target))
             git(root, *raw, 'update-index', '--add', '--cacheinfo', f'100644,{blob},{path}')
-            before = git(root, 'ls-files', '-sz')
-            result = vs.commit_local(root, 'unsafe')
-            assert result[1] == 'error' and 'paths collide' in result[2], result
-            assert git(root, 'ls-files', '-sz') == before
-            assert git(root, 'rev-parse', 'HEAD') == head and target.is_file()
-            git(root, *raw, 'update-index', '--force-remove', '--', path)
-            target.unlink()
-    print('NFD folder offline edits and ambiguous parents: PASS')
+            for name in ('split', 'split again'):
+                (root / 'unrelated').write_bytes(name.encode())
+                result = vs.commit_local(root, name)
+                assert result[1] == 'ok' and git(root, 'show', 'HEAD:unrelated') == name, result
+                assert set(git(root, 'ls-files', '-z').split('\0')) - {''} == before | {path}
+            try:
+                sync._check_paths(root, 'HEAD', 'HEAD')
+            except RuntimeError as exc:
+                assert 'paths collide' in str(exc), exc
+            else:
+                raise AssertionError('A folder indexed under two names was accepted for sending')
+            git(root, 'rm', '-rq', '--cached', '--', '00_Scope/한글')
+            result = vs.commit_local(root, 'repaired')
+            assert result[1] == 'ok' and target.read_bytes() == b'split', result
+            sync._check_paths(root, 'HEAD', 'HEAD')
+            paths = set(git(root, 'ls-files', '-z').split('\0')) - {''}
+            assert before < paths and len(paths) == len(before) + 1, paths
+    print('NFD folder offline edits, links and split index: PASS')
 
 
 def local_only():

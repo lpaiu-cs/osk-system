@@ -210,16 +210,21 @@ def _in_rebase(vault_root, timeout) -> bool:
     return in_progress(vault_root, timeout) in ("rebase-merge", "rebase-apply")
 
 
-def _same_regular(root, source, target):
-    """Confirm one directory entry, without following a link through a parent."""
-    for path in (source, target):
-        parent = root
-        for part in path.split("/")[:-1]:
-            parent = os.path.join(parent, part)
-            if not stat.S_ISDIR(os.lstat(parent).st_mode):
-                return False
-    a, b = (os.lstat(os.path.join(root, path)) for path in (source, target))
-    return stat.S_ISREG(a.st_mode) and a.st_nlink == 1 and os.path.samestat(a, b)
+def _same_entry(root, source, target):
+    """Confirm both spellings reach one entry, without following a link through a parent.
+
+    Compare every parent too: hard links in two separate folders share an inode.
+    Two names inside one folder both appear in the raw listing, so the caller
+    has already told them apart. The entry itself can be a link or a hard link.
+    """
+    a = b = root
+    names = list(zip(source.split("/"), target.split("/"), strict=True))
+    for i, (x, y) in enumerate(names, 1):
+        a, b = os.path.join(a, x), os.path.join(b, y)
+        one, two = os.lstat(a), os.lstat(b)
+        if not os.path.samestat(one, two) or (i < len(names) and not stat.S_ISDIR(one.st_mode)):
+            return False
+    return True
 
 
 def _indexed_parent(name, parents):
@@ -239,6 +244,10 @@ def precomposed_paths(vault_root, timeout=30) -> tuple[set[str], set[str]]:
     An NFC listing on macOS can hide the original spelling of *any* directory
     component. Never accept two independent entries or rename a tracked path.
     Preflight and offline commits must make the same decision.
+
+    An older engine could commit a new note under the NFC spelling while offline,
+    so the index can already hold one folder under both names. Local commits go on.
+    The preflight's portable-name check keeps that tree from being sent.
     """
     if sys.platform != "darwin":
         return set(), set()
@@ -251,7 +260,7 @@ def precomposed_paths(vault_root, timeout=30) -> tuple[set[str], set[str]]:
 
     tracked = paths("ls-files", "-z", "--cached")
     files, parents = {}, {}
-    for name in tracked:
+    for name in sorted(tracked):
         if name.partition("/")[0].casefold() == ".osk":
             continue
         alias = naming.nfc(name)
@@ -265,18 +274,8 @@ def precomposed_paths(vault_root, timeout=30) -> tuple[set[str], set[str]]:
         files[alias] = name
         parent = name.rpartition("/")[0]
         while parent and naming.nfc(parent) != parent:
-            key = naming.nfc(parent)
-            if parents.setdefault(key, parent) != parent:
-                raise RuntimeError(f"Folder paths collide in the Git index: {parent!r}, {parents[key]!r}")
+            parents.setdefault(naming.nfc(parent), parent)
             parent = parent.rpartition("/")[0]
-    if parents:
-        # A real NFC sister with different children is still a collision.
-        for path in tracked:
-            parent = path.rpartition("/")[0]
-            while parent:
-                if parents.get(naming.nfc(parent), parent) != parent:
-                    raise RuntimeError(f"Folder paths collide in the Git index: {path!r}")
-                parent = parent.rpartition("/")[0]
 
     others = ("ls-files", "-z", "--others", "--exclude-standard")
     visible = paths(*others)
@@ -299,6 +298,8 @@ def precomposed_paths(vault_root, timeout=30) -> tuple[set[str], set[str]]:
     projected = {p for p in visible if p in files or p in ignored or _indexed_parent(p, parents) != p}
     additions = set()
     for alias in projected:
+        if alias.endswith("/"):
+            continue        # A nested repository: Git lists none of its files, so there is nothing to add.
         original = raw.get(alias)
         if alias in files:
             target = files[alias]
@@ -312,7 +313,7 @@ def precomposed_paths(vault_root, timeout=30) -> tuple[set[str], set[str]]:
                 raise RuntimeError(f"Cannot verify the untracked file: {alias!r}")
             target = _indexed_parent(original, parents)
             additions.add(target)
-        if not _same_regular(vault_root, alias, target):
+        if not _same_entry(vault_root, alias, target):
             raise RuntimeError(f"Note paths collide in the working tree: {target!r}, {alias!r}")
     return projected, additions
 
@@ -411,24 +412,38 @@ def _resolve_graph_scale(vault_root, timeout):
     return True
 
 
-def _new_hub_links(base, side, blob):
-    """Accept only the writer's exact append operation, before any observation section."""
+def _append_links(body, titles):
+    """Add links where the note writer does: at the end, before any observation section."""
+    span = prose.evidence_span(body, prose.MIGRATION_HEADS)
+    head, tail = (body[:span[0]], body[span[0]:]) if span else (body, "")
+    return "\n\n".join(filter(None, [head.rstrip(), *(f"- [[{t}]]" for t in titles), tail.rstrip()]))
+
+
+def _new_hub_links(base, side, blob, *, replayed):
+    """Return the titles one side linked, or None if it changed anything else.
+
+    The replayed commit must be the writer's exact append, because its links move
+    to the end of HEAD. HEAD keeps its own body, so its new links can be anywhere:
+    an earlier replayed commit or another device may already have joined some
+    ahead of the links in `base`.
+    """
     if contract.validate(side) or side.meta != {**base.meta, "updated": side.meta["updated"]}:
         return None
-    span = prose.evidence_span(base.body, prose.MIGRATION_HEADS)
-    before, after = (base.body[:span[0]], base.body[span[0]:]) if span else (base.body, "")
-    head, tail = before.rstrip(), after.rstrip()
     old = {naming.portable_name_key(t) for t in base.wikilinks()}
     links = side.wikilinks()
     titles = [t for t in links if naming.portable_name_key(t) not in old]
     if not titles or any(not t or any(c in t for c in "/\\\r\n[]") for t in titles):
         return None
-    entries = [f"- [[{t}]]" for t in titles]
-    body = "\n\n".join(filter(None, [head, *entries, tail]))
     # Reject any other edit, including removed links, metadata comments and manually reworded lines.
-    if nodefile.render(side.meta, body) != blob:
+    if replayed:
+        return titles if nodefile.render(side.meta, _append_links(base.body, titles)) == blob else None
+    lines = {f"- [[{t}]]" for t in titles}
+    blocks = prose.norm_body(side.body).split("\n\n")
+    rest = [b for b in blocks if b not in lines]
+    if (len(blocks) - len(rest) != len(titles) or nodefile.render(side.meta, side.body) != blob
+            or nodefile.render(side.meta, "\n\n".join(rest)) != nodefile.render(side.meta, _append_links(base.body, []))):
         return None
-    return titles, head, tail
+    return titles
 
 
 def _resolve_hub_links(vault_root, timeout):
@@ -470,15 +485,13 @@ def _resolve_hub_links(vault_root, timeout):
         nodes = graph.Index(vault)
         nodefile.require_complete(nodes)
         ids = {base.id}
-        titles = []
         keys = set()
         stamps = [base.meta["updated"]]
-        for stage, revision in (("2", "HEAD"), ("3", "REBASE_HEAD")):
-            side = contract.parse_bytes(path, stages[stage])
-            delta = _new_hub_links(base, side, stages[stage])
-            if not delta:
+        ours, theirs = (contract.parse_bytes(path, stages[stage]) for stage in ("2", "3"))
+        for side, stage, revision in ((ours, "2", "HEAD"), (theirs, "3", "REBASE_HEAD")):
+            added = _new_hub_links(base, side, stages[stage], replayed=side is theirs)
+            if not added:
                 return False
-            added, head, tail = delta
             stamps.append(side.meta["updated"])
             # Read exact Git path bytes. Diff against the replayed commit's parent:
             # both sides must introduce actual new, distinct, regular child files.
@@ -500,18 +513,18 @@ def _resolve_hub_links(vault_root, timeout):
                     return False
                 keys.add(key)
                 ids.add(note.id)
-                titles.append(title)
-        body = "\n\n".join(filter(None, [head, *(f"- [[{t}]]" for t in titles), tail]))
-        merged = nodefile.render({**base.meta, "updated": max(stamps)}, body)
+        # The loop ends on the replayed commit, so `added` holds the links HEAD lacks.
+        merged = nodefile.render({**base.meta, "updated": max(stamps)}, _append_links(ours.body, added))
+        # Git's own conflict output, including checkout line endings. A Git that does not
+        # record it leaves nothing to compare, so decline before touching the file.
+        original = git(*flags, "cat-file", "--filters", "AUTO_MERGE:" + name)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.TimeoutExpired):
         return False     # Caller aborts the entire rebase, as for any content conflict.
 
-    # An editor can save even before we first read the file. Compare with Git's
-    # own conflict output, including checkout line endings. An abort would also
+    # An editor can save even before we first read the file. An abort would also
     # overwrite an intervening edit, so leave the rebase in place on any doubt.
     target = vault.root / path
     try:
-        original = git(*flags, "cat-file", "--filters", "AUTO_MERGE:" + name)
         if target.resolve() != target or not stat.S_ISREG(target.lstat().st_mode):
             raise ValueError("hub path changed")
         core.atomic_write(target, merged, expect_hash=core.sha256_bytes(original))

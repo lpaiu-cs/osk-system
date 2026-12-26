@@ -188,12 +188,14 @@ def note_path(cand: Path, candidates) -> Path:
 
 
 def note_link(vault: Vault, path: Path) -> Path | None:
-    """Resolve a note's parent before matching the filename or checking old backlinks."""
+    """Resolve a note's parent before matching the filename or checking old backlinks.
+
+    The note itself can be a link to another file inside the vault."""
     parent = placement.note_directory(vault, path.parent)
     if parent is None:
         return None
     actual = parent / path.name
-    return actual if resolve_in_root(vault, actual) == actual else None
+    return actual if resolve_in_root(vault, actual) is not None else None
 
 
 def link_paths(vault: Vault, target: str, candidates):

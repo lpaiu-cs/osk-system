@@ -3,6 +3,7 @@ import private_tmp  # noqa: F401
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unicodedata
 import unittest
@@ -92,6 +93,58 @@ class HubMergeTests(unittest.TestCase):
         (self.b / ".git/info/attributes").write_bytes(b"*.md text eol=crlf\n")
         self.assertIn("Joined disjoint new hub links", self.replay("ok"))
         self.assertEqual(contract.parse(self.b / self.hub).wikilinks(), ["원본", "추가1", "추가2"])
+
+    def stamp(self, repo, value):
+        path = repo / self.hub
+        self.change(path, 'updated: "' + contract.parse(path).meta["updated"], 'updated: "' + value)
+
+    def sync(self, repo):
+        with vault_sync.fetch_snapshot(repo) as (snapshot, status, detail):
+            self.assertEqual(status, "ok", detail)
+            _, status, detail = vault_sync.rebase_snapshot(repo, snapshot)
+        self.assertEqual(status, "ok", detail)
+        git(repo, "push", "-q", "origin", "main")
+        return contract.parse(repo / self.hub)
+
+    def test_two_offline_commits_around_a_peer_note_then_the_peer_continues(self):
+        # The daemon commits every cycle, so one offline device can replay several hub edits.
+        self.stamp(self.b, "2099-01-01 10:00 (KST)")
+        self.commit(self.b)
+        self.create(self.b, "추가4")
+        self.stamp(self.b, "2099-01-01 10:20 (KST)")
+        self.commit(self.b)
+        self.stamp(self.a, "2099-01-01 10:10 (KST)")
+        self.commit(self.a)
+        git(self.a, "push", "-q", "origin", "main")
+        node = self.sync(self.b)
+        self.assertEqual(node.wikilinks(), ["원본", "추가1", "추가2", "추가4"])
+        self.assertEqual(node.meta["updated"], "2099-01-01 10:20 (KST)")
+        # A has not received that merge yet and appends after its own earlier note.
+        self.create(self.a, "추가5")
+        self.stamp(self.a, "2099-01-01 10:30 (KST)")
+        self.commit(self.a)
+        self.assertEqual(self.sync(self.a).wikilinks(), ["원본", "추가1", "추가2", "추가4", "추가5"])
+
+    def test_upstream_moves_an_existing_link(self):
+        path = self.a / self.hub
+        body = path.read_text(encoding="utf-8")
+        path.write_bytes(body.replace("- [[원본]]\n\n- [[추가1]]", "- [[추가1]]\n\n설명\n\n- [[원본]]").encode())
+        self.assertIn("설명", path.read_text(encoding="utf-8"))
+        # Different stamps make Git report a conflict instead of merging the separate hunks itself.
+        self.stamp(self.a, "2099-01-01 10:00 (KST)")
+        self.stamp(self.b, "2099-01-01 10:05 (KST)")
+        self.replay()
+
+    def test_git_without_a_recorded_conflict_result_aborts(self):
+        run = vault_sync.run_git
+
+        def old_git(root, args, *rest, **kwargs):
+            if any(a.startswith("AUTO_MERGE:") for a in args):
+                return subprocess.CompletedProcess(args, 128, b"", b"fatal: not a valid object name")
+            return run(root, args, *rest, **kwargs)
+
+        with patch.object(vault_sync, "run_git", old_git):
+            self.replay()
 
     def save_during_rebase(self, command):
         run = vault_sync.run_git
