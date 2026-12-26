@@ -1,8 +1,10 @@
 """성장 실행의 수트의 바탕 — 임시 저장소를 세우고, 갈래들이 함께 쓰는 도우미를 둔다.
 
 이 모듈을 읽는 것이 곧 격리다. 갈래 파일과 도는 파일은 엔진보다 이 모듈을 먼저 읽는다."""
+import inspect
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -274,6 +276,11 @@ UPGRADE_NO_PAIR = """
     write.update_node(VAULT, 'B', old_text='— an observation', new_text='— an observation, reworded')
     assert loops() == {'A': ['A', 'B'], 'B': [], 'C': []}, loops()
 """
+
+
+def starts_a_process(case):
+    """이 시험이 제 손으로 git이나 다른 프로세스를 띄우는가. 거기서 읽는 것은 OS마다 다를 수 있다. `GATE`는 git을 띄운다."""
+    return re.search(r"\bsubprocess\b|\bGATE\b", inspect.getsource(getattr(case, case._testMethodName))) is not None
 
 
 class MiniVaultCase(unittest.TestCase):

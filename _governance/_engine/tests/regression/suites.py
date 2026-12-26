@@ -39,10 +39,10 @@ LANES = {
 
 
 # OS가 달라도 결과가 같은 수트. 노드·대장·대기열의 판정만 보거나, 소스만 읽거나, ubuntu-latest에서만 도는 발행 단계를
-# 본다. 프로세스를 띄우고 멈추거나 잠금·경로·git을 다루는 시험은 넣지 않는다 — 그런 경우가 섞이면 그것만 다른 파일로
-# 뗀다(`test_growth_workers.py`).
-PORTABLE = ("test_growth.py", "test_organization.py", "test_distillation.py", "test_person_synthesis.py",
-            "test_review_cadence.py", "test_architecture.py", "test_release_workflow.py")
+# 본다. 프로세스를 띄우고 멈추거나 잠금·경로·git을 다루는 시험은 넣지 않는다 — 그런 경우가 섞이면 그것만 다른 파일이
+# 돈다(`test_growth_workers.py`).
+PORTABLE = ("test_growth.py", "test_distillation.py", "test_review_cadence.py", "test_architecture.py",
+            "test_release_workflow.py")
 
 
 def system_only():
@@ -62,12 +62,12 @@ def lane(fn):
 # 해시로 샤드를 정하므로 모든 수트는 어느 무게에서든 정확히 한 샤드에서 돈다. 틀린 무게는 샤드의 균형만
 # 흐트러뜨린다. 같은 러너도 실행마다 ±30%쯤 흔들린다.
 SECONDS = {
-    "test_growth.py": (200, 120, 62), "test_sync_network.py": (123, 55, 11), "test_harness.py": (85, 49, 38),
+    "test_growth.py": (168, 100, 52), "test_sync_network.py": (123, 55, 11), "test_harness.py": (85, 49, 38),
     MATRIX: (81, 60, 78), IN_PROCESS: (76, 44, 36), LANES["regression.release_update"]: (66, 31, 21),
     LANES["regression.publish"]: (65, 38, 26), "test_setup.py": (65, 28, 21), "test_integration.py": (63, 33, 21),
     ADVERSARIAL: (60, 26, 15), "test_release_workflow.py": (57, 33, 17), "test_sync_hub.py": (53, 19, 4),
     LANES["regression.sync"]: (49, 20, 4), "test_mcp_proxy.py": (46, 45, 40), "test_response_growth.py": (40, 22, 24),
-    "test_growth_workers.py": (39, 19, 19), "test_cp949.py": (30, 1, 1), "test_update_notice.py": (29, 54, 12),
+    "test_growth_workers.py": (75, 36, 30), "test_cp949.py": (30, 1, 1), "test_update_notice.py": (29, 54, 12),
     "test_organization.py": (26, 11, 9), "test_distillation.py": (23, 10, 9), "test_growth_daily.py": (20, 13, 10),
     "test_opencode.py": (20, 10, 14), "test_growth_status.py": (17, 8, 6), "test_update_review.py": (15, 9, 7),
     "test_hub_and_cluster_moves.py": (12, 5, 4), "test_update_env.py": (10, 7, 4), "test_node_rename.py": (10, 5, 4),
