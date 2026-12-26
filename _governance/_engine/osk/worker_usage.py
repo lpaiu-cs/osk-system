@@ -93,15 +93,18 @@ def claude_week(vault: Vault, rows: list[dict], now: float | None = None) -> flo
         if r.get("kind") != "run" or r.get("provider") != "claude" or not r.get("output"):
             continue
         seen += 1
-        try:
-            events = output_events(vault.root / r["output"] / "stdout.txt")
-        except OSError:
-            events = []
-        for e in reversed(events):
-            week = ((e.get("rate_limit_info") or {}).get("unifiedWindows") or {}).get("seven_day") \
-                if e.get("type") == "rate_limit_event" else None
-            if isinstance(week, dict) and isinstance(week.get("utilization"), (int, float)):
-                return float(week["utilization"]) if (week.get("resetsAt") or 0) > now else None
+        for step in (r.get("followup"), r.get("retry"), r):
+            if not isinstance(step, dict) or not step.get("output"):
+                continue
+            try:
+                events = output_events(vault.root / step["output"] / "stdout.txt")
+            except OSError:
+                continue
+            for e in reversed(events):
+                week = ((e.get("rate_limit_info") or {}).get("unifiedWindows") or {}).get("seven_day") \
+                    if e.get("type") == "rate_limit_event" else None
+                if isinstance(week, dict) and isinstance(week.get("utilization"), (int, float)):
+                    return float(week["utilization"]) if (week.get("resetsAt") or 0) > now else None
         if seen >= 20:
             break
     return None
