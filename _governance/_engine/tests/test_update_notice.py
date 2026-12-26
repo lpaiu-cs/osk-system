@@ -598,7 +598,9 @@ assert w.containment_status(VAULT)[0]['basis'] == 'changed'
 deep = '[' * 3000
 log.write_text(deep)
 assert w.containment_status(VAULT)[0]['basis'] in ('changed', 'missing')
-assert 'blocked for claude' in call()
+# Preview without acknowledging. If the real decoder already raised
+# RecursionError the next check has the same notice identity.
+assert 'blocked for claude' in start._containment_notice(VAULT, True)[1]
 
 # Exercise the specific unreadable-evidence path on every supported runtime.
 def nested_json(line, *args, **kwargs):
@@ -611,6 +613,7 @@ with mock.patch.object(w, 'json', wraps=json) as decoder:
     assert w.containment_status(VAULT)[0]['basis'] == 'missing'
     assert w.audit_run('claude', log)[1] is None
     assert 'blocked for claude' in call()
+    assert 'blocked for claude' not in call()
 log.write_text('{}')
 log.unlink()
 assert w.containment_status(VAULT)[0]['basis'] == 'missing'
