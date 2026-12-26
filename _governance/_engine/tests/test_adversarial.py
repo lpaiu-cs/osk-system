@@ -241,9 +241,9 @@ def crash_update(step: str, cmd: list[str], env: dict, inst: Path, reached) -> N
         p = subprocess.Popen(cmd, env=env, cwd=str(inst), stdout=log, stderr=log)
         try:
             deadline = time.monotonic() + 60
-            # macOS에서는 0.5ms를 기다리는 사이에 done 기록부터 표식 삭제까지 끝나곤 한다.
-            # 여기서는 대기 시간을 두지 않고 다음 진행 상태를 확인한다.
-            pause = 0 if sys.platform == "darwin" else 0.0005
+            # macOS와 Linux에서는 0.5ms를 기다리는 사이에 done 기록부터 표식 삭제까지 끝나곤 한다.
+            # 거기서는 대기 시간을 두지 않고 다음 진행 상태를 확인한다.
+            pause = 0.0005 if os.name == "nt" else 0
             while p.poll() is None and not (hit := reached()) and time.monotonic() < deadline:
                 time.sleep(pause)
             code = p.poll()
