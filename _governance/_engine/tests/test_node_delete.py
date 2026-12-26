@@ -5,6 +5,7 @@
 - 다른 노드·scope 기억·허브의 문장이 가리키면 아무것도 지우지 않고 그 자리를 알린다
 - 노드를 쓰던 증류 작업은 지우기를 막지 않고 함께 끝난다 — 허브에 미완료로 남거나 잊은 노드를 되살리지 않는다.
   지우는 도중에 프로세스가 죽어도 그렇다
+- 허브를 출처로 쓴 증류의 영수증은 목록 줄이 빠지면 다른 수정처럼 풀린다
 - 보호영역의 삭제는 승인 대기로 남고, 반려하면 노드와 허브의 목록 줄이 돌아온다
 - 허브·통치 문서·없는 노드 거부, 지운 노드를 조직 검토가 잃은 노드로 보지 않음, 검증기 통과
 """
@@ -233,6 +234,23 @@ def test_a_deletion_killed_around_the_move_does_not_bring_the_node_back() -> Non
             raise AssertionError("the same request wrote the forgotten node again")
         again = organization.plan(VAULT, "W1")
         assert "missing_ids" not in again, again
+
+
+def test_work_that_cites_the_hub_sees_its_listing_go() -> None:
+    _setup(f"- [[Monitoring]] — 대시보드 {URL}", Monitoring="본문")
+    domain = ROOT / "00_Domain/D1"
+    domain.mkdir(parents=True)
+    (domain / "D1.md").write_text(_node("260801-hub2-0002", "D1 허브", "# D1"), encoding="utf-8")
+    spec = {"key": "k-cites-hub", "sources": [{"ref": "260801-hub1-0001", "hash": _hash("W1")}], "hub": "D1"}
+    made = distillation.create_node(VAULT, spec, title="Cites the hub", body=f"대시보드는 {URL}이다.", summary="요약",
+                                    drafter="fable-5", space="00_Domain/D1")
+    assert made["distillation"]["status"] == "complete", made
+    with mock.patch.object(node_moves, "TRASH", "_governance/Rule.md/osk"):
+        assert not mcp_server.delete_node("Monitoring", _hash("Monitoring"))["ok"]
+    assert distillation.status(VAULT, "k-cites-hub")["status"] == "complete"        # 실패한 삭제는 허브를 되돌린다
+    assert node_moves.delete_node(VAULT, "Monitoring", _hash("Monitoring"))["ok"]
+    left = distillation.status(VAULT, "k-cites-hub")
+    assert left["status"] == "pending" and "source changed" in left["reason"], left
 
 
 def test_unfinished_distillation_that_cites_the_node_comes_first() -> None:
