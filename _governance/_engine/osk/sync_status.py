@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import datetime
 from pathlib import Path
 
-from . import core
+from . import core, epoch
 
 
 def lock_path(root: Path, name: str = "osk-sync.lock") -> Path:
@@ -71,8 +72,13 @@ def record(root: Path, status: str) -> None:
     # A local-only commit is a restore point, never confirmation of an external copy.
     pushed = now if status == "ok" else prev.get("last_push")
     try:
+        disk = epoch.on_disk()
+    except epoch.EpochError:
+        disk = None
+    try:
         core.atomic_write(lock_path(root, STATUS),
-                          json.dumps({"at": now, "status": status, "since": since, "last_push": pushed},
+                          json.dumps({"at": now, "status": status, "since": since, "last_push": pushed,
+                                      "pid": os.getpid(), "engine_rev": epoch.loaded(), "engine_disk_rev": disk},
                                      ensure_ascii=False).encode("utf-8"))
     except OSError:
         pass        # 기록을 못 남겨도 동기화는 돈다 — 보이지 않을 뿐이다

@@ -28,6 +28,60 @@ def git(root, *args):
     return result.stdout.decode("utf-8").strip()
 
 
+def legacy_note(root, remote, scratch):
+    """A legacy peer adds one decomposed note. Keep that exact index path on macOS."""
+    import sync_daemon
+    import vault_sync
+    from osk import validate, write
+    from osk.vault import Vault
+
+    old = scratch / "legacy"
+    git(scratch, "clone", "-q", "-c", "core.precomposeunicode=false", str(remote), str(old))
+    validate.make_mini_vault(Vault.open(old), old)
+    title = "초봄기록"
+    nfc = f"{SPACE}/{title}.md"
+    nfd = unicodedata.normalize("NFD", nfc)
+    note = write.create_node(Vault.open(old), title, "이전 기기", "첫 기록", "fable-5", space=SPACE)
+    (old / nfc).rename(old / "temp.md")
+    (old / "temp.md").rename(old / nfd)
+    git(old, "add", "-A")
+    git(old, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "-qm", "one legacy NFD note")
+    git(old, "push", "-q", "origin", "main")
+    git(root, "config", "core.precomposeunicode", "true")
+    assert sync_daemon.once(root) == "ok"
+    assert (root / nfd).samefile(root / nfc)
+    before = git(root, "rev-parse", "HEAD")
+    assert sync_daemon.once(root) == "ok" and git(root, "rev-parse", "HEAD") == before
+    data = (root / nfd).read_bytes()
+    updated = write.update_node(Vault.open(root), title, old_text="첫 기록", new_text="맥에서 수정",
+                                expect_hash="sha256:" + hashlib.sha256(data).hexdigest())
+    assert updated["id"] == note["id"]
+    (root / "unrelated.md").write_bytes(b"unrelated edit\n")
+    assert sync_daemon.once(root) == "ok"
+    tip = git(remote, "rev-parse", "main")
+    assert sync_daemon.once(root) == "ok" and git(root, "rev-parse", "HEAD") == tip
+    assert git(root, "config", "core.precomposeunicode") == "true"
+    assert not git(root, "-c", "core.precomposeunicode=false", "status", "--porcelain")
+    git(old, "pull", "-q", "--ff-only")
+    files = git(old, "ls-files", "-z").split("\0")
+    assert nfd in files and nfc not in files and "unrelated.md" in files
+    reply = (old / nfd).read_bytes()
+    assert note["id"].encode() in reply and "맥에서 수정".encode() in reply
+    assert reply == (root / nfd).read_bytes()
+
+    # A second real index entry must still trip the guard, even for identical bytes.
+    for source in (nfd, f"{SPACE}/W1.md"):
+        blob = git(old, "rev-parse", f"HEAD:{source}")
+        git(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{nfc}")
+        staged = git(root, "ls-files", "-sz")
+        assert "paths collide" in sync_daemon.once(root)
+        assert vault_sync.commit_local(root, "offline sync")[1] == "error"
+        assert git(root, "ls-files", "-sz") == staged and git(remote, "rev-parse", "main") == tip
+        assert (root / nfd).read_bytes() == reply
+    print("legacy NFD note: one tracked path, edits and ambiguous entries preserved: PASS")
+
+
 def phase(number, artifacts, scratch):
     root, remote = scratch / "기록 사본", scratch / "origin.git"
     os.environ["OSK_VAULT_ROOT"] = str(root)
@@ -110,6 +164,8 @@ def phase(number, artifacts, scratch):
         destination = artifacts / f"{number}.bundle"
         assert not destination.exists()
         git(remote, "bundle", "create", str(destination), "refs/heads/main")
+    if number == 3 and sys.platform == "darwin":
+        legacy_note(root, remote, scratch)
     print(f"phase {number} on {sys.platform}, autocrlf={autocrlf}, node={expected}, commit={head}: PASS")
 
 

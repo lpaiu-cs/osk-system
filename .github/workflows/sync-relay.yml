@@ -1,0 +1,89 @@
+# Only synthetic Git histories are passed between the runners.
+name: Cross-platform sync
+on:
+  pull_request:
+    branches: [main, v7-devel]
+    paths:
+      - .github/workflows/sync-relay.yml
+      - _governance/_engine/sync_*.py
+      - _governance/_engine/vault_sync.py
+      - _governance/_engine/osk/sync_status.py
+      - _governance/_engine/tests/*sync*.py
+
+permissions:
+  contents: read
+concurrency:
+  group: sync-relay-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  OSK_UPDATE_CHECK: '0'
+jobs:
+  mac-send:
+    if: github.repository == 'lpaiu-cs/osk-system'
+    runs-on: macos-latest
+    timeout-minutes: 12
+    env: { PHASE: '1' }
+    steps: &relay
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: _governance/_engine/constraints.txt
+      - run: python -m pip install -q -r _governance/_engine/requirements.txt -c _governance/_engine/constraints.txt
+      - uses: actions/download-artifact@v4
+        if: env.PHASE != '1'
+        with:
+          name: sync-${{ env.FROM }}
+          path: relay
+      - name: Exchange notes and applied releases
+        shell: bash
+        run: |
+          mkdir -p relay/notes relay/updates
+          python _governance/_engine/tests/sync_roundtrip.py "$PHASE" relay/notes
+          python _governance/_engine/tests/sync_upgrade_roundtrip.py "$PHASE" relay/updates
+      - uses: actions/upload-artifact@v4
+        if: env.PHASE != '3'
+        with:
+          name: sync-${{ env.PHASE }}
+          path: relay/*/*.bundle
+          if-no-files-found: error
+          retention-days: 1
+  windows-reply:
+    needs: mac-send
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env: { PHASE: '2', FROM: '1' }
+    steps: *relay
+  mac-receive:
+    needs: windows-reply
+    runs-on: macos-latest
+    timeout-minutes: 12
+    env: { PHASE: '3', FROM: '2' }
+    steps: *relay
+  checks:
+    if: github.repository == 'lpaiu-cs/osk-system'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: _governance/_engine/constraints.txt
+      - run: python -m pip install -q -r _governance/_engine/requirements.txt -c _governance/_engine/constraints.txt
+      - run: python _governance/_engine/tests/test_sync_reload.py
+      - run: python _governance/_engine/tests/test_sync_network.py
+      - run: python _governance/_engine/tests/test_services.py
+      - run: python _governance/_engine/tests/test_architecture.py
