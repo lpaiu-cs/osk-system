@@ -710,7 +710,7 @@ class ProxyTests(unittest.TestCase):
         conn.stamp = core.mutation_lock_path(self.vault), epoch.metadata()
         request = {"method": "tools/list", "id": "list"}
         with mock.patch.object(epoch, "metadata", side_effect=FileNotFoundError) as scan:
-            with core.device_lock(self.vault), self.assertRaises(Busy):
+            with core.device_lock(self.vault), self.assertRaisesRegex(Busy, "vault_locked"):
                 conn._dispatch(request)
             scan.assert_not_called()
             with self.assertRaises(FileNotFoundError):
