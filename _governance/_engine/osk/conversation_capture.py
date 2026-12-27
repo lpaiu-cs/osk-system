@@ -186,7 +186,8 @@ def tracking_status(vault: Vault, harness: str, conversation_id: str) -> dict:
         path = locate_transcript(vault, harness, conversation_id, s.get("capture_path") or s["transcript_path"])
         if not path:
             return view
-        _, parsed = _read_native(vault, s, path, turn_rules(s))
+        rules = turn_rules(s)
+        path, parsed = _read_native(vault, s, path, rules)
         if adapters.get(harness).noninteractive(parsed):
             view["tracking"]["state"] = "excluded"
             return view
@@ -194,7 +195,10 @@ def tracking_status(vault: Vault, harness: str, conversation_id: str) -> dict:
             return view
         # Replay may revise earlier turns or reopen reviews. Never commit the probe.
         probe = deepcopy(s)
-        rounds = _inherited_rounds(vault, probe, parsed)
+        try:
+            rounds = _inherited_rounds(vault, probe, parsed)
+        except _OlderForm:
+            rounds = _inherited_rounds(vault, probe, parsed, transcripts.older_rounds(path, conversation_id, rules))
         appended, _, _ = _replay(probe, rounds, parsed)
     except (OSError, ValueError, KeyError):
         return view
@@ -328,7 +332,12 @@ def _copied_prefix(vault: Vault, s: dict, rounds: list, dialogue_v1: dict | None
     return shared
 
 
-def _inherited_rounds(vault: Vault, s: dict, parsed: dict) -> list:
+class _OlderForm(Exception):
+    """A round stored before dialogue-v1 has to be compared, and `transcripts.older_rounds` was not given.
+    Making it reads the whole transcript again, so the caller does that outside its locks."""
+
+
+def _inherited_rounds(vault: Vault, s: dict, parsed: dict, older: dict | None = None) -> list:
     """Reuse only the caller's copied prefix, with native ID and byte evidence."""
     if s["harness"] == "codex":
         return _fork_parent_turns(s, parsed)
@@ -356,8 +365,10 @@ def _inherited_rounds(vault: Vault, s: dict, parsed: dict) -> list:
         if core.sha256_bytes(block.rstrip("\n").encode()) != source["hash"]:
             raise ValueError("inherited raw changed; not captured")
         readable = raw.round_body(block).startswith(raw.DIALOGUE_V1)
-        if readable:
-            pair = (dialogue_v1 or {})[pair["id"]]
+        if not readable:
+            if older is None:
+                raise _OlderForm
+            pair = older[pair["id"]]
         # A raw owner may have captured another conversation's copied history.
         # Match generated result locators by native result UUID, not raw ownership.
         locator = re.compile(
@@ -462,17 +473,24 @@ def capture(vault: Vault, harness: str, conversation_id: str, transcript_path: s
         if isinstance(found, dict):
             return found
         native_path, rules, s = found
-        try:
-            native_path, parsed = _read_native(vault, s, native_path, rules)
-        except Exception as exc:      # 격리: 읽지 못한 포착은 단계와 함께 상태에 적는다 — 다음 포착이 다시 한다
-            with conversation_state.state_lock(vault, harness, conversation_id) as p:
-                return _capture_failed(vault, p, conversation_state.load_state(vault, p, harness, conversation_id), exc, "read")
-        with conversation_state.state_lock(vault, harness, conversation_id) as p:
-            s = conversation_state.load_state(vault, p, harness, conversation_id)
+        parsed = older = None
+        while True:
             try:
-                return _capture_apply(vault, p, s, parsed, native_path, rules)
-            except Exception as exc:      # 격리: 되풀이하지 못한 포착도 단계와 함께 상태에 적는다
-                return _capture_failed(vault, p, s, exc, "replay")
+                if parsed is None:
+                    native_path, parsed = _read_native(vault, s, native_path, rules)
+                else:
+                    older = transcripts.older_rounds(native_path, conversation_id, rules)
+            except Exception as exc:      # 격리: 읽지 못한 포착은 단계와 함께 상태에 적는다 — 다음 포착이 다시 한다
+                with conversation_state.state_lock(vault, harness, conversation_id) as p:
+                    return _capture_failed(vault, p, conversation_state.load_state(vault, p, harness, conversation_id), exc, "read")
+            with conversation_state.state_lock(vault, harness, conversation_id) as p:
+                s = conversation_state.load_state(vault, p, harness, conversation_id)
+                try:
+                    return _capture_apply(vault, p, s, parsed, native_path, rules, older)
+                except _OlderForm:
+                    pass      # 잠금을 놓고 그 형식을 만든 뒤 다시 한다
+                except Exception as exc:      # 격리: 되풀이하지 못한 포착도 단계와 함께 상태에 적는다
+                    return _capture_failed(vault, p, s, exc, "replay")
 
 
 def _capture_failed(vault: Vault, p: Path, s: dict, exc: Exception, phase: str) -> dict:
@@ -718,7 +736,8 @@ def _pin_rules(s: dict, rules: dict | None, fresh: bool) -> None:
             s[key] = rules[rule]
 
 
-def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: str, rules: dict | None) -> dict:
+def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: str, rules: dict | None,
+                   older: dict | None = None) -> dict:
     """The read transcript into the cursor, under the state lock (`capture`)."""
     harness, conversation_id = s["harness"], s["conversation_id"]
     if adapters.get(harness).noninteractive(parsed):
@@ -736,7 +755,7 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
     # locks if capture throughput matters.
     with conversation_state.locked_path(core.local_lock_path("osk-capture-prefix.lock", vault.root)):
         fresh = not (s["rounds"] or s.get("inherited"))
-        rounds = _inherited_rounds(vault, s, parsed)
+        rounds = _inherited_rounds(vault, s, parsed, older)
         appended, changed, gone = _replay(s, rounds, parsed)
         if appended and parsed.get("start_times") and "native_started_at" not in s:
             try:

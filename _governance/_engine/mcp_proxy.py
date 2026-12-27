@@ -34,7 +34,7 @@ class Restart(RuntimeError):
 
 
 class Busy(RuntimeError):
-    """An installer owns a lock or has left an incomplete transaction."""
+    """Another process owns the lock, or an installer has left an incomplete transaction."""
 
 
 def _send(message):
@@ -67,7 +67,8 @@ def _admission(vault):
             lock_rw(stream, blocking=False)
         except OSError as exc:
             if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                raise Busy("update_in_progress") from exc
+                # Every write takes this lock, not only an update. Which one holds it cannot be told.
+                raise Busy("vault_locked") from exc
             raise
         try:
             if vault.update_manifest.exists():
@@ -133,6 +134,7 @@ class Connection:
             "unfinished_update": "Recover the interrupted update before using this vault.",
             "dependency_mismatch": "Run setup.py --apply to repair this device's environment, then reconnect.",
             "update_in_progress": "Update in progress. Try again after it finishes.",
+            "vault_locked": "Another OSK process is writing to this vault or updating it. Try again shortly.",
             "cancelled": "Request cancelled before dispatch.",
         }.get(reason, "Reconnect this MCP server." if restart else "Request not sent to the worker.")
         self.replies.append({"jsonrpc": "2.0", "id": request["id"],

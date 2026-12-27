@@ -117,12 +117,13 @@ def review_start(vault: Vault) -> str | None:
         return None
 
 
-def assign_refs(vault: Vault, jobs: list[dict]) -> None:
-    """Mark the first eligible conversation. Queue selection never skips past it."""
+def assign_refs(vault: Vault, jobs: list[dict]) -> str | None:
+    """Mark the first eligible conversation. Queue selection never skips past it.
+    Returns the review start the turns were chosen by, which `prepare_locked` must still find."""
     for job in jobs:
         job.pop("person_refs", None)
     if not jobs or (since := review_start(vault)) is None:
-        return
+        return None
     for job in jobs:
         if not person.reviewable(job):
             continue
@@ -134,6 +135,7 @@ def assign_refs(vault: Vault, jobs: list[dict]) -> None:
         if refs:
             job["person_refs"] = refs
             break
+    return since
 
 
 def source_bindings(vault: Vault, job: dict) -> dict:
@@ -144,12 +146,13 @@ def source_bindings(vault: Vault, job: dict) -> dict:
     return {raw.canonical_ref(vault, ref): words.get(ids.get(ref)) for ref in refs}
 
 
-def prepare_locked(vault: Vault, planned: dict) -> str:
-    """Create a default only after its conversation actually wins a worker."""
+def prepare_locked(vault: Vault, planned: dict, since: str | None) -> str:
+    """Create a default only after its conversation actually wins a worker. `since` is what `assign_refs`
+    returned: a review stopped and restarted after that excludes turns the assignment still holds."""
     job = person.conversation_job(planned)
     if job is None:
         return person.job_key(vault, planned)
-    if not job.get("person_refs"):
+    if not job.get("person_refs") or review_start(vault) != since:
         return ""
     try:
         _ensure_locked(vault, person.law_path(vault))
