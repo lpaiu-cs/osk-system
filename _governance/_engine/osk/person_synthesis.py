@@ -24,11 +24,23 @@ Keep one note for the user to read about themselves, titled "{title}".
 They should recognize themselves in it. What questions do they return to?
 How do they work, and what do they like? What pulls against what?
 What can these records not show?
-Write a short essay to them in their language, around 2,000 characters.
-Tell a few revealing choices from different projects and what they suggest together.
+Write to them in their language, around 2,000 characters in all.
+Choose a few revealing moments from different projects. Let each stand in its own context.
+A moment can be worth telling even if it explains nothing else.
+Connect experiences only where the connection adds insight. They need no common theme.
+Different explanations can coexist and tensions can stay unresolved.
+You can end on a scene without summing up the person.
 Leave the rest out. Let the wording show where you are guessing.
+Keep the force of the person's own words, even when blunt or mundane.
+When you describe a choice they explained, preserve the reason they gave.
+A different motive needs independent evidence. Present it separately as an inference.
+Test your main interpretation against a choice it explains poorly.
+Let contradictions and costs stand where the evidence shows them.
+Before finishing, check whether you made the person sound wiser, kinder or more
+consistent than the record warrants. Restore the concrete detail or narrow the claim.
+Apply the same standard to criticism. Never invent a fault for balance.
 Use flowing paragraphs without labels, lists, project jargon, praise or advice.
-This note alone holds many interpretations, so keep it whole.
+Keep the paragraphs together in a single note.
 """
 
 PORTRAIT_ROLE = PORTRAIT_FORM + """If it is missing, read widely before writing: overview lists the projects and

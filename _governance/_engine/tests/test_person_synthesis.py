@@ -639,7 +639,8 @@ class Synthesis(unittest.TestCase):
     def test_portrait_joins_projects_and_follows_their_corrections(self):
         v, title = self.v, person_review.PORTRAIT
         plan = self.plan(self.job)
-        self.assertIn(title, growth.prompt(v, plan))
+        draft = growth.prompt(v, plan)
+        self.assertIn(title, draft)
         project = write.create_node(v, "Night map", "The user hid distant armies", "They chose late news.",
                                     "gpt-6", space="00_Scope/W1")
         spec = {"key": self.key, "sources": [*self.sources, {"ref": project["id"], "hash": project["new_hash"]}]}
@@ -653,7 +654,13 @@ class Synthesis(unittest.TestCase):
         self.assertIn(made["id"], str(rechecks.classify(v)))
         self.assertFalse(self.pending())
         job, = growth_plan.pick_rechecks(v, graph.Index(v), 10)
-        self.assertIn(person_synthesis.PORTRAIT_RECHECK.format(title=title), growth.prompt(v, {"recheck_jobs": [job]}))
+        recheck = growth.prompt(v, {"recheck_jobs": [job]})
+        self.assertIn(person_synthesis.PORTRAIT_RECHECK.format(title=title), recheck)
+        for prompt in (draft, recheck):
+            self.assertIn("They need no common theme.", prompt)
+            self.assertIn("preserve the reason they gave", prompt)
+            self.assertIn("Test your main interpretation against a choice it explains poorly.", prompt)
+            self.assertIn("Never invent a fault for balance.", prompt)
         self.assertNotIn(title, growth.prompt(v, {"recheck_jobs": [dict(job, node="First trip")]}))
         write.update_node(v, title, old_text="not knowing yet", new_text="finding out")
         job, = self.pending()
