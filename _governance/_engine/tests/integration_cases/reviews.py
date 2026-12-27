@@ -4,16 +4,82 @@
 import json
 import os
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 from integration_cases.support import claude_round, codex_round, evidenced, legacy_cursor, queued, ROOT, stamped, TMP, VAULT
-from osk import (integration as it, raw, scope_memory, write, nodefile, conversation_capture,  # noqa: E402
+from lock_probe import transcript_opens
+from osk import (integration as it, raw, scope_memory, transcripts, write, nodefile, conversation_capture,  # noqa: E402
                  conversation_cite, conversation_review, conversation_state)  # noqa: E402
 
 
 class ReviewCases:
+    def test_a_review_reads_its_transcript_once_and_never_under_the_write_lock(self):
+        # Every step read the whole transcript again. The search for earlier proofs and the answer did
+        # so while holding the lock every write of the vault waits for: seconds for a large one.
+        parent, child = self.sid + "-p", self.sid + "-c"
+        ours = lambda rows: [dict(r, uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, self.sid + r["uuid"])),
+                                  timestamp="2026-10-12T05:00:00Z") for r in rows]
+        shared = ours(claude_round(parent, 1) + claude_round(parent, 2))
+        self.transcript([dict(r, sessionId=child) for r in shared])
+        copy = self.path.with_suffix(".child.jsonl")
+        self.path.replace(copy)
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", child, str(copy), "capture-tests")["ok"])
+        self.transcript(ours(claude_round(parent, 90)) + shared)
+        self.assertTrue(conversation_capture.capture(VAULT, "claude", parent, str(self.path), "capture-tests")["ok"])
+        # A turn another record cites under the same ID: its words are compared with the transcript's.
+        conversation_cite.cite(VAULT, f"claude/{parent}", turn=shared[0]["uuid"])
+        with transcript_opens(VAULT) as opens, mock.patch.object(transcripts, "_rows", wraps=transcripts._rows) as read:
+            job = it.prompt(VAULT, "claude", child, offline=True)
+            self.assertEqual(len(conversation_cite.read_review(VAULT, f"claude/{child}", job["through"])["turns"]), 2)
+            for row in (shared[0], shared[5]):
+                self.assertTrue(conversation_cite.cite(VAULT, f"claude/{child}", turn=row["uuid"])["ok"])
+            done = conversation_review.acknowledge(VAULT, "claude", child, job["through"], "no_value", "transient")
+        self.assertFalse(done["pending"], done)
+        self.assertEqual(read.call_count, 1)
+        self.assertTrue(opens)
+        self.assertNotIn(True, opens)
+
+    def _answer_while(self, through: str, happens) -> tuple[dict, int]:
+        """The answer to a review when `happens` runs while its transcript is read, and how often it was read."""
+        rows = transcripts._rows
+
+        def during(*args):
+            found = rows(*args)
+            if read.call_count == 1:
+                happens()
+            return found
+        with mock.patch.object(transcripts, "_latest", None), \
+                mock.patch.object(transcripts, "_rows", side_effect=during) as read:
+            done = conversation_review.acknowledge(VAULT, "claude", self.sid, through, "no_value", "transient")
+        return done, read.call_count
+
+    def test_an_answer_does_not_read_a_growing_transcript_again_under_the_write_lock(self):
+        # A conversation goes on while its earlier turns are reviewed. The answer read the whole
+        # transcript again, with the lock held, whenever a row was added during its first read.
+        self.transcript(claude_round(self.sid, 1))
+        st = self.capture()
+        with transcript_opens(VAULT) as opens:
+            done, reads = self._answer_while(
+                st["through"], lambda: self.transcript(claude_round(self.sid, 1) + claude_round(self.sid, 2)))
+        self.assertFalse(done["pending"], done)
+        self.assertEqual(reads, 1)
+        self.assertNotIn(True, opens)
+        self.assertEqual(self.capture()["appended"], 1)
+
+    def test_an_answer_is_refused_when_a_capture_finds_its_turn_changed_meanwhile(self):
+        self.transcript(claude_round(self.sid, 1))
+        st, rows = self.capture(), claude_round(self.sid, 1)
+        rows[0]["message"]["content"] = "other words"
+
+        def sent_again():
+            self.transcript(rows)
+            self.assertEqual(self.capture()["changed"], 1)
+        with self.assertRaisesRegex(ValueError, "not an unreviewed snapshot"):
+            self._answer_while(st["through"], sent_again)
+
     def test_resume_empty_memory_and_other_writer_never_ack(self):
         self.transcript(claude_round(self.sid, 1))
         st = self.capture()

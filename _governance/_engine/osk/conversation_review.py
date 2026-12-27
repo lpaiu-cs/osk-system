@@ -64,6 +64,22 @@ def _verify_native(vault: Vault, s: dict, rounds: list, human: set | None = None
     return {r["ref"]: words.get(key(r["id"])) for r in native}
 
 
+def _verify_originals(vault: Vault, harness: str, conversation_id: str, through: str, outcome: str) -> tuple[dict, set | None]:
+    """The transcript's part of an answer: `(words, human)` as `_verify_native` finds them. It runs before the
+    mutation lock, because every write of the vault waits for that lock and a large transcript takes seconds
+    to read. The answer needs no second look under the lock: `through` names the turns with their hashes, and
+    a capture that finds one of them changed drops it."""
+    with conversation_state.state_lock(vault, harness, conversation_id) as p:
+        s = conversation_state.load_state(vault, p, harness, conversation_id)
+    refs, repair = set(conversation_state.review_refs(s, through)), s.get("repair_pending", {}).get(through)
+    human = set() if outcome != "deferred" and developer.enabled_for(vault, s) else None
+    if outcome == "deferred" or repair and not repair.get("resumed"):
+        # A reopened stored-round review rereads its corrected record; a native async-resume
+        # repair still verifies the current transcript words, and a deferral closes nothing.
+        return {}, human
+    return _verify_native(vault, s, [r for r in conversation_state.live_rounds(s) if r["ref"] in refs], human), human
+
+
 def _source_matches_review(vault: Vault, sources: list[dict], refs: set[str], words: dict) -> bool:
     """증류 영수증의 출처가 이번 검토 범위의 턴을 덮는가 — 같은 대화의 원 턴뿐 아니라
     `cite_round`가 Claude 포크 사본에서 재사용한 같은 `(UUID, user_sha256)` 출처도 인정한다(#442)."""
@@ -132,6 +148,7 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
         raise ValueError("outcome preserved|scope_brief|no_value|deferred and nonempty reason required")
     if primary_scope is not None and (not isinstance(primary_scope, str) or not primary_scope.strip()):
         raise ValueError("primary_scope must be a scope name")
+    words, human = _verify_originals(vault, harness, conversation_id, through, outcome)
     with conversation_state.state_lock(vault, harness, conversation_id) as p, core.mutation_lock(vault):
         s = conversation_state.load_state(vault, p, harness, conversation_id)
         if primary_scope is not None:
@@ -144,13 +161,7 @@ def acknowledge(vault: Vault, harness: str, conversation_id: str, through: str,
         repair = s.get("repair_pending", {}).get(through)
         ordered = conversation_state.review_refs(s, through)
         refs = set(ordered)
-        human = set() if outcome != "deferred" and developer.enabled_for(vault, s) else None
         verify_raw(vault, [r for r in s["rounds"] if r["ref"] in refs])
-        words = {}
-        if outcome != "deferred" and (not repair or repair.get("resumed")):
-            # A reopened stored-round review rereads its corrected record; a native async-resume
-            # repair still verifies the current transcript words, and a deferral closes nothing.
-            words = _verify_native(vault, s, [r for r in conversation_state.live_rounds(s) if r["ref"] in refs], human)
         receipts = []
         if outcome == "preserved":
             if not isinstance(targets, list) or not targets:

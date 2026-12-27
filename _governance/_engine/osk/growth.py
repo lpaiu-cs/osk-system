@@ -985,6 +985,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                     return {"ok": False, "state": "stale"}
             wanted, exclude = set(growth_ledger.QUEUES if queues is None else queues), set(exclude)
             catchup = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
+            scope_jobs = [dict(job) for job in (catchup["jobs"] if scope_bundle else catchup["jobs"][:limit])]
+            person_setup.assign_refs(vault, scope_jobs)     # outside the lock: this searches whole transcripts
             with core.mutation_lock(vault):
                 try:
                     if not recovering:
@@ -1013,9 +1015,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                     planned["work_context"] = "recovery"
                 elif scope_job is not None and scope_job.get("session"):
                     _fork_scope(vault, scope_job, planned, limit, rows)
-                jobs = catchup["jobs"] if scope_bundle else catchup["jobs"][:limit]
-                planned["scope_jobs"] = [dict(job) for job in jobs]
-                person_setup.assign_refs(vault, planned["scope_jobs"])
+                planned["scope_jobs"] = scope_jobs
                 planned["scope_remaining"] = catchup.get("remaining", 0)
                 # A Stop fork may organize only its own Scope. It reuses this one
                 # worker/deadline; no other conversation or Domain is selected.
@@ -1038,8 +1038,6 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 for candidate in planned["candidates"]:
                     candidate["distill_key"] = f"growth:{attempt}:{candidate['key']}"
                 person_key = person_setup.prepare_locked(vault, planned)
-                eligible = (person_setup.source_bindings(vault, planned["scope_jobs"][0])
-                            if person_key and planned["scope_jobs"] else None)
                 if planned["recheck_jobs"]:
                     planned["recheck_head"] = rechecks.head(vault)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
@@ -1047,6 +1045,9 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             planned["manifest"] = manifest["rid"]
+            # Outside the lock, as `assign_refs` above: this reads the whole transcript.
+            eligible = (person_setup.source_bindings(vault, planned["scope_jobs"][0])
+                        if person_key and planned["scope_jobs"] else None)
             directory = core.resolve_in_root(vault, Path(".osk/growth/runs") / manifest["rid"])
             if directory is None:
                 raise ValueError("growth output directory leaves the vault")
