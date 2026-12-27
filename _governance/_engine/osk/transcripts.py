@@ -2,8 +2,8 @@
 
 Claude native samples split one message into rows (even end_turn thinking/text).
 Codex native samples use event_msg.task_complete, with the matching turn_id.
-Legacy renderers exist only to verify immutable older prefixes. New capture uses
-dialogue-v1: human dialogue verbatim, operational payloads by reference (Bylaws §2).
+Every read gives dialogue-v1: human dialogue verbatim, operational payloads by reference
+(Bylaws §2). The older Claude form exists only to verify immutable older prefixes (`older_rounds`).
 Claude has no native record that ends an abandoned turn: after the turns an earlier
 engine tracked, a turn left without a final answer for IDLE_CLOSE closes as interrupted
 at its last row, and the cursor keeps that cut so every later read keeps the boundary.
@@ -22,6 +22,7 @@ from . import native_io, secrets
 from .harness.base import injected_only
 
 IDLE_CLOSE = 12 * 3600  # seconds of silence after which an unfinished Claude turn closes
+_latest = None  # (what it was read from, result) of this process's last `read`
 
 
 def _structured(value) -> str:
@@ -422,22 +423,11 @@ def _read_stored(store, path: str, harness: str, sid: str, date_start: bool) -> 
     return result
 
 
-def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = None,
-         date_start: bool = False) -> dict:
-    """`rules` (Claude only) applies the newer turn rules after `rules["since"]`, the last
-    round an earlier engine tracked: queued words join their turn, and an unfinished turn
-    closes at a stored `cuts` row or after IDLE_CLOSE of silence before `now`. After
-    `rules["prompts_since"]` a prompt with another `promptId` closes the open turn (#218).
-    After `rules["harness_since"]` a notice the harness sent as a prompt is not the user's
-    turn (#275), and a branch a rewind dropped is not read (#235): `reverted` names the
-    rounds the dropped rows made. After `rules["wakes_since"]` a reply no prompt asked for is
-    a round of its own (#534)."""
-    if store := adapters.get(harness).store:
-        return _read_stored(store, path, harness, conversation_id, date_start)
-    fingerprint = native_fingerprint(path, harness, conversation_id)
+def _rows(path: str, harness: str, sid: str) -> tuple[list, list, list, list]:
+    """The transcript's records with their line numbers: `(rows, pages, diagnostics, rejoined)`."""
     rows, diagnostics, pages, rejoined = [], [], [], []
     n = 0
-    for native, limit in _native_files(path, harness, conversation_id):
+    for native, limit in _native_files(path, harness, sid):
         page = []
         lines = _page_lines(native, limit)
         for line in lines:
@@ -460,48 +450,81 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
             page.append((n, row))
         rows.extend(page)
         pages.append(page)
+    return rows, pages, diagnostics, rejoined
+
+
+def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = None,
+         date_start: bool = False) -> dict:
+    """`rules` (Claude only) applies the newer turn rules after `rules["since"]`, the last
+    round an earlier engine tracked: queued words join their turn, and an unfinished turn
+    closes at a stored `cuts` row or after IDLE_CLOSE of silence before `now`. After
+    `rules["prompts_since"]` a prompt with another `promptId` closes the open turn (#218).
+    After `rules["harness_since"]` a notice the harness sent as a prompt is not the user's
+    turn (#275), and a branch a rewind dropped is not read (#235): `reverted` names the
+    rounds the dropped rows made. After `rules["wakes_since"]` a reply no prompt asked for is
+    a round of its own (#534).
+
+    A large transcript takes seconds, and one review reads the same one for its turns, for each
+    citation and for its answer. While neither the file nor the rules changed, the last result is
+    given again: do not change it."""
+    global _latest
+    if store := adapters.get(harness).store:
+        return _read_stored(store, path, harness, conversation_id, date_start)
+    fingerprint = native_fingerprint(path, harness, conversation_id)
+    now = (rules or {}).get("now")
+    source = (str(path), harness, conversation_id, date_start, fingerprint,
+              None if rules is None else {**rules, "now": now is not None})
+    if (latest := _latest) and latest[0] == source:
+        # The clock changes one thing: the turn left open closes once it has been idle long enough.
+        closes = latest[1].get("idle_at")
+        if closes is None or now is None or now < closes:
+            return latest[1]
+    rows, pages, diagnostics, rejoined = _rows(path, harness, conversation_id)
     try:
-        result, readable = _interpret(path, harness, conversation_id, rows, pages, rules)
+        result = _interpret(path, harness, conversation_id, rows, pages, rules)
     except (TypeError, KeyError, AttributeError, IndexError) as exc:
         # The reader of outside input raises its own type (CODE-STANDARD 7): a row of the wrong
         # shape is an unreadable transcript, which `capture` and the doctor report receive as such.
         raise ValueError(f"unsupported {harness} transcript structure: {type(exc).__name__}: {exc}") from exc
-    if [r["id"] for r in readable["rounds"]] != [r["id"] for r in result["rounds"]]:
-        raise ValueError("dialogue capture changed native completion boundaries")
-    result["dialogue_v1"] = {r["id"]: r for r in readable["rounds"]}
-    result["tail"] = readable.get("tail")
+    rounds = result["rounds"]
+    result["dialogue_v1"] = {r["id"]: r for r in rounds}
     result["diagnostics"] = diagnostics + result["diagnostics"]
     result["pending_tail"] = result["pending_tail"] or bool(diagnostics)
     result["native_fingerprint"] = fingerprint
     # The last completed turn dates display suggestions. A file touch or a
     # later check of an old transcript must not count as a new preference.
-    if readable["rounds"]:
+    if rounds:
         if date_start:
             result["start_times"] = _start_times(harness, conversation_id, rows, pages)
-        end = readable["rounds"][-1]["end_line"]
+        end = rounds[-1]["end_line"]
         last = next((row for line, row in reversed(rows) if line == end), {})
         result["last_turn_at"] = _epoch({"timestamp": last.get("timestamp") or last.get("created_at")})
-    result["coverage"] = _coverage(readable["rounds"])
+    result["coverage"] = _coverage(rounds)
     if result.get("ancestor_pending_tails"):
         result["coverage"]["ancestor_pending_tails"] = result["ancestor_pending_tails"]
     if rejoined:
         result["coverage"]["rejoined_lines"] = rejoined
+    _latest = source, result
     return result
 
 
-def _interpret(path: str, harness: str, conversation_id: str, rows: list, pages: list,
-               rules: dict | None) -> tuple[dict, dict]:
-    """The rows read as rounds: `(result, readable)` — the review form and the dialogue form."""
+def older_rounds(path: str, sid: str, rules: dict | None) -> dict:
+    """Claude rounds by ID in the form engines before dialogue-v1 stored, tool payloads inline. Only a
+    round stored in that form is checked against it. Redacting every payload takes most of the time a
+    read of the same transcript would, so `read` does not make it."""
+    return {r["id"]: r for r in _claude(_rows(path, "claude", sid)[0], sid, dialogue=False, rules=rules)["rounds"]}
+
+
+def _interpret(path: str, harness: str, conversation_id: str, rows: list, pages: list, rules: dict | None) -> dict:
+    """The rows read as rounds."""
     if harness == "claude":
         result = _claude(rows, conversation_id, rules=rules)
-        readable = _claude(rows, conversation_id, dialogue=True, rules=rules)
         if result.pop("rewound", False):
             kept = {r["id"] for r in result["rounds"]}
             result["reverted"] = [r["id"] for r in _claude(rows, conversation_id, rules=rules, rewinds=False)["rounds"]
                                   if r["id"] not in kept]
     elif harness == "codex":
         result = _codex_history(pages, conversation_id)
-        readable = _codex_history(pages, conversation_id, dialogue=True)
         # The conversation's own page names how it was started (`codex_exec` / `source="exec"` for a script).
         result["originator"], result["source"] = _codex_origin(pages)
         result["reverted"] = reverted(path, harness, conversation_id)
@@ -509,18 +532,18 @@ def _interpret(path: str, harness: str, conversation_id: str, rows: list, pages:
         # Kiro rows carry no conversation ID; the folder is the conversation's own.
         if Path(path).parent.name != conversation_id:
             raise ValueError("Kiro transcript folder does not match this conversation")
-        result = readable = _kiro(rows, conversation_id)
+        result = _kiro(rows, conversation_id)
     elif harness == "antigravity":
         # Steps carry no conversation ID either: the file sits in `brain/<ID>/`.
         if conversation_id not in Path(path).parts:
             raise ValueError("Antigravity transcript folder does not match this conversation")
-        result = readable = _antigravity(rows, conversation_id)
+        result = _antigravity(rows, conversation_id)
     else:
         raise ValueError("harness must be claude, codex, kiro or antigravity")
-    return result, readable
+    return result
 
 
-def _codex_history(pages: list, sid: str, **codec) -> dict:
+def _codex_history(pages: list, sid: str) -> dict:
     """Parse each native owner independently; child turns cannot finish a parent tail.
     A fork's parent turns carry `origin_conversation_id`: they stay the parent's."""
     groups = []
@@ -541,10 +564,10 @@ def _codex_history(pages: list, sid: str, **codec) -> dict:
     if not groups or groups[-1][0] != sid or len({g[0] for g in groups}) != len(groups):
         raise ValueError("Codex fork lineage does not end in this conversation")
     if len(groups) == 1:
-        return _codex(groups[0][1], sid, **codec)
+        return _codex(groups[0][1], sid)
     rounds, diagnostics, ancestor_pending = [], [], 0
     for owner, rows in groups:
-        parsed = _codex(rows, owner, **codec)
+        parsed = _codex(rows, owner)
         rounds.extend({**r, "origin_conversation_id": owner} for r in parsed["rounds"])
         if owner != sid:
             ancestor_pending += bool(parsed["pending_tail"])
@@ -928,32 +951,32 @@ class _ClaudeTurns:
 
     def result(self) -> dict:
         self.finish()
-        if (self.new and self.start and self.now is not None and self.last and self.last[2] is not None
-                and self.now - self.last[2] >= IDLE_CLOSE):
+        idle_at = self.last[2] + IDLE_CLOSE if self.new and self.start and self.last and self.last[2] is not None else None
+        if idle_at is not None and self.now is not None and self.now >= idle_at:
             self.interrupt()
+            idle_at = None
         # The open turn is not a round, but its user words may be cited (Mechanism §9 9항).
         return {"rounds": self.rounds, "pending_tail": bool(self.start), "diagnostics": self.diagnostics,
-                "rewound": self.rewound,
+                "rewound": self.rewound, "idle_at": idle_at,
                 "tail": {"id": self.start, "user": "\n\n".join(self.users)} if self.start and self.users else None}
 
 
-def _claude(rows: list, sid: str, *, dialogue: bool = False, rules: dict | None = None,
+def _claude(rows: list, sid: str, *, dialogue: bool = True, rules: dict | None = None,
             rewinds: bool = True) -> dict:
     rows = [(line, r) for line, r in rows if not r.get("isSidechain") and not r.get("agentId")]
     if not _own_history(rows, sid):
         # A freshly forked file can contain only parent history and child UI metadata.
-        return {"rounds": [], "pending_tail": False, "diagnostics": []}
+        return {"rounds": [], "pending_tail": False, "diagnostics": [], "tail": None}
     turns = _ClaudeTurns(rows, sid, dialogue, rules, rewinds, injected_only)
     for line, row in rows:
         turns.row(line, row)
     result = turns.result()
-    if not dialogue:
-        # A fork can start with its parent's history. Only this session's own first input
-        # identifies its launch. Desktop also emits promptSource=sdk.
-        first = next((r for _, r in rows if r.get("sessionId") == sid and r.get("type") == "user"
-                      and not r.get("isMeta") and not _has_tool_result(r.get("message", {}).get("content"))), {})
-        if "entrypoint" in first:
-            result["entrypoint"] = first["entrypoint"]
+    # A fork can start with its parent's history. Only this session's own first input
+    # identifies its launch. Desktop also emits promptSource=sdk.
+    first = next((r for _, r in rows if r.get("sessionId") == sid and r.get("type") == "user"
+                  and not r.get("isMeta") and not _has_tool_result(r.get("message", {}).get("content"))), {})
+    if "entrypoint" in first:
+        result["entrypoint"] = first["entrypoint"]
     return result
 
 
@@ -980,9 +1003,9 @@ class _CodexTurns:
     턴은 `task_started`로 열리고 `task_complete`(`completed`)나 `turn_aborted`(`aborted`)로 닫힌다. 닫히지
     않은 채 다음 턴이 열리면 끊긴 것이다(`started`)."""
 
-    def __init__(self, sid: str, dialogue: bool):
-        self.sid, self.dialogue = sid, dialogue
-        self.rounds, self.diagnostics, self.seen, self.calls = [], [], set(), {}
+    def __init__(self, sid: str):
+        self.sid = sid
+        self.rounds, self.diagnostics, self.seen = [], [], set()
         self.user_formats = []
         self.resumable, self.final_seen = None, False
         self.open(None)
@@ -993,9 +1016,6 @@ class _CodexTurns:
         self.fallback_input, self.delivery = None, None
         self.evidence, self.has_native_trace, self.compaction_seen = [], False, False
         self.user_formats.clear()
-
-    def has_trace(self):
-        return self.has_native_trace if self.dialogue else self.trace
 
     def finish(self, completion, line, terminal=None) -> bool:
         inputs = self.users or ([_dump({"native_trigger": "inputless_after_terminal", **self.resumable})]
@@ -1014,7 +1034,7 @@ class _CodexTurns:
             self.rounds.append({
                 "id": self.turn, "user": "\n\n".join(inputs),
                 "agent": "\n\n".join(self.trace + _tool_evidence(self.evidence, f"codex:{self.sid}:{self.turn}")
-                                      + ([_dump(_terminal(terminal) if self.dialogue else terminal)] if terminal else [])),
+                                      + ([_dump(_terminal(terminal))] if terminal else [])),
                 "end_line": line, "completion": completion})
             if all(origin == "trigger" for origin, _ in self.user_formats):
                 self.rounds[-1]["automatic_input"] = True
@@ -1035,16 +1055,13 @@ class _CodexTurns:
         # mirrors, one for one; preserve the legacy bytes for captured prefixes.
         # Rich or unrecognized content stays intact rather than being guessed away.
         key = _mirror_text(value, origin)
-        if self.dialogue:
-            locator = f"codex:{self.sid}:{self.turn}:user"
-            content = _dialogue_content(value.get("content", value.get("message", "")), locator)
-            attachments = [v for k in ("images", "local_images") for v in value.get(k, [])]
-            if attachments:
-                content = ([{"type": "text", "text": content}] if isinstance(content, str) else content) + [
-                    {"type": "attachment_ref", **_reference(v, locator)} for v in attachments]
-            rendered = _dump({"content": content})
-        else:
-            rendered = _dump(value)
+        locator = f"codex:{self.sid}:{self.turn}:user"
+        content = _dialogue_content(value.get("content", value.get("message", "")), locator)
+        attachments = [v for k in ("images", "local_images") for v in value.get(k, [])]
+        if attachments:
+            content = ([{"type": "text", "text": content}] if isinstance(content, str) else content) + [
+                {"type": "attachment_ref", **_reference(v, locator)} for v in attachments]
+        rendered = _dump({"content": content})
         other = "native" if origin == "legacy" else "legacy"
         if key is not None:
             for i, (previous, previous_key) in enumerate(self.user_formats):
@@ -1084,7 +1101,7 @@ class _CodexTurns:
             self.aborted(line, p)
 
     def started(self, line: int, p: dict) -> None:
-        if self.turn and (self.users or self.has_trace()):
+        if self.turn and (self.users or self.has_native_trace):
             if not self.finish("interrupted", line - 1, {
                     "type": "superseded", "turn_id": self.turn, "next_turn_id": p.get("turn_id")}):
                 self.diagnostics.append(f"unfinished Codex turn {self.turn}")
@@ -1123,10 +1140,8 @@ class _CodexTurns:
         return None
 
     def trigger_text(self, kind: str, p: dict) -> str:
-        trigger = ({"content": _dialogue_content(p.get("content", p.get("output", "")),
-                                                f"codex:{self.sid}:{self.turn}:trigger")}
-                   if self.dialogue else {"item": p})
-        return _dump({"native_trigger": kind, **trigger})
+        return _dump({"native_trigger": kind, "content": _dialogue_content(
+            p.get("content", p.get("output", "")), f"codex:{self.sid}:{self.turn}:trigger")})
 
     def response(self, line: int, p: dict, event) -> None:
         meta = p.get("internal_chat_message_metadata_passthrough") or {}
@@ -1135,8 +1150,7 @@ class _CodexTurns:
         kind = self.trigger(p, event, meta)
         if kind == "thread_start":
             # Keep the ordinary tool result in place until finish knows who supplied the input.
-            results = self.evidence if self.dialogue else self.trace
-            self.delivery = results, len(results)
+            self.delivery = self.evidence, len(self.evidence)
             self.fallback_input = self.trigger_text("thread_message", p)
         elif kind:
             self.users.append(self.trigger_text(kind, p))
@@ -1144,12 +1158,9 @@ class _CodexTurns:
             return
         if event == "message" and p.get("role") == "assistant" and p.get("phase") == "final_answer":
             self.final_seen = True  # A quiet heartbeat may intentionally finish with empty text.
-        if self.dialogue:
-            self.dialogue_item(p, event)
-        else:
-            self.traced_item(p, event)
-
-    def dialogue_item(self, p: dict, event) -> None:
+        # event_msg user/agent text mirrors response_item. Keep native tool
+        # items and assistant responses once; never mistake tool output for
+        # the human's next prompt.
         self.has_native_trace = self.has_native_trace or event != "message" or p.get("role") == "assistant"
         entry = _dialogue_event(p, f"codex:{self.sid}:{self.turn}:{p.get('call_id') or p.get('id') or 'assistant'}")
         if entry is not None:
@@ -1158,36 +1169,19 @@ class _CodexTurns:
             else:
                 self.trace.append(_dump(entry))
 
-    def traced_item(self, p: dict, event) -> None:
-        # event_msg user/agent text mirrors response_item. Keep native tool
-        # items and assistant responses once; never mistake tool output for
-        # the human's next prompt. No truncation of content or tool results.
-        if event in ("function_call", "custom_tool_call"):
-            arguments = p.get("arguments", p.get("input"))
-            try:
-                arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
-            except ValueError:
-                pass
-            self.calls[p.get("call_id")] = {"name": p.get("name", ""), "input": arguments}
-        elif event in ("function_call_output", "custom_tool_call_output"):
-            p = {**p, "output": _result_content(self.calls.get(p.get("call_id")), p.get("output"),
-                                                f"codex:{self.sid}:{self.turn}:{p.get('call_id')}")}
-        if event != "message" or p.get("role") == "assistant":
-            self.trace.append(_dump(p))
-
     def maintenance(self, p: dict) -> bool:
         """Native maintenance completion has no dialogue to capture."""
         return bool(self.compaction_seen and not self.users and not self.trace and not self.has_native_trace
                     and not p.get("error") and not p.get("last_agent_message"))
 
     def answered(self, p: dict) -> bool:
-        return bool((self.users or self.resumable or self.fallback_input) and self.has_trace() and (
+        return bool((self.users or self.resumable or self.fallback_input) and self.has_native_trace and (
             str(p.get("last_agent_message") or "").strip() or self.final_seen))
 
     def completed(self, line: int, p: dict) -> None:
         if not self.turn or p.get("turn_id") != self.turn:
             raise ValueError(f"Codex completion turn_id mismatch at line {line}")
-        if self.dialogue and not self.trace and str(p.get("last_agent_message") or "").strip():
+        if not self.trace and str(p.get("last_agent_message") or "").strip():
             self.trace.append(_dump({"type": "message", "role": "assistant", "phase": "final_answer",
                                      "content": p["last_agent_message"]}))
         # task_complete is authoritative; final_answer alone never commits.
@@ -1206,7 +1200,7 @@ class _CodexTurns:
         if p.get("turn_id") and p["turn_id"] != self.turn:
             raise ValueError(f"Codex abort turn_id mismatch at line {line}")
         # Native abort is a terminal record, not successful work.
-        if not self.finish("aborted", line, p) and self.has_trace():
+        if not self.finish("aborted", line, p) and self.has_native_trace:
             self.diagnostics.append(f"missing input for aborted Codex turn {self.turn}")
         self.open(None)
 
@@ -1217,11 +1211,11 @@ class _CodexTurns:
                 "tail": {"id": self.turn, "user": "\n\n".join(self.users)} if self.turn and self.users else None}
 
 
-def _codex(rows: list, sid: str, *, dialogue: bool = False) -> dict:
+def _codex(rows: list, sid: str) -> dict:
     identities = {r.get("payload", {}).get("id") for _, r in rows if r.get("type") == "session_meta"}
     if identities != {sid}:
         raise ValueError("Codex transcript session_meta.id does not match this conversation")
-    turns = _CodexTurns(sid, dialogue)
+    turns = _CodexTurns(sid)
     for line, row in rows:
         turns.row(line, row)
     return turns.result()

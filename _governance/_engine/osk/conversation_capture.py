@@ -4,6 +4,7 @@
 착지와 일회성 작업 폴더의 판별, 상태를 바깥에 보이는 꼴(`state_view`·`status`), 훅이 부르는 입구도
 여기 있다."""
 from __future__ import annotations
+import functools
 import json
 import os
 import re
@@ -186,7 +187,8 @@ def tracking_status(vault: Vault, harness: str, conversation_id: str) -> dict:
         path = locate_transcript(vault, harness, conversation_id, s.get("capture_path") or s["transcript_path"])
         if not path:
             return view
-        _, parsed = _read_native(vault, s, path, turn_rules(s))
+        rules = turn_rules(s)
+        path, parsed = _read_native(vault, s, path, rules)
         if adapters.get(harness).noninteractive(parsed):
             view["tracking"]["state"] = "excluded"
             return view
@@ -194,7 +196,7 @@ def tracking_status(vault: Vault, harness: str, conversation_id: str) -> dict:
             return view
         # Replay may revise earlier turns or reopen reviews. Never commit the probe.
         probe = deepcopy(s)
-        rounds = _inherited_rounds(vault, probe, parsed)
+        rounds = _inherited_rounds(vault, probe, parsed, path, rules)
         appended, _, _ = _replay(probe, rounds, parsed)
     except (OSError, ValueError, KeyError):
         return view
@@ -328,8 +330,9 @@ def _copied_prefix(vault: Vault, s: dict, rounds: list, dialogue_v1: dict | None
     return shared
 
 
-def _inherited_rounds(vault: Vault, s: dict, parsed: dict) -> list:
-    """Reuse only the caller's copied prefix, with native ID and byte evidence."""
+def _inherited_rounds(vault: Vault, s: dict, parsed: dict, native_path: str, rules: dict | None) -> list:
+    """Reuse only the caller's copied prefix, with native ID and byte evidence. `native_path` and `rules`
+    are what `parsed` was read with."""
     if s["harness"] == "codex":
         return _fork_parent_turns(s, parsed)
     rounds, dialogue_v1 = parsed["rounds"], parsed.get("dialogue_v1")
@@ -339,7 +342,7 @@ def _inherited_rounds(vault: Vault, s: dict, parsed: dict) -> list:
     inherited = (raw.inherited_prefix(path) if path else None) or s.get("inherited")
     if not inherited and (path and path.exists() or s["rounds"]):
         return rounds  # A conversation already tracking its own turns keeps them.
-    cache = {}
+    cache, older = {}, functools.cache(lambda: transcripts.older_rounds(native_path, s["conversation_id"], rules))
 
     def matches(pair, source):
         if raw.is_native(source["ref"]):
@@ -356,8 +359,8 @@ def _inherited_rounds(vault: Vault, s: dict, parsed: dict) -> list:
         if core.sha256_bytes(block.rstrip("\n").encode()) != source["hash"]:
             raise ValueError("inherited raw changed; not captured")
         readable = raw.round_body(block).startswith(raw.DIALOGUE_V1)
-        if readable:
-            pair = (dialogue_v1 or {})[pair["id"]]
+        if not readable:
+            pair = older()[pair["id"]]
         # A raw owner may have captured another conversation's copied history.
         # Match generated result locators by native result UUID, not raw ownership.
         locator = re.compile(
@@ -736,7 +739,7 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
     # locks if capture throughput matters.
     with conversation_state.locked_path(core.local_lock_path("osk-capture-prefix.lock", vault.root)):
         fresh = not (s["rounds"] or s.get("inherited"))
-        rounds = _inherited_rounds(vault, s, parsed)
+        rounds = _inherited_rounds(vault, s, parsed, native_path, rules)
         appended, changed, gone = _replay(s, rounds, parsed)
         if appended and parsed.get("start_times") and "native_started_at" not in s:
             try:

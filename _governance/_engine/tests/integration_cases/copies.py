@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from integration_cases.support import claude_round, claude_row, evidenced, legacy_cursor, queued, stamped, TMP, VAULT
-from osk import (integration as it, raw, transcripts, conversation_capture, conversation_review,  # noqa: E402
+from osk import (core, integration as it, raw, transcripts, conversation_capture, conversation_review,  # noqa: E402
                  conversation_state)  # noqa: E402
 
 
@@ -375,10 +375,11 @@ class CopyCases:
         self.assertEqual((copied["captured_rounds"], copied["inherited_rounds"]), (1, 0))
         self.assertEqual(copied["pending_refs"], [raw.native_ref("claude", self.sid, rows[0]["uuid"])])
 
-    def _copy_of_a_parent_stored_in(self, scope):
+    def _copy_of_a_parent_stored_in(self, scope, older=False):
         """A parent the full-capture engine stored under `00_Scope/<scope>/_raw/`, whose record
         then moved to the root `_cited/.records/` (v5.2.0) while its cursor kept the old
-        coordinates; and a resumed copy of it with one turn of its own, ready to capture."""
+        coordinates; and a resumed copy of it with one turn of its own, ready to capture. `older`
+        stores the rounds as engines before dialogue-v1 did, tool payloads inline."""
         parent, child = self.sid + "-p", self.sid + "-c"
         rows, own = claude_round(parent, 1) + claude_round(parent, 2), claude_round(child, 3)
         for owner, part in ((parent, rows), (child, own)):
@@ -387,6 +388,15 @@ class CopyCases:
         self.transcript(rows)
         self.assertTrue(conversation_capture.capture(VAULT, "claude", parent, str(self.path), "capture-tests")["ok"])
         state, record = legacy_cursor("claude", parent, self.path, scope)
+        if older:
+            pairs = transcripts.older_rounds(str(self.path), parent, None).values()
+            blocks = [raw.round_block(i, pair["user"], pair["agent"]) for i, pair in enumerate(pairs, 1)]
+            self.assertIn("evidence result", blocks[0])
+            record.write_bytes("\n".join(blocks).encode("utf-8"))
+            with conversation_state.state_lock(VAULT, "claude", parent) as p:
+                for r, block in zip(state["rounds"], blocks):
+                    r["hash"] = core.sha256_bytes(block.rstrip("\n").encode("utf-8"))
+                conversation_state.save_state(p, state)
         moved = VAULT.root / "_cited/.records" / record.name
         moved.parent.mkdir(parents=True, exist_ok=True)
         record.replace(moved)
@@ -405,6 +415,13 @@ class CopyCases:
         self.assertEqual((st["inherited_rounds"], st["captured_rounds"]), (2, 1), st)
         s = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, "claude", child), "claude", child)
         self.assertEqual([r["ref"] for r in s["inherited"]["rounds"]], [r["ref"] for r in stored])
+
+    def test_claude_copy_inherits_rounds_stored_before_dialogue_v1(self):
+        # `read` gives the dialogue form alone. A round stored in the older form is compared with that one.
+        child, stored = self._copy_of_a_parent_stored_in("Capture", older=True)
+        st = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertTrue(st["ok"], st)
+        self.assertEqual((st["inherited_rounds"], st["captured_rounds"]), (len(stored), 1), st)
 
     def test_claude_copy_does_not_inherit_stored_rounds_another_scope_captured(self):
         # The parent now lands in Capture, but it stored these rounds as W1's; the move to the

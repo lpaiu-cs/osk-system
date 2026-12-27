@@ -16,6 +16,26 @@ from osk import (integration as it, raw, transcripts, write, conversation_captur
 
 
 class TurnCases:
+    def test_a_repeated_read_is_reused_until_the_file_the_rules_or_the_idle_clock_change_it(self):
+        at = time.time() - 7200
+        rows = stamped(claude_round(self.sid, 1) + claude_round(self.sid, 2, finished=False), at)
+        self.transcript(rows)
+
+        def read(now, **rules):
+            return transcripts.read(str(self.path), "claude", self.sid, rules={
+                "since": None, "prompts_since": None, "harness_since": None, "wakes_since": None, "cuts": [], "now": now, **rules})
+        first = read(at + 60)
+        self.assertEqual(([r["completion"] for r in first["rounds"]], first["pending_tail"]), (["completed"], True))
+        self.assertIs(read(at + 3600), first)
+        self.assertIsNot(transcripts.read(str(self.path), "claude", self.sid), first)
+        idle = read(at + transcripts.IDLE_CLOSE + 60)
+        self.assertEqual([r["completion"] for r in idle["rounds"]], ["completed", "interrupted"])
+        self.assertIs(read(at + transcripts.IDLE_CLOSE + 3600), idle)
+        cut = read(at + 60, cuts=["tool-2"])
+        self.assertEqual(cut["rounds"][1]["cut"], "tool-2")
+        self.transcript(rows + stamped(claude_round(self.sid, 3), at + 60))
+        self.assertEqual(len(read(at + 120, cuts=["tool-2"])["rounds"]), 3)
+
     def test_codex_history_rejects_missing_foreign_cyclic_and_partial_sources(self):
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {'CODEX_HOME': home}):
             folder = Path(home) / 'archived_sessions'
@@ -82,7 +102,7 @@ class TurnCases:
         self.assertIn('at capacity', parsed['rounds'][0]['agent'])
         self.assertIn('inputless_after_terminal', parsed['rounds'][1]['user'])
         self.assertIn('turn-1', parsed['rounds'][1]['user'])
-        self.assertIn('evidence result', parsed['rounds'][1]['agent'])
+        self.assertIn('"results": 1', parsed['rounds'][1]['agent'])     # the tool result, by reference
 
     def test_goal_and_silent_heartbeat_are_labeled_native_triggers(self):
         goal = codex_round(1)
@@ -468,7 +488,7 @@ class TurnCases:
         self.assertEqual(parse([legacy, legacy, native, native])["user"].count("question 1"), 2)
         rich = codex_user_item(self.sid, 1, "question 1")
         rich["payload"]["item"]["content"].append({"type": "image", "url": "https://example.invalid/image"})
-        self.assertIn("https://example.invalid/image", parse([legacy, rich])["user"])
+        self.assertIn("attachment_ref", parse([legacy, rich])["user"])
 
 
     def test_codex_native_identity_and_completion_boundaries(self):
@@ -652,7 +672,7 @@ class TurnCases:
         self.transcript([{'type':'session_meta','payload':{'id':self.sid}}]
                         + codex_round(1) + native + codex_round(3))
         # An older parser skipped turn-2; the cursor tracked the others in its order.
-        older = transcripts.read(str(self.path), 'codex', self.sid)
+        older = dict(transcripts.read(str(self.path), 'codex', self.sid))
         older['rounds'] = [r for r in older['rounds'] if r['id'] != 'turn-2']
         with mock.patch.object(transcripts, 'read', return_value=older):
             first = self.capture('codex')
