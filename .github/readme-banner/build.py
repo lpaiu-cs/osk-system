@@ -26,6 +26,10 @@ CELL = 4                     # 한 칸의 픽셀
 W, H, FLOOR = 320, 100, 85   # 칸 단위 크기와 바닥 높이
 TURN = 4.8                   # 고양이가 한 번 굴리는 시간(초). 그래프의 불빛은 두 번에 한 번 번진다
 TICKS = 240                  # 한 바퀴를 나눈 눈금
+PINK_BALL = (231, FLOOR - 4, 10)    # 실뭉치가 쉬는 자리의 (중심 x, 중심 y, 반지름)
+MINT_BALL = (191, FLOOR - 1, 6.5)
+EDGE = 1.3                   # 실뭉치 윤곽선의 두께
+PUSH = 14                    # 민트 실뭉치가 밀려나는 칸 수
 
 TITLE = "osk-system"
 # 언어: 제목의 (x, 기준선, 배율)과 문구별 (글, x, 기준선, 배율)
@@ -136,14 +140,21 @@ def pink_offset(t):
     return round(28 * (1 - (1 - max(0, min(1, u))) ** 2.2))
 
 
-TOUCH = next(i / TICKS for i in range(TICKS) if pink_offset(i / TICKS) >= 24)
+def touch():
+    """분홍이 굴러가 민트와 윤곽이 맞닿는 시각."""
+    (px, py, pr), (mx, my, mr) = PINK_BALL, MINT_BALL
+    gap = px - mx - math.sqrt((pr + mr + 2 * EDGE) ** 2 - (py - my) ** 2)
+    return next(i / TICKS for i in range(TICKS) if pink_offset(i / TICKS) >= int(gap))
+
+
+TOUCH = touch()
 
 
 def mint_offset(t):
-    """민트 실뭉치는 분홍이 닿으면 밀렸다가 돌아온다."""
-    if t < TOUCH or t > .90:
-        return 0
-    return round(6 * (1 - (1 - min(1, (t - TOUCH) / .10)) ** 2)) if t < .62 else round(6 * (1 - ((t - .62) / .28) ** 1.4))
+    """민트 실뭉치는 분홍이 닿으면 그보다 조금 빠르게 밀려나 서서히 멈추고, 천천히 굴러 돌아온다."""
+    if t < .60:
+        return round(PUSH * (1 - (1 - max(0, min(1, (t - TOUCH) / .30))) ** 2))
+    return round(PUSH * (1 + math.cos(math.pi * min(1, (t - .60) / .34))) / 2)
 
 
 class Banner:
@@ -239,7 +250,7 @@ class Banner:
         for dy in range(-reach, reach + 1):
             for dx in range(-reach, reach + 1):
                 far = math.hypot(dx, dy)
-                if far > r + 1.3:
+                if far > r + EDGE:
                     continue
                 color = self.color["yarn_edge"]
                 if far <= r + .3:
@@ -257,19 +268,24 @@ class Banner:
         return "".join(fill(cells, color) for color, cells in by_color.items())
 
     def balls(self):
-        px, mx = 231, 185
+        (px, py, pr), (mx, my, mr) = PINK_BALL, MINT_BALL
         shadow = lambda x, w: f'<path fill="{self.color["shadow"]}" d="M{x - w} {FLOOR + 6}h{2 * w + 1}v2h-{2 * w + 1}z"/>'
         self.track("rl", lambda t: f"transform:translate({-pink_offset(t)}px,0)")
         self.track("r2", lambda t: f"transform:translate({-mint_offset(t)}px,0)")
         self.track("tx", lambda t: f"transform:scaleX({-pink_offset(t)})")
-        self.css += f".tx{{transform-origin:{px}px 0}}"
-        tail = [(x, FLOOR + 6 + round(1.3 * math.sin((x - mx) * .42))) for x in range(mx - 21, mx - 5)]
-        self.ball("r2", "z", mx, FLOOR - 1, 6.5, MINT, mint_offset, .6, shadow(mx, 6) + fill(tail, MINT[1]))
+        # 민트 실은 바닥에 그대로 있고, 실뭉치가 그 위로 굴러 가면 감기고 돌아오면 풀린다
+        slack, lie = PUSH + 6, mx - PUSH - 6
+        self.track("ty", lambda t: f"transform:scaleX({1 - mint_offset(t) / slack:.4g})")
+        self.css += f".tx{{transform-origin:{px}px 0}}.ty{{transform-origin:{lie}px 0}}"
+        tail = [(x, FLOOR + 6 + round(1.3 * math.sin((x - lie) * .42))) for x in range(lie - 15, lie)]
+        self.layers.append(fill(tail, MINT[1]) + f'<rect class="m ty" x="{lie}" y="{FLOOR + 6}" width="{slack}" height="1" '
+                           f'fill="{MINT[1]}"/>')
+        self.ball("r2", "z", mx, my, mr, MINT, mint_offset, .6, shadow(mx, 6))
         # 분홍 실은 구른 만큼 바닥에 풀린다
         trail = [(x, FLOOR + 6 + round(1.2 * math.sin((x - px) * .34))) for x in range(px, px + 24)]
         self.layers.append(fill(trail, PINK[1]) + f'<rect class="m tx" x="{px}" y="{FLOOR + 6}" width="1" height="1" '
                            f'fill="{PINK[1]}" transform="scale(0 1)"/>')
-        self.ball("rl", "y", px, FLOOR - 4, 10, PINK, pink_offset, 0, shadow(px, 8))
+        self.ball("rl", "y", px, py, pr, PINK, pink_offset, 0, shadow(px, 8))
 
     # ── 고양이 ──
     def cat(self):
