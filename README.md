@@ -1,4 +1,8 @@
 <p align="center">
+  <strong>English</strong> · <a href="public-docs/README.ko.md">한국어</a> · <a href="public-docs/README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="public-docs/assets/readme/hero.en.dark.svg">
     <img src="public-docs/assets/readme/hero.en.light.svg" alt="osk-system — Let your sessions grow into knowledge." width="100%">
@@ -11,6 +15,13 @@
 </p>
 
 <p align="center">
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-2b2452?style=for-the-badge&amp;logo=python&amp;logoColor=ffcb45" alt="Python"></a>
+  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-2b2452?style=for-the-badge&amp;logo=modelcontextprotocol&amp;logoColor=ffffff" alt="Model Context Protocol"></a>
+  <a href="https://obsidian.md/"><img src="https://img.shields.io/badge/Obsidian-2b2452?style=for-the-badge&amp;logo=obsidian&amp;logoColor=b6a0ef" alt="Obsidian"></a>
+  <a href="https://git-scm.com/"><img src="https://img.shields.io/badge/Git-2b2452?style=for-the-badge&amp;logo=git&amp;logoColor=f08d75" alt="Git"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/lpaiu-cs/osk-system/releases"><img src="https://img.shields.io/github/v/release/lpaiu-cs/osk-system?style=flat-square&amp;color=7fe3c4&amp;labelColor=2b2452" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ffcb45?style=flat-square&amp;labelColor=2b2452" alt="MIT license"></a>
 </p>
@@ -20,10 +31,6 @@
   <a href="#how-knowledge-grows">How it works</a> ·
   <a href="#supported-agents-and-tools">Supported agents</a> ·
   <a href="#governing-documents-and-guides">Docs</a>
-</p>
-
-<p align="center">
-  <strong>English</strong> · <a href="README.ko.md">한국어</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 ---

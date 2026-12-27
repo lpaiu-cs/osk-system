@@ -478,7 +478,7 @@ codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance
 
 이 명령은 `~/.codex/config.toml`에 `command`와 `args`를 담은
 `[mcp_servers.osk-system]` 테이블을 추가한다. Codex는 TOML을 읽으므로
-`.mcp.json.example`을 이 파일에 붙여 넣지 않는다.
+`public-docs/mcp.json.example`을 이 파일에 붙여 넣지 않는다.
 
 **확인:** `codex mcp list`에 `osk-system`이 `enabled` 상태로 보인다.
 
@@ -1290,4 +1290,4 @@ Windows (PowerShell):
   scope를 다룬다.
 - [엔진 README](../_governance/_engine/README.md)에는
   [알려진 한계](../_governance/_engine/README.md#알려진-한계)가 정리돼 있다.
-- [README](../README.ko.md)는 프로젝트 개요와 설계의 배경을 담는다.
+- [README](README.ko.md)는 프로젝트 개요와 설계의 배경을 담는다.

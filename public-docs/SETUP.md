@@ -356,7 +356,7 @@ scope나 Person 아래에 두지 않는다(헌법 4조 3항). 구판이 scope �
 보호영역 권위와 pin은 **표면에 영구히 노출하지 않는다**(Mechanism §6-2 2항).
 지정·해제·승인·반려의 발의는 사용자 전속이므로 아래 CLI에만 있다.
 
-**도구만 사용**하려면 `.mcp.json.example`의 `<REPO>`를 바꿔 연결한다.
+**도구만 사용**하려면 `public-docs/mcp.json.example`의 `<REPO>`를 바꿔 연결한다.
 **자동 포착까지 확인**하려면 해당 앱의 MCP 등록에 `--harness`와 앱 이름을 넣고 훅 세 개도 등록한다.
 새 대화 첫 입력으로 **Verify OSK activation**을 보내고, 답변이 끝난 뒤 아래 [연결 점검](#연결-점검-doctor)을 따른다.
 
@@ -367,7 +367,7 @@ claude mcp add --scope user osk-system -- <REPO>/.venv/bin/python <REPO>/_govern
 ```
 
 JSON 설정 파일을 직접 쓰는 클라이언트(Antigravity의
-`~/.gemini/config/mcp_config.json` 등)는 `.mcp.json.example`에서
+`~/.gemini/config/mcp_config.json` 등)는 `public-docs/mcp.json.example`에서
 `<REPO>`를 바꾼다. 자동 포착을 확인하려면 `"--tools-only"`도
 `"--harness", "antigravity"`나 `"--harness", "kiro"`로 바꾼다. Codex는 TOML(`~/.codex/config.toml`)을 읽으므로 JSON을 베끼지
 않고 `codex mcp add osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py --harness codex`로

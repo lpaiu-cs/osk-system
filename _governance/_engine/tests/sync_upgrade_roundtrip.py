@@ -29,7 +29,7 @@ DAEMON = "_governance/_engine/sync_daemon.py"
 TAGS = ("v7.900.0", "v7.900.1", "v7.900.2")
 TITLES = ("Relay", "맥메모", "윈도우답장", "맥확인")
 LEDGER = "00_Scope/Workbench/_ledger/"
-PUBLIC = ("_governance", "public-docs", ".gitignore", ".gitattributes", ".mcp.json.example",
+PUBLIC = ("_governance", "public-docs", ".gitignore", ".gitattributes",
           "LICENSE", "osk-cli.sh", "osk-cli.cmd", "00_Domain/.gitkeep", "00_Scope/.gitkeep", "00_Person/.gitkeep")
 
 

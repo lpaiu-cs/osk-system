@@ -34,13 +34,14 @@ on:
   pull_request:
     branches: [main]
     paths-ignore:
-      - 'README*.md'
+      - 'README.md'
+      - 'public-docs/README.*.md'
       - 'public-docs/assets/readme/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/PULL_REQUEST_TEMPLATE.md'
-      - 'CODE_OF_CONDUCT.md'
-      - 'CONTRIBUTING.md'
-      - 'SECURITY.md'
+      - '.github/CODE_OF_CONDUCT.md'
+      - '.github/CONTRIBUTING.md'
+      - '.github/SECURITY.md'
   workflow_call:
     inputs:
       release-candidate:
