@@ -986,7 +986,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             wanted, exclude = set(growth_ledger.QUEUES if queues is None else queues), set(exclude)
             catchup = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
             scope_jobs = [dict(job) for job in (catchup["jobs"] if scope_bundle else catchup["jobs"][:limit])]
-            person_setup.assign_refs(vault, scope_jobs)     # outside the lock: this searches whole transcripts
+            since = person_setup.assign_refs(vault, scope_jobs)     # outside the lock: this searches whole transcripts
             with core.mutation_lock(vault):
                 try:
                     if not recovering:
@@ -1037,7 +1037,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 attempt = uuid.uuid4().hex
                 for candidate in planned["candidates"]:
                     candidate["distill_key"] = f"growth:{attempt}:{candidate['key']}"
-                person_key = person_setup.prepare_locked(vault, planned)
+                person_key = person_setup.prepare_locked(vault, planned, since)
                 if planned["recheck_jobs"]:
                     planned["recheck_head"] = rechecks.head(vault)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})

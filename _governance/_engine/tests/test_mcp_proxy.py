@@ -297,8 +297,8 @@ class ProxyTests(unittest.TestCase):
         v = self.vault
         with core.mutation_lock(v):
             jobs = [{"key": "demo", "pending_refs": ["x"]}]
-            person_setup.assign_refs(v, jobs)
-            key = person_setup.prepare_locked(v, {"scope_jobs": jobs})
+            since = person_setup.assign_refs(v, jobs)
+            key = person_setup.prepare_locked(v, {"scope_jobs": jobs}, since)
         self.assertEqual(key, "demo")
         write.update_node(v, "User Profile-law", old_text=person_review.EN_DECLARATION, new_text="Stopped")
         self.env.update(OSK_GROWTH_WORKER="1", OSK_PERSON_REVIEW="")

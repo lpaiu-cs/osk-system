@@ -55,8 +55,8 @@ class Defaults(unittest.TestCase):
     def prepare(self, **plan):
         with core.mutation_lock(self.v):
             plan = plan or {"scope_jobs": [self.job]}
-            person_setup.assign_refs(self.v, plan.get("scope_jobs", []))
-            return person_setup.prepare_locked(self.v, plan)
+            since = person_setup.assign_refs(self.v, plan.get("scope_jobs", []))
+            return person_setup.prepare_locked(self.v, plan, since)
 
     def worker(self, key):
         # Restoring os.environ in place drops empty Git config values on Windows.
@@ -181,6 +181,20 @@ class Defaults(unittest.TestCase):
                          {f"native:claude:lunch:{turn}": core.sha256_bytes(b"Stew")})
         self.assertTrue(opens)
         self.assertNotIn(True, opens)
+
+    def test_a_restart_while_the_turns_are_chosen_drops_the_profile_review(self):
+        # The turns are chosen before the write lock. A restart in between excludes what was said before it.
+        v = self.v
+        self.assertTrue(self.prepare())
+        law, active = person_review.law_path(v).stem, person_review.EN_DECLARATION
+        since = person_setup.assign_refs(v, [self.job])
+        self.assertTrue(self.job["person_refs"])
+        write.update_node(v, law, old_text=active, new_text="Stopped")
+        write.update_node(v, law, old_text="Stopped", new_text=active)
+        with core.mutation_lock(v):
+            self.assertEqual(person_setup.prepare_locked(v, {"scope_jobs": [self.job]}, since), "")
+            self.assertEqual(person_setup.prepare_locked(v, {"scope_jobs": [self.job]}, person_setup.review_start(v)),
+                             self.job["key"])
 
     def test_corrected_profile_citation_survives_transcript_loss(self):
         v = self.v
