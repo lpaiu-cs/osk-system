@@ -3,10 +3,9 @@ import contextlib
 from unittest import mock
 
 
-def _held(vault) -> bool:
-    from osk import core
+def held(path) -> bool:
     from osk._portalock import lock_exclusive, unlock
-    with open(core.mutation_lock_path(vault), "a") as stream:
+    with open(path, "a") as stream:
         try:
             lock_exclusive(stream, blocking=False)
         except OSError:
@@ -17,11 +16,11 @@ def _held(vault) -> bool:
 
 @contextlib.contextmanager
 def transcript_opens(vault):
-    from osk import native_io
+    from osk import core, native_io
     opens, real = [], native_io.open_native
 
     def opened(path):
-        opens.append(_held(vault))
+        opens.append(held(core.mutation_lock_path(vault)))
         return real(path)
     with mock.patch.object(native_io, "open_native", opened):
         yield opens

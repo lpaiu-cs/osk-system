@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from integration_cases.support import claude_round, claude_row, evidenced, legacy_cursor, queued, stamped, TMP, VAULT
+from lock_probe import held
 from osk import (core, integration as it, raw, transcripts, conversation_capture, conversation_review,  # noqa: E402
                  conversation_state)  # noqa: E402
 
@@ -419,9 +420,21 @@ class CopyCases:
     def test_claude_copy_inherits_rounds_stored_before_dialogue_v1(self):
         # `read` gives the dialogue form alone. A round stored in the older form is compared with that one.
         child, stored = self._copy_of_a_parent_stored_in("Capture", older=True)
-        st = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
+        self.assertEqual(conversation_capture.tracking_status(VAULT, "claude", child)["tracking"]["state"], "unverified")
+        locks = [conversation_state.state_path(VAULT, "claude", child).with_suffix(".lock"),
+                 core.local_lock_path("osk-capture-prefix.lock", VAULT.root)]
+        made, older = [], transcripts.older_rounds
+
+        def outside(*args):
+            # Making that form takes as long as reading the transcript: no hook or other capture may wait for it.
+            made.append([held(lock) for lock in locks])
+            return older(*args)
+        with mock.patch.object(transcripts, "older_rounds", outside):
+            st = conversation_capture.capture(VAULT, "claude", child, str(self.path), "capture-tests")
         self.assertTrue(st["ok"], st)
         self.assertEqual((st["inherited_rounds"], st["captured_rounds"]), (len(stored), 1), st)
+        self.assertEqual(made, [[False, False]])
+        self.assertEqual(conversation_capture.tracking_status(VAULT, "claude", child)["tracking"]["state"], "current")
 
     def test_claude_copy_does_not_inherit_stored_rounds_another_scope_captured(self):
         # The parent now lands in Capture, but it stored these rounds as W1's; the move to the
