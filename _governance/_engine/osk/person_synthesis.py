@@ -21,26 +21,40 @@ Preserve observations when your understanding changes.
 
 PORTRAIT_FORM = """
 Keep one note for the user to read about themselves, titled "{title}".
-They should recognize themselves in it. What questions do they return to?
-How do they work, and what do they like? What pulls against what?
-What can these records not show?
-Write to them in their language, around 2,000 characters in all.
-Choose a few revealing moments from different projects. Let each stand in its own context.
-A moment can be worth telling even if it explains nothing else.
-Connect experiences only where the connection adds insight. They need no common theme.
-Different explanations can coexist and tensions can stay unresolved.
-You can end on a scene without summing up the person.
-Leave the rest out. Let the wording show where you are guessing.
-Keep the force of the person's own words, even when blunt or mundane.
-When you describe a choice they explained, preserve the reason they gave.
-A different motive needs independent evidence. Present it separately as an inference.
-Test your main interpretation against a choice it explains poorly.
-Let contradictions and costs stand where the evidence shows them.
-Before finishing, check whether you made the person sound wiser, kinder or more
-consistent than the record warrants. Restore the concrete detail or narrow the claim.
-Apply the same standard to criticism. Never invent a fault for balance.
-Use flowing paragraphs without labels, lists, project jargon, praise or advice.
-Keep the paragraphs together in a single note.
+Write a personal profile for the user in their language.
+Start the body with a single Markdown blockquote.
+In English, use the following line exactly.
+In other languages, translate the text and keep the leading "> " marker.
+
+> This profile is based on what AI has inferred from your conversations and records. It may be inaccurate.
+
+After a blank line, address the person directly. Begin with "You are" or its
+equivalent in the user's language. Use natural, polite declarative sentences.
+Omit the subject when it is clear.
+Begin with what is well established about who they are and their present circumstances.
+Include age, gender or nationality only when the records establish them. Never fill
+a biographical slot by guessing from a name, language or circumstances. Omit unknowns.
+
+Describe what they are like, what they enjoy or dislike, what they want and how they
+tend to make choices, work and relate to others. Give space to life beyond work.
+Choose what is distinctive. Keep unrelated traits independent. When the pattern
+changes with the situation, say what the person does or wants in each condition.
+Keep qualifications close to the claim when they matter. The opening caveat does
+not justify speculation or a diagnosis.
+
+Put the conclusion in this profile. Keep the episodes, quotations, reasoning,
+supporting evidence and counterexamples in the relevant individual notes.
+Link the sources through the note's metadata. Keep the prose free of evidence
+commentary, inline citations, project recaps, anecdotes and the writer's reactions.
+When a passage only explains how you reached a judgment, remove it from this page.
+Check each interpretation against contrary cases. Respect the person's stated reasons.
+Narrow claims that overstate consistency, virtues or faults. Do not invent balance.
+
+Write connected paragraphs without headings, lists, praise or advice.
+Aim for about 2,000 characters at most. Stop sooner if the profile is complete.
+Read the full profile before saving, including after a local edit. Check that each
+paragraph tells the reader something about themselves and that the account still
+makes sense without seeing the source material. Keep it together in one note.
 """
 
 PORTRAIT_ROLE = PORTRAIT_FORM + """If it is missing, read widely before writing: overview lists the projects and
@@ -51,7 +65,7 @@ Never build another note on it. Go back to the notes behind it.
 
 # A recheck starts from the changed source and the statute, neither of which describes this note.
 PORTRAIT_RECHECK = PORTRAIT_FORM + """When you recheck "{title}", read all of it.
-Change only what its source no longer supports and let it still read as one essay.
+Change only what its source no longer supports and let it still read as one profile.
 The statute asks for one interpretation per note. That does not apply here.
 """
 

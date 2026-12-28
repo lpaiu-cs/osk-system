@@ -644,7 +644,10 @@ class Synthesis(unittest.TestCase):
         project = write.create_node(v, "Night map", "The user hid distant armies", "They chose late news.",
                                     "gpt-6", space="00_Scope/W1")
         spec = {"key": self.key, "sources": [*self.sources, {"ref": project["id"], "hash": project["new_hash"]}]}
-        args = dict(self.args, title=title, summary="For the user to read", body="You like not knowing yet.")
+        notice = ("> This profile is based on what AI has inferred from your conversations and records. "
+                  "It may be inaccurate.")
+        args = dict(self.args, title=title, summary="For the user to read",
+                    body=f"{notice}\n\nYou like not knowing yet.")
         made = distillation.create_node(v, spec, **args)
         self.assertEqual(made["distillation"]["status"], "complete", made)
         self.assertFalse(self.ack(plan, "preserved", self.key)["errors"])
@@ -657,12 +660,18 @@ class Synthesis(unittest.TestCase):
         recheck = growth.prompt(v, {"recheck_jobs": [job]})
         self.assertIn(person_synthesis.PORTRAIT_RECHECK.format(title=title), recheck)
         for prompt in (draft, recheck):
-            self.assertIn("They need no common theme.", prompt)
-            self.assertIn("preserve the reason they gave", prompt)
-            self.assertIn("Test your main interpretation against a choice it explains poorly.", prompt)
-            self.assertIn("Never invent a fault for balance.", prompt)
-        self.assertNotIn(title, growth.prompt(v, {"recheck_jobs": [dict(job, node="First trip")]}))
+            self.assertIn("In English, use the following line exactly.", prompt)
+            self.assertIn('In other languages, translate the text and keep the leading "> " marker.', prompt)
+            self.assertEqual(prompt.count(f"\n{notice}\n\n"), 1)
+            self.assertIn("address the person directly", prompt)
+            self.assertIn("Keep unrelated traits independent.", prompt)
+            self.assertIn("supporting evidence and counterexamples in the relevant individual notes", prompt)
+            self.assertIn("Check each interpretation against contrary cases.", prompt)
+        other = growth.prompt(v, {"recheck_jobs": [dict(job, node="First trip")]})
+        self.assertNotIn(title, other)
+        self.assertNotIn(notice, other)
         write.update_node(v, title, old_text="not knowing yet", new_text="finding out")
+        self.assertIn(f"{notice}\n\nYou like finding out.", contract.parse(v.root / made["path"]).body)
         job, = self.pending()
         self.assertEqual([c["title"] for c in job["changes"]], [title])
 
