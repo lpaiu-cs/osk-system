@@ -437,7 +437,7 @@ beside them instead of replacing them. On Windows, change `.venv/bin/python` to
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|resume|clear|compact",
+        "matcher": "startup|resume|clear|compact|fork",
         "hooks": [
           {
             "type": "command",
@@ -475,6 +475,10 @@ beside them instead of replacing them. On Windows, change `.venv/bin/python` to
 
 The same scripts serve Claude Code and Codex. The `claude_` prefix in two of the
 file names is historical.
+
+Claude Code also uses `fork` for forked chats. If an older `SessionStart` registration
+omits `fork` from its `matcher`, forked chats start without their saved memory. Review
+the plan from `setup.py --harness claude`, then apply it.
 
 **Check:** first, run the session-start hook by hand from one of your project
 repositories. It prints what a new session there would receive. On Windows, run

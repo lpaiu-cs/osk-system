@@ -549,7 +549,7 @@ assert 'fork-own' not in runs.read(VAULT)['overview'], runs.read(VAULT)['overvie
 # Claude: exec form for the start (this vault), quoted shell form for input (this vault),
 # and another vault's Stop script.
 rows(claude_home / 'settings.json', {'hooks': {
-    'SessionStart': [{'matcher': 'startup', 'hooks': [
+    'SessionStart': [{'matcher': 'startup|resume|clear|compact|fork', 'hooks': [
         {'type': 'command', 'command': py, 'args': [str(hooks_dir / 'claude_session_start.py')]}]}],
     'UserPromptSubmit': [{'hooks': [
         {'type': 'command', 'command': f'"{py}" "{hooks_dir / "claude_prompt_submit.py"}"'}]}],
@@ -824,10 +824,13 @@ def start_groups(*matchers):
     rows(claude_home / 'settings.json', {'hooks': {'SessionStart': [
         {'matcher': m, 'hooks': [{'type': 'command', 'command': f'"{py}" "{script}"'}]} for m in matchers]}})
     return {i['check']: i for i in doctor.report(VAULT, 'claude')['hosts'][0]['items']}['Hook SessionStart']
-item = start_groups('startup', 'resume|clear|compact')
+item = start_groups('startup', 'resume|clear|compact|fork')
 assert item['level'] == 'ok' and 'do not overlap' in item['detail'], item
 item = start_groups('startup|resume', 'resume')
 assert item['level'] == 'warn' and '— the hook fires more than once on resume' in item['detail'], item
+# A registration made before forks were covered skips them, so their startup memory never loads.
+item = start_groups('startup|resume|clear|compact')
+assert item['level'] == 'warn' and 'forks skip this hook' in item['detail'] and '--harness claude' in item['fix'], item
 codex = harness.get('codex')
 assert codex.fires_on('input', 'anything') == frozenset({'*'}), 'events without causes always run'
 assert codex.fires_on('start', '*') == codex.fires_on('start', None) == frozenset(codex.sources['start'])
@@ -1037,6 +1040,28 @@ with mock.patch.object(M.mcp, 'get_context'), mock.patch.object(A, 'lookup_notic
     content, structured = asyncio.run(M.mcp.call_tool('search', {'query':'W1'}))
 assert [h['title'] for h in structured['result']] == ['W1']
 assert json.loads(content[0].text) == structured['result'][0] and 'Could not verify' in content[1].text
+''')
+
+    def test_claude_is_not_verified_while_forked_chats_skip_start(self):
+        self.check_case(r'''
+import mcp_server as M
+from osk.harness import activation as A
+name, key, sid = 'claude', 'proj', 'verified'
+host = harness.get(name)
+servers = [{'tokens':[py, str(server), '--harness', name]}]
+def state(matcher):
+    hooks = [{'event':host.events[k], 'matcher':matcher if k == 'start' else None, 'tokens':[py, str(hooks_dir / script)]}
+             for k, script in harness.SCRIPTS.items()]
+    return A.assess(VAULT, host, servers, hooks, {})['state']
+code, _ = A.challenge(key)
+A.started(VAULT, name, sid, key, code, {'known':True, 'events':list(harness.SCRIPTS), 'mcp':True})
+A.prompted(VAULT, name, sid, key, 0, 1, True)
+M._HOST = name
+M.overview(key + '#osk-check-' + code)
+A.stopped(VAULT, name, sid, key)
+with mock.patch.object(A, '_captured', return_value=True):
+    assert state(host.matchers['start']) == 'active'
+    assert state('startup|resume|clear|compact') == 'partial', 'a verified chat hid the skipped forks'
 ''')
 
     def test_activation_links_one_turn_and_never_borrows_evidence(self):

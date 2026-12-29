@@ -125,9 +125,6 @@ class Codex(Adapter):
     name = "codex"
     title = "Codex"
     cli = "codex"
-    # Desktop의 사이드 챗도 독립된 대화 ID로 SessionStart(source="fork")를 받는다.
-    sources = {"start": (*Adapter.sources["start"], "fork")}
-    matchers = {"start": "|".join(sources["start"])}
     fork = True
     turns_recover = True    # 옛 판독기는 입력 봉투 몇 가지를 읽지 못했다
     guide = "4b"
