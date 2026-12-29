@@ -84,8 +84,11 @@ def _final_text(events: list, final: dict) -> str:
         starts = [i for i, event in enumerate(events) if event.get("type") == "turn.started"]
         turn = events[starts[-1]:] if starts else []
         items = [event.get("item", {}) for event in turn if event.get("type") == "item.completed"]
+        # Codex는 모델 과부하나 네트워크 끊김의 일시 재연결도 `type: "error"`로 남긴 뒤 복구해
+        # `turn.completed`로 끝난다(#661). 실패한 턴(`turn.failed`)과 완료 뒤의 오류(`final`이
+        # `turn.completed`가 아님)만 거부하고, 복구된 중간 `error`는 최종 성공을 뒤집지 않는다.
         if (not items or not isinstance(items[-1], dict) or items[-1].get("type") != "agent_message"
-                or any(event.get("type") in {"error", "turn.failed"} for event in turn)):
+                or any(event.get("type") == "turn.failed" for event in turn)):
             raise ValueError("Codex has no successful final agent message")
         return items[-1].get("text")
     if final.get("type") == "result" and final.get("subtype") == "success" and final.get("is_error") is False:

@@ -94,9 +94,11 @@ def packet_worker(change='', wrapper='plain', code=0, org='complete', read='True
     wrappers = {
         'plain': "print(json.dumps(q))",
         'codex': "[print(json.dumps(e)) for e in [{'type':'turn.started'},{'type':'item.completed','item':{'type':'agent_message','text':json.dumps(q)}},{'type':'turn.completed'}]]",
+        'codex_reconnected': "[print(json.dumps(e)) for e in [{'type':'turn.started'},{'type':'error','message':'Reconnecting... 1/5 (Selected model is at capacity. Please try a different model.)'},{'type':'item.completed','item':{'type':'command_execution','aggregated_output':'ok'}},{'type':'error','message':'Reconnecting... 2/5 (stream disconnected before completion: os error 10054)'},{'type':'error','message':'Reconnecting... 3/5 (stream disconnected before completion: os error 11001)'},{'type':'item.completed','item':{'type':'agent_message','text':json.dumps(q)}},{'type':'turn.completed'}]]",
         'claude': "print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':json.dumps(q)}))",
         'codex_tool': "[print(json.dumps(e)) for e in [{'type':'turn.started'},{'type':'item.completed','item':{'type':'command_execution','aggregated_output':json.dumps(q)}},{'type':'turn.completed'}]]",
         'codex_no_complete': "[print(json.dumps(e)) for e in [{'type':'turn.started'},{'type':'item.completed','item':{'type':'agent_message','text':json.dumps(q)}}]]",
+        'codex_turn_failed': "[print(json.dumps(e)) for e in [{'type':'turn.started'},{'type':'turn.failed','error':{'message':'failed'}},{'type':'item.completed','item':{'type':'agent_message','text':json.dumps(q)}},{'type':'turn.completed'}]]",
         'codex_late_error': "[print(json.dumps(e)) for e in [{'type':'turn.started'},{'type':'item.completed','item':{'type':'agent_message','text':json.dumps(q)}},{'type':'turn.completed'},{'type':'error','message':'later failure'}]]",
         'claude_tool': "[print(json.dumps(e)) for e in [{'type':'user','message':{'content':[{'type':'tool_result','content':json.dumps(q)}]}},{'type':'result','subtype':'success','is_error':False,'result':'No final packet.'}]]",
         'claude_error': "print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,'result':json.dumps(q)}))",

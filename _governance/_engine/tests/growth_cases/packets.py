@@ -354,7 +354,7 @@ class PacketCases:
 
     def test_final_provider_messages_accept_codex_and_claude(self):
         self.check_case("""
-            for wrapper in ('codex','claude','claude_trailing','claude_two_turns'):
+            for wrapper in ('codex','codex_reconnected','claude','claude_trailing','claude_two_turns'):
                 node(wrapper)
                 result = growth.run(VAULT, [sys.executable,'-c',packet_worker(wrapper=wrapper)],limit=1)
                 assert result['ok'], result
@@ -365,7 +365,7 @@ class PacketCases:
     def test_tool_output_unfinished_and_failed_provider_packets_are_ignored(self):
         self.check_case("""
             node('A')
-            for wrapper in ('codex_tool','codex_no_complete','codex_late_error','claude_tool','claude_error','claude_continued'):
+            for wrapper in ('codex_tool','codex_no_complete','codex_turn_failed','codex_late_error','claude_tool','claude_error','claude_continued'):
                 result = growth.run(VAULT, [sys.executable,'-c',packet_worker(wrapper=wrapper)])
                 assert not result['ok'], (wrapper,result)
                 assert result['final_reviews']['state'] == 'rejected', (wrapper,result)
