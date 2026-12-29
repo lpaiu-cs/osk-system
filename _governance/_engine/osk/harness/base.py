@@ -280,8 +280,9 @@ class Adapter:
     reload = ""      # 등록했는데 이 기기에서 돌지 않았을 때 사용자가 할 일
     events = {"start": "SessionStart", "input": "UserPromptSubmit", "stop": "Stop"}
     # matcher가 고르는 원인 — SessionStart는 시작 원인마다 맞는 묶음만 돈다. 나머지 사건은
-    # matcher 없이 늘 모든 등록이 돈다.
-    sources = {"start": ("startup", "resume", "clear", "compact")}
+    # matcher 없이 늘 모든 등록이 돈다. 갈라진 대화(Claude Code의 fork, Codex Desktop의 사이드 챗)도
+    # 제 대화 ID로 SessionStart(source="fork")를 받는다.
+    sources = {"start": ("startup", "resume", "clear", "compact", "fork")}
     # 설치(`osk.setup`)가 훅 설정 파일에 넣는 묶음의 호스트별 필드 — 모든 원인에 한 묶음.
     matchers = {event: "|".join(causes) for event, causes in sources.items()}
     status: dict[str, str] = {}     # 사건 → 훅이 도는 동안 호스트 화면의 문구(지원 호스트만)
@@ -425,8 +426,8 @@ class Adapter:
         `turn`은 훅 입력의 `turn_id`다. 확인하지 못하면 거짓이다."""
         return False
 
-    def inherited_start(self, path: str | None, sid: str) -> bool:
-        """SessionStart 없이 부모 대화의 문맥을 이어받아 열린 분기·사이드 대화인가."""
+    def skips_start(self, path: str | None) -> bool:
+        """호스트가 SessionStart를 부르지 않는 대화인가. 부모 대화가 시작됐다는 증거는 아니다."""
         return False
 
     def transcript_version(self, path: str) -> str | None:

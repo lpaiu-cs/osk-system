@@ -278,11 +278,12 @@ def _hook(vault: Vault, adapter, event: str, hooks: list[dict], run: dict | None
             return _item("warn", f"Hook {name}", f"{where} · This registration is disabled.", adapter.reload)
         if shared:
             return _item("warn", f"Hook {name}", f"{where} · {ran}" if run else where, _ONE)
-        if adapter.name == "codex" and missing:
+        if missing:
             detail = ("Side chats and forks skip this hook" if missing == ["fork"] else
                       f"SessionStart skips {'|'.join(missing)}")
             return _item("warn", f"Hook {name}", f"{where} · {detail}",
-                         "Review `setup.py --harness codex` for missing registrations. Check new entries in /hooks.")
+                         f"Review `setup.py --harness {adapter.name}` for missing registrations. "
+                         "Check new entries in /hooks.")
         for entry in mine:
             limit = entry.get("timeout")
             if type(limit) in (int, float) and limit < base.HOOK_TIMEOUT:

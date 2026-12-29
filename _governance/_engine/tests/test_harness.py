@@ -549,7 +549,7 @@ assert 'fork-own' not in runs.read(VAULT)['overview'], runs.read(VAULT)['overvie
 # Claude: exec form for the start (this vault), quoted shell form for input (this vault),
 # and another vault's Stop script.
 rows(claude_home / 'settings.json', {'hooks': {
-    'SessionStart': [{'matcher': 'startup', 'hooks': [
+    'SessionStart': [{'matcher': 'startup|resume|clear|compact|fork', 'hooks': [
         {'type': 'command', 'command': py, 'args': [str(hooks_dir / 'claude_session_start.py')]}]}],
     'UserPromptSubmit': [{'hooks': [
         {'type': 'command', 'command': f'"{py}" "{hooks_dir / "claude_prompt_submit.py"}"'}]}],
@@ -824,10 +824,13 @@ def start_groups(*matchers):
     rows(claude_home / 'settings.json', {'hooks': {'SessionStart': [
         {'matcher': m, 'hooks': [{'type': 'command', 'command': f'"{py}" "{script}"'}]} for m in matchers]}})
     return {i['check']: i for i in doctor.report(VAULT, 'claude')['hosts'][0]['items']}['Hook SessionStart']
-item = start_groups('startup', 'resume|clear|compact')
+item = start_groups('startup', 'resume|clear|compact|fork')
 assert item['level'] == 'ok' and 'do not overlap' in item['detail'], item
 item = start_groups('startup|resume', 'resume')
 assert item['level'] == 'warn' and '— the hook fires more than once on resume' in item['detail'], item
+# A registration made before forks were covered skips them, so their startup memory never loads.
+item = start_groups('startup|resume|clear|compact')
+assert item['level'] == 'warn' and 'forks skip this hook' in item['detail'] and '--harness claude' in item['fix'], item
 codex = harness.get('codex')
 assert codex.fires_on('input', 'anything') == frozenset({'*'}), 'events without causes always run'
 assert codex.fires_on('start', '*') == codex.fires_on('start', None) == frozenset(codex.sources['start'])

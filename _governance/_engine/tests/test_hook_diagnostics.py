@@ -55,7 +55,8 @@ host, key = 'codex', 'private-project'
 adapter = harness.get(host)
 snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True}
 def notice(sid, snapshot=None):
-    return start.activation_notice(VAULT, adapter, (host, sid), snapshot, direct=True)
+    block, message, receipt = start.activation_block(VAULT, adapter, (host, sid), snapshot, direct=True)
+    return block.text if block else '', message, receipt
 for sid in ('private-session-a', 'private-session-b'):
     A.prompted(VAULT, host, sid, key, 0, 1, False)
     text, message, receipt = notice(sid)
@@ -533,7 +534,7 @@ fire(sid, claude_session_start, 'SessionStart', other, source='resume')
 assert row(sid)['key'] == 'other-project' and row(sid)['start'] > begun['start'] and 'input' not in row(sid), row(sid)
 ''')
 
-    def test_branched_side_chats_inherit_start_across_harnesses(self):
+    def test_only_side_chats_the_host_never_starts_are_exempt_from_the_start_warning(self):
         self.check_case(r'''
 import io, types
 from osk import display, scope_memory, write
@@ -556,7 +557,7 @@ def fire(host, module, env):
         module.main()
     return output.buffer.getvalue().decode()
 
-# 1. Antigravity: side question starting at step_index > 0 inherits parent SessionStart.
+# 1. Antigravity never calls SessionStart for a side question (its transcript begins at step_index > 0).
 ag_parent = 'ag-parent-0001'
 ag_parent_tx = home / '.gemini' / 'antigravity' / 'brain' / ag_parent / '.system_generated' / 'logs' / 'transcript_full.jsonl'
 rows(ag_parent_tx, {'step_index':0, 'source':'USER_EXPLICIT', 'type':'USER_INPUT', 'status':'DONE', 'content':'hi'})
@@ -578,12 +579,13 @@ assert 'saved memory may not have loaded' not in out1 and 'OSK warning' not in o
 fire('antigravity', capture_stop, ag_env)
 out2 = fire('antigravity', claude_prompt_submit, {**ag_env, 'lastUserInput':'btw 2'})
 assert 'saved memory may not have loaded' not in out2 and 'OSK warning' not in out2, out2
-assert runs.evidence(VAULT, 'antigravity')['chats'][ag_side].get('inherited_start') is True
+assert runs.evidence(VAULT, 'antigravity')['chats'][ag_side].get('skips_start') is True
 assert A.warning(VAULT, 'antigravity', sid=ag_side) == ('', '')
 assert A._history(runs.evidence(VAULT, 'antigravity'))['missing_start'] == 0
-# Side question must not hide the parent's Start evidence or trigger a partial MCP lookup notice.
+# Side question must not hide another chat's Start evidence in the app status.
 assert A.evidence(VAULT, 'antigravity', runs.evidence(VAULT, 'antigravity')).get('start')
-assert A.lookup_notice(VAULT, 'antigravity', None, 0, 'side-proj') == {}
+# Another chat's Start does not prove this one received memory: a lookup here stays unverified.
+assert A.lookup_notice(VAULT, 'antigravity', None, 0, 'side-proj')['state'] == 'pending'
 # A genuine missing Stop in the side question still warns once (not repeated on the next turn).
 out3 = fire('antigravity', claude_prompt_submit, {**ag_env, 'lastUserInput':'btw 3 no stop'})
 assert 'some replies may not be saved yet' in out3 and 'doctor --told' not in out3, out3
@@ -599,45 +601,23 @@ broken_out = fire('antigravity', claude_prompt_submit, {
 assert 'saved memory may not have loaded' in broken_out, broken_out
 assert A._history(runs.evidence(VAULT, 'antigravity'))['missing_start'] == 1
 
-# 2. Claude Code: forked session with derived-from via="fork" inherits parent Start.
-cl_fork = 'cl-fork-0001'
-cl_fork_tx = claude_home / 'projects' / 'p' / f'{cl_fork}.jsonl'
-rows(cl_fork_tx,
-     {'type':'custom-title', 'sessionId':cl_fork},
-     {'type':'derived-from', 'v':1, 'sessionId':cl_fork,
-      'sessions':[{'type':'claude_code_session', 'id':'cl-parent-0001', 'via':'fork'}]})
-cl_out = fire('claude', claude_prompt_submit, {
-    'session_id':cl_fork, 'transcript_path':str(cl_fork_tx), 'cwd':str(proj),
-    'hook_event_name':'UserPromptSubmit', 'prompt':'side question'})
-assert 'saved memory may not have loaded' not in cl_out and 'OSK warning' not in cl_out, cl_out
-assert A._history(runs.evidence(VAULT, 'claude'))['missing_start'] == 0
-# derived-from via="subprocess" is not a user fork and still warns once when Start is missing.
-cl_sub = 'cl-sub-0001'
-cl_sub_tx = claude_home / 'projects' / 'p' / f'{cl_sub}.jsonl'
-rows(cl_sub_tx, {'type':'derived-from', 'v':1, 'sessionId':cl_sub,
-                 'sessions':[{'type':'claude_code_session', 'id':'cl-parent-0001', 'via':'subprocess'}]})
-cl_sub_out = fire('claude', claude_prompt_submit, {
-    'session_id':cl_sub, 'transcript_path':str(cl_sub_tx), 'cwd':str(proj),
-    'hook_event_name':'UserPromptSubmit', 'prompt':'hello'})
-assert 'saved memory may not have loaded' in cl_sub_out, cl_sub_out
-
-# 3. Codex: forked side thread with forked_from_id in session_meta inherits parent Start.
-cx_fork = 'cx-fork-0001'
-cx_fork_tx = codex_home / 'sessions' / f'rollout-{cx_fork}.jsonl'
-rows(cx_fork_tx, {'type':'session_meta', 'payload':{'id':cx_fork, 'forked_from_id':'cx-parent-0001'}})
-cx_out = fire('codex', claude_prompt_submit, {
-    'session_id':cx_fork, 'transcript_path':str(cx_fork_tx), 'cwd':str(proj),
-    'hook_event_name':'UserPromptSubmit', 'prompt':'forked question', 'turn_id':'t1'})
-assert 'saved memory may not have loaded' not in cx_out and 'OSK warning' not in cx_out, cx_out
-assert A._history(runs.evidence(VAULT, 'codex'))['missing_start'] == 0
-# Normal Codex thread without forked_from_id still warns once when Start is missing.
-cx_plain = 'cx-plain-0001'
-cx_plain_tx = codex_home / 'sessions' / f'rollout-{cx_plain}.jsonl'
-rows(cx_plain_tx, {'type':'session_meta', 'payload':{'id':cx_plain}})
-cx_plain_out = fire('codex', claude_prompt_submit, {
-    'session_id':cx_plain, 'transcript_path':str(cx_plain_tx), 'cwd':str(proj),
-    'hook_event_name':'UserPromptSubmit', 'prompt':'hello', 'turn_id':'t1'})
-assert 'saved memory may not have loaded' in cx_plain_out, cx_plain_out
+# 2. Claude Code and Codex call SessionStart(source="fork"), so a fork without it lost its startup memory.
+forks = {
+    'claude': (claude_home / 'projects' / 'p' / 'forked-0001.jsonl', [
+        {'type':'custom-title', 'sessionId':'forked-0001'},
+        {'type':'derived-from', 'v':1, 'sessionId':'forked-0001',
+         'sessions':[{'type':'claude_code_session', 'id':'parent-0001', 'via':'fork'}]}]),
+    'codex': (codex_home / 'sessions' / 'rollout-forked-0001.jsonl', [
+        {'type':'session_meta', 'payload':{'id':'forked-0001', 'forked_from_id':'parent-0001'}}])}
+for host, (tx, lines) in forks.items():
+    rows(tx, *lines)
+    env = {'session_id':'forked-0001', 'transcript_path':str(tx), 'cwd':str(proj)}
+    ask = {**env, 'hook_event_name':'UserPromptSubmit', 'prompt':'side question', 'turn_id':'t1'}
+    assert 'saved memory may not have loaded' in fire(host, claude_prompt_submit, ask), host
+    assert A._history(runs.evidence(VAULT, host))['missing_start'] == 1, host
+    started = fire(host, claude_session_start, {**env, 'hook_event_name':'SessionStart', 'source':'fork'})
+    assert 'shared side memory' in started, (host, started)
+    assert A._history(runs.evidence(VAULT, host))['missing_start'] == 0, host
 ''')
 
     def test_per_chat_activation_warning_is_injected_once_without_doctor_told(self):
@@ -701,6 +681,22 @@ assert 'some replies may not be saved yet' not in t4 and 'OSK warning' not in t4
 stop()
 t5 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 5')
 assert 'saved memory may not have loaded' not in t5 and 'OSK warning' not in t5, t5
+
+# A Start whose output fails has shown nothing: the same warning is still due at the next Start.
+sid = 'ko-start-output'
+wired = {'known':True, 'events':list(harness.SCRIPTS), 'mcp':False}
+def start(source):
+    with mock.patch.object(A, 'registration', return_value=wired):
+        return fire(claude_session_start, 'SessionStart', source=source)
+emit = claude_session_start.emit_context
+def broken(event, text, *args, **kwargs):
+    if 'access to OSK may be limited' in text:
+        raise OSError('write failed')
+    return emit(event, text, *args, **kwargs)
+with mock.patch.object(claude_session_start, 'emit_context', broken):
+    assert 'access to OSK may be limited' not in start('startup')
+assert 'access to OSK may be limited' in start('resume'), 'an undelivered warning was recorded as shown'
+assert 'access to OSK may be limited' not in start('compact'), 'a delivered warning was repeated'
 
 # Vault-wide notices.render still requires doctor --told by default (confirm=True).
 wide_tok, wide_msg = A.warning(VAULT, host)

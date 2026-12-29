@@ -90,33 +90,6 @@ class Claude(Adapter):
                     return True
         return False
 
-    def inherited_start(self, path, sid):
-        # 부모 대화에서 갈라진(fork) 세션은 derived-from 머리 행을 갖고 SessionStart 없이 이어진다.
-        if not path or not Path(path).is_file():
-            return False
-        try:
-            with Path(path).open("rb") as f:
-                for _ in range(32):
-                    raw = f.readline()
-                    if not raw:
-                        break
-                    if b'"derived-from"' in raw:
-                        try:
-                            row = json.loads(raw)
-                        except ValueError:
-                            continue
-                        if isinstance(row, dict) and row.get("type") == "derived-from":
-                            sessions = row.get("sessions")
-                            if isinstance(sessions, list) and any(
-                                    isinstance(s, dict) and s.get("via") == "fork" and s.get("id") != sid
-                                    for s in sessions):
-                                return True
-                    if f.tell() > 1 << 18:
-                        break
-        except OSError:
-            return False
-        return False
-
     def transcript_version(self, path):
         # 행마다 그 행을 쓴 판을 싣는다 — 이어 쓴 대화는 마지막 행이 지금의 판이다.
         for line in reversed(_tail(path, 1 << 16)):

@@ -403,7 +403,7 @@ claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vaul
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|resume|clear|compact",
+        "matcher": "startup|resume|clear|compact|fork",
         "hooks": [
           {
             "type": "command",
@@ -441,6 +441,10 @@ claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vaul
 
 같은 스크립트가 Claude Code와 Codex를 함께 맡는다. 두 파일 이름에 붙은 `claude_`는
 예전 이름이 남은 것이다.
+
+Claude Code도 갈라진 대화를 `fork`로 시작한다. 예전에 등록한 `SessionStart`의 `matcher`에
+`fork`가 없으면 갈라진 대화는 시작 기억을 받지 못한다. `setup.py --harness claude`로 계획을
+보고 적용한다.
 
 **확인:** 먼저 프로젝트 저장소 하나에서 세션 시작 훅을 손으로 실행해 본다. 그곳의
 새 세션이 받을 내용이 출력된다. Windows에서는 Git Bash에서

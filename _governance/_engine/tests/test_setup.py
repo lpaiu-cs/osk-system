@@ -433,7 +433,7 @@ assert codex_hooks['SessionStart'][0]['hooks'][0]['statusMessage'].startswith('o
 matcher = codex_hooks['SessionStart'][0]['matcher']
 assert matcher == 'startup|resume|clear|compact|fork', codex_hooks
 assert 'fork' in harness.get('codex').fires_on('start', matcher)
-assert 'fork' not in harness.get('claude').fires_on('start', None)
+assert any(g.get('matcher') == matcher for g in kept['hooks']['SessionStart']), 'Claude forks need Start too'
 added = [c for c in calls() if c[1:3] == ['mcp', 'add']]
 assert [c[0] for c in added] == ['claude', 'codex'], calls()
 assert all(c[-4:] == [vpy.as_posix(), server.as_posix(), '--harness', c[0]] for c in added), added

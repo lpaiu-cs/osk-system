@@ -11,7 +11,7 @@
   "boundary_excepts": 42,
   "isolated_excepts": 45,
   "late_loads": 0,
-  "harness_branches": 128
+  "harness_branches": 127
  },
  "upward_imports": {},
  "lazy_imports": {
@@ -77,7 +77,7 @@
   "osk.conversation_capture": 16,
   "osk.display": 2,
   "osk.distillation_store": 1,
-  "osk.doctor": 8,
+  "osk.doctor": 7,
   "osk.evidence_migration": 1,
   "osk.growth": 3,
   "osk.growth_daily": 4,

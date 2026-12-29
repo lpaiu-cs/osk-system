@@ -1170,7 +1170,7 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
   기록은 Git 디렉터리의 `osk-hook-claims.json`이며, 판정하지 못하면 처리한다. doctor는
   문서의 자리에서 같은 호출에 함께 걸리는 등록이 둘 이상이거나, 지난 7일 안에 중복
   호출이 있었으면 경고한다. SessionStart는 묶음의 matcher가 고르는 시작 원인(`startup`·
-  `resume`·`clear`·`compact`, Codex의 `fork`)이 겹칠 때만 함께 걸린다 — `startup` 묶음과 `resume` 묶음에
+  `resume`·`clear`·`compact`·`fork`)이 겹칠 때만 함께 걸린다 — `startup` 묶음과 `resume` 묶음에
   따로 둔 등록은 중복이 아니다.
 - **전달.** 첫 대화 확인에만 시작 문맥의 일회용 값을 붙여 `overview`를 호출한다.
   서버는 등록 인자의 앱 이름과 대화별 확인값을 대조하고 본래 프로젝트 키로 조회한다.

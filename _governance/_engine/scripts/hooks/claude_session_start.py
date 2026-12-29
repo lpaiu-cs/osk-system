@@ -1004,16 +1004,6 @@ def _start_blocks(vault, env: dict, key: str, host, ident, captured: list, bindi
     return [banner, bootstrap, *notices, idle, recheck, recovery, *memory, moc, *others, *captured, tidy, _bindings_block(vault, key)], screen, health_receipt
 
 
-def activation_notice(vault, host, ident, snapshot=None, *, direct=False, supplying_for=None):
-    from osk import harness, notices
-    from osk.harness import activation
-    if not ident:
-        return "", "", ""
-    adapter = host or harness.get(ident[0])
-    return notices.render(vault, direct, *activation.warning(vault, adapter.name, snapshot, sid=ident[1],
-                                                             brief=True, supplying_for=supplying_for))
-
-
 def activation_block(vault, host, ident, snapshot=None, *, direct=False, supplying_for=None):
     """이 대화의 활성화 경고 — 모델 문맥에 싣는 경우 같은 경고는 대화당 한 번만 싣는다."""
     from osk import conversation_state, harness, notices
@@ -1040,7 +1030,7 @@ def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None, heal
                 preferences=None):
     from osk import display, notices, health_check, workspaces
     from osk.harness import activation
-    from osk.hook_text import Block, assemble
+    from osk.hook_text import Block, layout
     preferences = preferences or {}
     language = preferences.get("language")
     direct = display.direct(language, host)
@@ -1073,10 +1063,12 @@ def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None, heal
                 receipts.append(tip)
             else:
                 blocks.append(Block("folder", message, 35))
-    out, folded = assemble(blocks, _budget(env, host), session=key, language=language)
+    result = layout(blocks, _budget(env, host), session=key, language=language)
+    out, folded = result.text, result.folded
     if not out:
         return
     delivered = emit_context("start", out, shown, host)
+    result.note_shown()
     if tip and not direct and "folder" not in folded and workspaces.FOLDER_HINT in out:
         # Only a tip. Limit the offer to once per chat, never acknowledge a warning this way.
         notices.mark(vault, tip)

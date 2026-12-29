@@ -483,7 +483,7 @@ only if the user explicitly asks for it.
 | Finding | Meaning and fix |
 |---|---|
 | A hook is registered but never ran | Open a new conversation. In Codex, use `/hooks` to check the exact event and matcher named by `doctor`. In Kiro, check workspace trust. |
-| Side chats miss startup memory | Check that exactly one osk `SessionStart` group across `hooks.json` and `config.toml` covers `fork`. Setup can append a missing group. Review only the added entry in `/hooks`. |
+| Side chats miss startup memory | Check that exactly one osk `SessionStart` group covers `fork`. In Codex, count `hooks.json` and `config.toml` together. Setup can add what is missing. In Codex, review only the added entry in `/hooks`. |
 | `Trust status unknown` | Check the named entry in `/hooks`. An unknown status alone does not mean the user needs to grant trust again. |
 | `SessionStart began but completion is unconfirmed` | The hook recorded entry. Compare the input delay with the configured limit. `Possible timeout` is an estimate. Check the host log for the actual failure. |
 | `Hook history` | Counts reflect gaps in retained conversations. A previous chat can still appear here after a new activation check passes. |

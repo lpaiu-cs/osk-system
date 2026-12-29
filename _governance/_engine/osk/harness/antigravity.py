@@ -110,7 +110,7 @@ class Antigravity(Adapter):
     def claims_row(self, row):
         return {"step_index", "type", "source"} <= row.keys() and "payload" not in row
 
-    def inherited_start(self, path, sid):
+    def skips_start(self, path):
         return _branched_transcript(self, path)
 
     def turn_key(self, round_id):
