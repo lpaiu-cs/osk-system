@@ -1743,7 +1743,8 @@ argv = rep['schedule']['command']['argv']
 assert code == 0 and rep['schedule']['command']['action'] == 'add' and not Fake.rows, rep
 assert argv[1] == '-p' and argv[argv.index('--permission-mode') + 1] == 'dontAsk', argv
 assert argv[argv.index('--allowedTools') + 1] == 'mcp__osk-system' and '--strict-mcp-config' in argv, argv
-assert json.loads(argv[argv.index('--settings') + 1]) == {'forceLoginMethod': 'claudeai'}, argv
+assert json.loads(argv[argv.index('--settings') + 1]) == {
+    'forceLoginMethod': 'claudeai', 'maxEffortLevel': 'xhigh'}, argv
 assert argv[argv.index('--tools') + 1] == '', argv          # no built-in tool, whatever settings allow
 assert harness.get('claude').subscription_only(argv), argv  # the runner applies the fork's credentials
 server_entry = json.loads(argv[argv.index('--mcp-config') + 1])['mcpServers']['osk-system']

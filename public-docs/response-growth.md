@@ -4,7 +4,7 @@ The runner and approved Mechanism §9-3 amendment shipped in v3.17.0.
 Setup enables background review by default for Claude Code, Codex Desktop, interactive
 Codex CLI and Antigravity. An explicit opt-out is preserved. The fork requires a matching
 native CLI and verified subscription login. It keeps the source model, working directory
-and reasoning effort, and restricts tool use ([details](#fork-tool-restriction-85)).
+and reasoning effort (up to `xhigh`), and restricts tool use ([details](#fork-tool-restriction-85)).
 Maintenance processes set `OSK_GROWTH_WORKER=1` to exclude the review from conversation tracking.
 
 Claude Code and both Codex apps support background forks with parent cache reuse (Grade A).

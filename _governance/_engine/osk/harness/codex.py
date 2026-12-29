@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .. import native_cli
 from ..native_io import open_native, rollouts
-from .base import MCP_NAME, Adapter, fold
+from .base import EFFORT_CAP, MCP_NAME, Adapter, cap_effort, fold
 
 APPS = ("codex-cli", "codex-desktop")
 _MAC_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
@@ -32,6 +32,15 @@ def review_cwd(argv: list[str], cwd: Path) -> Path:
         if match := re.fullmatch(r"(?:-C=?|--cd=)(.+)", arg):
             return (cwd / match[1]).resolve()
     return cwd
+
+
+def _codex_tail_index(argv: list[str]) -> int:
+    end = len(argv)
+    if argv[-1] == "-":
+        end -= 2 if argv[1:3] == ["exec", "fork"] and len(argv) >= 5 else 1
+    if "--" in argv[2:end]:
+        end = argv.index("--", 2, end)
+    return end
 
 
 def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...]) -> list[str]:
@@ -62,10 +71,29 @@ def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...])
         raise ValueError(f"{prefix}.env_vars must be a list of environment variable names")
     forward = list(dict.fromkeys([*allowed, *names]))
     # Keep the fork's positional pair (parent thread, stdin) together for resume_argv.
-    end = len(argv)
-    if argv[-1] == "-":
-        end -= 2 if argv[1:3] == ["exec", "fork"] and len(argv) >= 5 else 1
+    end = _codex_tail_index(argv)
     return [*argv[:end], "-c", prefix + ".env_vars=" + json.dumps(forward), *argv[end:]]
+
+
+def cap_effort_argv(argv: list[str], layers: Iterable[dict]) -> list[str]:
+    """Append a capped effort when the inherited or given one exceeds it. Codex uses the last `-c` value."""
+    effort = None
+    for layer in layers:
+        effort = layer.get("model_reasoning_effort", effort)
+    for flag, arg in zip(argv, argv[1:]):
+        if flag in ("-c", "--config"):
+            value = arg
+        elif arg.startswith("--config="):
+            value = arg.partition("=")[2]
+        else:
+            continue
+        key, _, raw = value.partition("=")
+        if key.strip() == "model_reasoning_effort":
+            effort = raw.strip().strip("\"'")
+    if cap_effort(effort) == effort:
+        return argv
+    end = _codex_tail_index(argv)
+    return [*argv[:end], "-c", f'model_reasoning_effort="{EFFORT_CAP}"', *argv[end:]]
 
 
 def app_from_meta(meta: dict) -> str | None:

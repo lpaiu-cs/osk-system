@@ -723,7 +723,7 @@ $env:PYTHONPATH='_governance/_engine'
 
 기존 세 훅 등록 경로는 유지한다. Stop은 숨김 프로세스를 띄우고 즉시 반환한다.
 자식은 전사의 최종 완료 표식을 최대 5초 기다린 뒤 원대화와 같은 실제 모델·cwd의
-일회성 fork를 실행한다. Codex는 원대화의 추론 강도와 권한도 유지한다. CLI 버전·
+일회성 fork를 실행한다. Codex는 원대화의 추론 강도(최대 `xhigh`)와 권한도 유지한다. CLI 버전·
 구독 인증이 확인되지 않으면 실행하지 않으며 API 키/다른 모델로 대체하지 않는다.
 Codex fork는 `-c openai_base_url`로 공식 백엔드(`https://chatgpt.com/backend-api/codex`)를
 고정하고 `OPENAI_BASE_URL`을 넘기지 않으므로 최상위 로컬 브리지·프록시를 거치지 않는다. 고정을
@@ -1677,17 +1677,27 @@ Codex의 ChatGPT 구독 로그인으로 실행할 때는 `codex login status`가
   "-c", "forced_login_method=\"chatgpt\"",
   "-c", "approval_policy=\"on-request\"",
   "-c", "mcp_servers.osk-system.default_tools_approval_mode=\"approve\"",
-  "-c", "model_reasoning_effort=\"xhigh\"",
+  "--model", "gpt-6.2-sol",
   "-"
 ]
 ```
 
-추론 강도는 명령에 적는다. 적지 않으면 대화용 전역 설정(`~/.codex/config.toml`의
-`model_reasoning_effort`)을 물려받아, 대화에서 강도를 올리면 정기 실행도 그 강도로 돈다.
-상한은 `xhigh`다 — 그보다 낮은 값은 그대로 써도 되고, `ultra`는 쓰지 않는다. 12월 한
-인스턴스에서 `ultra`를 물려받은 Scope 묶음은 중앙값 약 4분이 걸려, 하루 한도 27묶음을 채우기
-전에 벽시계 예산 1.5시간이 16~20묶음에서 먼저 닿았다. 대화별 검토 fork는 이 값과 무관하게
-원 대화의 강도를 따른다.
+모델은 명령에 적는다(기본 예시: `--model gpt-6.2-sol`). `--model`이 빠지면 작업자에게 정확한
+`drafter` 모델명을 알려주지 못한다. 추론 강도는 따로 적지 않으면 전역 설정을 물려받는다 — Codex는
+`~/.codex/config.toml`의 `model_reasoning_effort`, Claude는 `CLAUDE_CODE_EFFORT_LEVEL`(셸이나
+`~/.claude/settings.json`의 `env`)이다. `low`는 `low`로 돈다. Claude의 `effortLevel`은 정기 실행 같은
+`-p` 실행에 적용되지 않았다(2.1.332 실측).
+
+정기 실행과 대화별 검토 fork의 상한은 `xhigh`다. 12월 한 인스턴스에서 `ultra`를 물려받은 Scope
+묶음은 중앙값 약 4분이 걸려, 하루 한도 27묶음을 채우기 전에 벽시계 예산 1.5시간이 16~20묶음에서
+먼저 닿았다.
+
+- **Codex.** 엔진이 `config.toml`과 명령의 `-c`에서 `xhigh`를 넘는 값(`max`·`ultra`·`persistent`)을
+  보면 명령 끝에 `xhigh`를 덧붙인다. `-p <이름>`으로 고르는 프로필 파일은 읽지 않으므로, 정기 실행
+  명령에 프로필을 쓴다면 강도를 `-c model_reasoning_effort=...`로 함께 적는다.
+- **Claude.** 명령의 `--settings`에 든 `"maxEffortLevel":"xhigh"`를 Claude Code가 적용한다(2.1.267부터).
+  `CLAUDE_CODE_EFFORT_LEVEL=max`도 이 상한을 넘지 못한다. 예전 `setup`이 저장한 명령에는 실행할 때
+  엔진이 이 값을 넣는다. `--settings`를 직접 고쳐 쓴다면 `maxEffortLevel`도 함께 적는다.
 
 `exec`의 승인 정책은 `-c approval_policy=...`로 전달한다. 상위 명령의
 `-a on-request`만 붙이면 실제 실행은 `never`로 남아 `cite_round`·`read_cited`를 거절할 수 있다.

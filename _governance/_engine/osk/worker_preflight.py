@@ -57,7 +57,7 @@ FORK_DENY = json.dumps({'hookSpecificOutput': {
 FORK_HOOK = {'type': 'command', 'command': f"echo '{FORK_DENY}'"}
 
 
-CLAUDE_FORK_SETTINGS = json.dumps({'forceLoginMethod': 'claudeai', 'hooks': {'PreToolUse': [
+CLAUDE_FORK_SETTINGS = json.dumps({**adapters.claude.WORKER_SETTINGS, 'hooks': {'PreToolUse': [
     {'matcher': FORK_TOOLS, 'hooks': [FORK_HOOK]}]}})
 
 
@@ -200,7 +200,8 @@ def codex_overrides(source: dict) -> list[str]:
     # -c replaces only the top-level key (e.g. a local bridge); preflight refuses a
     # profile/provider base_url, which native config resolution would prefer.
     settings = {'forced_login_method': 'chatgpt', 'model_provider': 'openai',
-                'openai_base_url': OPENAI_ENDPOINT, 'model_reasoning_effort': source['effort'], 'approval_policy': approval,
+                'openai_base_url': OPENAI_ENDPOINT, 'model_reasoning_effort': base.cap_effort(source['effort']),
+                'approval_policy': approval,
                 'approvals_reviewer': reviewer, 'sandbox_mode': 'read-only'}
     return [part for key, value in settings.items() for part in ('-c', key + '=' + _toml_value(value))] + _codex_hook_args()
 

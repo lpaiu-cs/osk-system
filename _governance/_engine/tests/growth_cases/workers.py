@@ -415,6 +415,55 @@ class WorkerCases:
             check_forwarding(trusted, 'HOME', project, '--cd', '..')
         """)
 
+    def test_growth_inherits_effort_up_to_xhigh_and_caps_above_xhigh(self):
+        self.check_case("""
+            import json
+            from unittest.mock import patch
+            from osk import harness, worker_preflight
+            home = VAULT.root / 'codex-home'
+            home.mkdir()
+            config = home / 'config.toml'
+            codex, cap = harness.get('codex'), ['-c', 'model_reasoning_effort="xhigh"']
+            def checked(*options, inherited=''):
+                config.write_text(f'model_reasoning_effort = "{inherited}"' if inherited else '', encoding='utf-8')
+                with patch.object(worker_process, 'check_command', return_value={'ok': False}) as check:
+                    growth.run(VAULT, ['codex', 'exec', *options, '-'], worker_env={'CODEX_HOME': str(home)}, capture=False)
+                command = check.call_args.args[1]
+                assert command[:2 + len(options)] == ['codex', 'exec', *options] and command[-1] == '-', command
+                return command[2 + len(options):-1]
+            for level in ('', 'low', 'medium', 'high', 'xhigh'):
+                assert checked('--json', inherited=level) == [], level
+            for level in ('max', 'ultra', 'persistent'):
+                assert checked('--json', inherited=level) == cap, level
+                assert checked('-c', f'model_reasoning_effort="{level}"', inherited='low') == cap, level
+                assert checked(f'--config=model_reasoning_effort={level}') == cap, level
+            # The command wins over the config file, and its last value wins over earlier ones.
+            assert checked('-c', 'model_reasoning_effort="low"', inherited='ultra') == []
+            assert checked('-c', 'model_reasoning_effort="ultra"', '-c', "model_reasoning_effort='low'") == []
+            assert checked('--ignore-user-config', inherited='ultra') == []
+            plain = ['codex', 'exec', 'fork', '--json', 'parent-tid', '-']
+            fork = harness.codex.cap_effort_argv(plain, [{'model_reasoning_effort': 'ultra'}])
+            assert fork == [*plain[:4], *cap, 'parent-tid', '-'], fork
+            assert codex.resume_argv(fork, 'child-tid') == ['codex', 'exec', 'resume', '--json', *cap, 'child-tid', '-']
+
+            # Claude Code applies its own cap to every source, so the engine only declares it.
+            claude = harness.get('claude')
+            argv = claude.growth_argv('claude', 'python', 'server.py', 'vault')
+            assert claude.subscription_only(argv), argv
+            for settings in (argv[argv.index('--settings') + 1], worker_preflight.CLAUDE_FORK_SETTINGS):
+                assert json.loads(settings)['maxEffortLevel'] == 'xhigh', settings
+            # A command saved by an older setup gets the cap when it runs. Settings the user wrote do not change.
+            def launched(settings):
+                saved = [settings if flag == '--settings' else arg for flag, arg in zip(['', *argv], argv)]
+                with patch.object(worker_process, 'check_command', return_value={'ok': False}) as check:
+                    growth.run(VAULT, saved, worker_env={}, capture=False)
+                return check.call_args.args[1], saved
+            assert launched('{"forceLoginMethod":"claudeai"}')[0] == argv
+            for own in ('{"forceLoginMethod":"claudeai","maxEffortLevel":"medium"}', 'my-settings.json'):
+                command, saved = launched(own)
+                assert command == saved and own in command, command
+        """)
+
     def test_resume_argv_carries_only_known_arguments(self):
         self.check_case("""
             from pathlib import Path

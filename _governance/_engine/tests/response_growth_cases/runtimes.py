@@ -691,9 +691,16 @@ class RuntimeCases:
             self.assertNotIn('--ephemeral', command)
             self.assertEqual(command[1:3], ['exec', 'fork'])
             self.assertEqual(command[-2:], ['own', '-'])
-            self.assertIn('model_reasoning_effort="max"', command)
+            self.assertIn('model_reasoning_effort="xhigh"', command)
+            self.assertNotIn('model_reasoning_effort="max"', command)
             self.assertIn('sandbox_mode="read-only"', command)
             self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', command)
+            for given, expected in (('low', 'low'), ('high', 'high'), ('xhigh', 'xhigh'),
+                                    ('ultra', 'xhigh'), ('persistent', 'xhigh')):
+                source['effort'] = given
+                with patch.object(rg.subprocess, 'run', side_effect=[completed('codex-cli 0.155.0'), completed('Logged in using ChatGPT'), completed('true')]):
+                    routed = rg.command(VAULT, source, str(exe), env)
+                self.assertIn(f'model_reasoning_effort="{expected}"', routed, (given, routed))
             with patch.object(rg.subprocess, 'run', side_effect=[completed('codex-cli 0.155.0'), completed('Logged in using an API key')]):
                 with self.assertRaisesRegex(ValueError, 'ChatGPT subscription login'):
                     worker_preflight.preflight(VAULT, source, str(exe), env)
