@@ -110,6 +110,9 @@ class Antigravity(Adapter):
     def claims_row(self, row):
         return {"step_index", "type", "source"} <= row.keys() and "payload" not in row
 
+    def inherited_start(self, path, sid):
+        return _branched_transcript(self, path)
+
     def turn_key(self, round_id):
         # 턴은 사용자 입력의 단계 번호로 부른다. 옛 커서는 `<시작>:<끝>`으로 적었다.
         return round_id.split(":", 1)[0]
@@ -207,6 +210,23 @@ class Antigravity(Adapter):
 
 
 _IGNORED_TAIL = {"CHECKPOINT", "CONVERSATION_HISTORY", "EPHEMERAL_MESSAGE"}
+
+
+def _branched_transcript(adapter: Antigravity, path) -> bool:
+    """부모 대화에서 갈라진 분기·사이드 질문 전사인가 — 첫 단계 번호가 0보다 크다.
+    Antigravity는 이런 대화에 부모 문맥을 그대로 싣고 SessionStart를 부르지 않는다."""
+    if not isinstance(path, str) or not path or not Path(path).is_file():
+        return False
+    try:
+        with Path(path).open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.strip():
+                    row = json.loads(line)
+                    return (isinstance(row, dict) and adapter.claims_row(row)
+                            and type(row.get("step_index")) is int and row["step_index"] > 0)
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def _async_wakeup_tail(path) -> bool:

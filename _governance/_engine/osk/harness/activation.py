@@ -42,6 +42,7 @@ def _chats(state: dict) -> dict:
             and isinstance(c.get("wiring", {}), dict)
             and isinstance(c.get("wiring", {}).get("events", []), list)
             and all(isinstance(k, str) for k in c.get("wiring", {}).get("events", []))
+            and isinstance(c.get("inherited_start", False), bool)
             and all(type(c.get(k, 0)) in (int, float) for k in stamps)}
 
 
@@ -126,6 +127,7 @@ def entered(vault: Vault, host: str, sid: str, key: str, started_at: float, snap
         row.pop("start_completed", None)
         row.pop("start_input", None)
         row.pop("start_memory", None)
+        row.pop("inherited_start", None)
         row.pop("resolved_start_warning", None)
         row.pop("nonce", None)
     _event(vault, host, sid, key, record, start=True)
@@ -191,10 +193,13 @@ def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int
     # 같은 턴의 추가 입력은 새 턴이 아니고(`conversation_capture.tick`) 첫 턴 확인을 무효화하지 않는다.
     turn = turn_id.strip() if isinstance(turn_id, str) else ""
     aborted = _aborted_predecessor(vault, host, sid, turn, transcript_path, last_turn) if turn else None
+    inherited = bool(transcript_path and harness.get(host).inherited_start(transcript_path, sid))
     early = None
 
     def record(row, now):
         nonlocal early
+        if inherited and not row.get("start") and not row.get("start_entered"):
+            row["inherited_start"] = True
         if row.get("start_entered") and not row.get("start_completed"):
             # Codex는 같은 대화를 재개하거나 압축한 뒤에도 SessionStart를 다시 부른다.
             if not row.get("start_input") and (host == "codex" or (turns == 1 and count == 0)):
@@ -285,9 +290,11 @@ def _captured(vault: Vault, name: str, sid: str, row: dict) -> bool:
 def evidence(vault: Vault, name: str, state: dict) -> dict:
     """확인용 호출이 있었으면 해당 대화를 택한다. 가장 최근의 미완료 확인도 옛 성공보다 우선한다."""
     chats = _chats(state)
-    if not chats:
+    primary = {sid: row for sid, row in chats.items() if not row.get("inherited_start")}
+    pool = primary or chats
+    if not pool:
         return {}
-    sid, row = _latest(chats)
+    sid, row = _latest(pool)
     return {**row, "capture": _captured(vault, name, sid, row)}
 
 
@@ -353,9 +360,11 @@ def lookup_notice(vault: Vault, host: str | None, client: str | None, started_at
     fresh = _activity(recent) >= started_at
     unfinished = recent.get("start_entered") and not recent.get("start_completed")
     gaps = unfinished or any(_gaps({"chats": {"current": recent}}))
+    has_start = bool(recent.get("start") or (
+        recent.get("inherited_start") and any(c.get("start") for c in chats.values())))
     if client is None:  # Direct Python calls have no MCP session or client settings to check.
         partial = gaps and fresh
-        if fresh and recent.get("start") and not partial:
+        if fresh and has_start and not partial:
             return {}
         status = "partial" if partial else "pending" if recent else "mcp_only"
         return {"state": status, "how": f"Verify Start, Input, Stop and Capture with doctor --harness {host} --verify."}
@@ -378,7 +387,7 @@ def lookup_notice(vault: Vault, host: str | None, client: str | None, started_at
                        f"{adapter.title} settings. Ask before enabling automatic capture with "
                        f"setup.py --harness {host} --hooks-only --apply. {verify}"}
 
-    if (recent.get("start") and recent.get("last_input", 0) >= max(started_at, recent.get("last_start", 0))
+    if (has_start and recent.get("last_input", 0) >= max(started_at, recent.get("last_start", 0))
             and all(recent.get("last_" + k) or recent.get(k) for k in missing)
             and not gaps):
         return {}
@@ -421,7 +430,7 @@ def _gaps(state: dict, since: float = 0) -> tuple[dict, dict]:
             continue
         if c.get("start_input") and c.get("start_entered"):
             missing_start[sid] = c["start_input"]
-        elif c.get("input") and not c.get("start") and not c.get("start_entered"):
+        elif c.get("input") and not c.get("start") and not c.get("start_entered") and not c.get("inherited_start"):
             missing_start[sid] = c["input"]
         if not c.get("waiting"):
             continue

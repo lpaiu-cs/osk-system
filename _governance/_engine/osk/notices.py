@@ -68,12 +68,14 @@ def folder_offer(ident: tuple[str, str]) -> str:
     return token("folder:" + ident[0], ident[1]) + ":offered"
 
 
-def render(vault: Vault, screen: bool, said: str, message: str) -> tuple[str, str, str]:
+def render(vault: Vault, screen: bool, said: str, message: str, *, confirm: bool = True) -> tuple[str, str, str]:
     """(모델 문맥, 화면, 화면 출력에 성공한 뒤 기록할 표)."""
     if not message or delivered(vault, said):
         return "", "", ""
     if screen:
         return "", message, said
+    if not confirm:
+        return message, "", ""
     cmd = core.cli_command(vault, "doctor", "--told", said)
     return f"{message}\nAfter relaying this warning, record delivery with `{cmd}`.", "", ""
 

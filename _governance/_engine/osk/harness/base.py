@@ -425,6 +425,10 @@ class Adapter:
         `turn`은 훅 입력의 `turn_id`다. 확인하지 못하면 거짓이다."""
         return False
 
+    def inherited_start(self, path: str | None, sid: str) -> bool:
+        """SessionStart 없이 부모 대화의 문맥을 이어받아 열린 분기·사이드 대화인가."""
+        return False
+
     def transcript_version(self, path: str) -> str | None:
         """전사에 적힌 호스트 판본."""
         return None

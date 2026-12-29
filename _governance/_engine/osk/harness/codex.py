@@ -181,6 +181,17 @@ class Codex(Adapter):
     def turn_aborted(self, path, sid, turn):
         return turn_aborted(path, sid, turn)
 
+    def inherited_start(self, path, sid):
+        # 부모 스레드에서 갈라진 포크·사이드 대화는 session_meta에 forked_from_id를 남긴다.
+        if not path or not Path(path).is_file():
+            return False
+        try:
+            meta = session_meta(path, complete=False)
+        except (OSError, ValueError):
+            return False
+        parent = meta.get("forked_from_id")
+        return meta.get("id") == sid and isinstance(parent, str) and bool(parent.strip()) and parent != sid
+
     def transcript_version(self, path):
         # `session_meta`는 대화를 만든 판이다 — 앱을 갱신한 뒤 이어 쓴 옛 대화는 옛 판으로 보인다.
         try:

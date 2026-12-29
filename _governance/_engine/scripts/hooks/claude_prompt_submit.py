@@ -14,7 +14,7 @@ def main() -> None:
         from claude_session_start import worker_silence
         worker_silence()
         return
-    from claude_session_start import (_budget, activation_notice, capture_blocks, emit_context, first_call,
+    from claude_session_start import (_budget, activation_block, capture_blocks, emit_context, first_call,
                                       hook_key, normalize, note_run, open_vault, skip_hook)
     try:
         env = json.load(sys.stdin)
@@ -40,7 +40,7 @@ def main() -> None:
             return
         from osk import display, notices
         from osk.harness import activation
-        from osk.hook_text import layout, Block
+        from osk.hook_text import layout
         found = capture_blocks(vault, env, key)
         if found is None:
             return
@@ -50,8 +50,8 @@ def main() -> None:
         budget = _budget(env, host)
 
         def compose(entered):
-            text, shown, receipt = activation_notice(vault, host, ident, direct=direct, supplying_for=entered)
-            parts = [Block("activation", text), *blocks] if text else blocks
+            block, shown, receipt = activation_block(vault, host, ident, direct=direct, supplying_for=entered)
+            parts = [block, *blocks] if block else blocks
             return layout(parts, budget, session=key, language=language), shown, receipt
 
         # Only a folded or unavailable part of the startup context requires revisiting the warning.

@@ -1014,6 +1014,28 @@ def activation_notice(vault, host, ident, snapshot=None, *, direct=False, supply
                                                              brief=True, supplying_for=supplying_for))
 
 
+def activation_block(vault, host, ident, snapshot=None, *, direct=False, supplying_for=None):
+    """이 대화의 활성화 경고 — 모델 문맥에 싣는 경우 같은 경고는 대화당 한 번만 싣는다."""
+    from osk import conversation_state, harness, notices
+    from osk.harness import activation
+    from osk.hook_text import Block
+    if not ident:
+        return None, "", ""
+    adapter = host or harness.get(ident[0])
+    said, message = activation.warning(vault, adapter.name, snapshot, sid=ident[1],
+                                       brief=True, supplying_for=supplying_for)
+    if not message:
+        return None, "", ""
+    slot = "activation:" + said.rpartition(":")[0]
+    if not direct and conversation_state.shown_before(vault, *ident, slot, said):
+        return None, "", ""
+    text, shown, receipt = notices.render(vault, direct, said, message, confirm=False)
+    if text:
+        mark = lambda: conversation_state.note_shown(vault, *ident, slot, said)
+        return Block("activation", text, on_shown=mark), shown, receipt
+    return None, shown, receipt
+
+
 def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None, health_receipt=None, *,
                 preferences=None):
     from osk import display, notices, health_check, workspaces
@@ -1026,13 +1048,18 @@ def _emit_start(vault, blocks, shown, env, host, ident, key, snapshot=None, heal
     slot = next(i + 1 for i, b in enumerate(blocks) if b.name == "bootstrap")
     if snapshot is None:
         snapshot = activation.registration(vault, ident[0]) if ident else {}
-    for name, (text, screen, receipt) in (("activation", activation_notice(vault, host, ident, snapshot, direct=direct)),
-                                          ("containment", _containment_notice(vault, direct))):
-        if text:
-            blocks.insert(slot, Block(name, text))
-        if screen:
-            shown = "\n".join(filter(None, (screen, shown)))
-            receipts.append(receipt)
+    act_block, act_screen, act_receipt = activation_block(vault, host, ident, snapshot, direct=direct)
+    if act_block:
+        blocks.insert(slot, act_block)
+    if act_screen:
+        shown = "\n".join(filter(None, (act_screen, shown)))
+        receipts.append(act_receipt)
+    c_text, c_screen, c_receipt = _containment_notice(vault, direct)
+    if c_text:
+        blocks.insert(slot, Block("containment", c_text))
+    if c_screen:
+        shown = "\n".join(filter(None, (c_screen, shown)))
+        receipts.append(c_receipt)
     if ident:
         code, prompt = activation.challenge(key)
         blocks.insert(slot, Block("verify", prompt, 99, label="Installation check"))
