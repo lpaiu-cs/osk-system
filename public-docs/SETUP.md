@@ -1677,17 +1677,18 @@ Codex의 ChatGPT 구독 로그인으로 실행할 때는 `codex login status`가
   "-c", "forced_login_method=\"chatgpt\"",
   "-c", "approval_policy=\"on-request\"",
   "-c", "mcp_servers.osk-system.default_tools_approval_mode=\"approve\"",
-  "-c", "model_reasoning_effort=\"xhigh\"",
+  "--model", "gpt-6.2-sol",
   "-"
 ]
 ```
 
-추론 강도는 명령에 적는다. 적지 않으면 대화용 전역 설정(`~/.codex/config.toml`의
-`model_reasoning_effort`)을 물려받아, 대화에서 강도를 올리면 정기 실행도 그 강도로 돈다.
-상한은 `xhigh`다 — 그보다 낮은 값은 그대로 써도 되고, `ultra`는 쓰지 않는다. 12월 한
-인스턴스에서 `ultra`를 물려받은 Scope 묶음은 중앙값 약 4분이 걸려, 하루 한도 27묶음을 채우기
-전에 벽시계 예산 1.5시간이 16~20묶음에서 먼저 닿았다. 대화별 검토 fork는 이 값과 무관하게
-원 대화의 강도를 따른다.
+모델은 명령에 적는다(기본 예시: `--model gpt-6.2-sol`). `--model`이 빠지면 작업자에게 정확한
+`drafter` 모델명을 알려주지 못한다. 추론 강도는 따로 적지 않으면 대화용 전역 설정
+(`~/.codex/config.toml`의 `model_reasoning_effort`, Claude는 `~/.claude/settings.json`의
+`effortLevel`)을 그대로 물려받는다(`low`는 `low`로 돈다). 다만 엔진이 `xhigh`를 넘는 값
+(`max`·`ultra`·`persistent`)은 정기 실행과 대화별 검토 fork 모두에서 자동으로 `xhigh`로
+낮춰 라우팅한다. 12월 한 인스턴스에서 `ultra`를 물려받은 Scope 묶음은 중앙값 약 4분이 걸려,
+하루 한도 27묶음을 채우기 전에 벽시계 예산 1.5시간이 16~20묶음에서 먼저 닿았다.
 
 `exec`의 승인 정책은 `-c approval_policy=...`로 전달한다. 상위 명령의
 `-a on-request`만 붙이면 실제 실행은 `never`로 남아 `cite_round`·`read_cited`를 거절할 수 있다.

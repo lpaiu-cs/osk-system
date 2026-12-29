@@ -942,6 +942,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
     # Fork preflight already selected the exact source version. Resolving it as
     # a daily worker here would silently substitute a newer sibling.
     _validate_run_args(invocation, scope_job, timeout, limit)
+    layers: dict = {}
     if worker_usage.provider(command) == "codex" and command[1:2] == ["exec"]:
         try:
             config_cwd = adapters.codex.review_cwd(command, cwd or vault.root)
@@ -949,6 +950,14 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 os.environ if worker_env is None else worker_env, str(config_cwd), trusted_only=True)
             command = adapters.codex.review_argv(command, layers.values(), (
                 "OSK_GROWTH_WORKER", person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV))
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "state": "invalid_command", "violations": [str(exc)]}
+    effort_env: dict[str, str] = {}
+    if who := worker_usage.provider(command):
+        try:
+            command, effort_env = adapters.get(who).cap_effort_command(
+                command, os.environ if worker_env is None else worker_env,
+                cwd or vault.root, layers.values())
         except (OSError, ValueError) as exc:
             return {"ok": False, "state": "invalid_command", "violations": [str(exc)]}
     checked = worker_process.check_command(vault, command, follow_desktop_update=scope_job is None)
@@ -1060,7 +1069,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             text = prompt(vault, planned, person_key=person_key, dialogue=dialogue) if dialogue else audit
             # Record the approved CLI command. A live fork also records its actual server argv.
             (directory / "argv.json").write_text(json.dumps(command, ensure_ascii=False), encoding="utf-8")
-            env = dict(os.environ if worker_env is None else worker_env, OSK_VAULT_ROOT=str(vault.root),
+            env = dict(os.environ if worker_env is None else worker_env, **effort_env,
+                       OSK_VAULT_ROOT=str(vault.root),
                        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
                        OSK_GROWTH_WORKER="1")
             env[person_review.ENV] = person_key

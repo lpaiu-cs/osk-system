@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 import json
 import os
 import re
@@ -24,6 +25,16 @@ SCRIPTS = {"start": "claude_session_start.py", "input": "claude_prompt_submit.py
 # 설치가 쓰는 osk 훅의 제한(초). 이보다 짧게 등록된 훅은 부하에서 끝나기 전에 끊긴다 — 손으로
 # 등록한 기기의 입력 훅이 10초였다(#192). `doctor`가 알린다.
 HOOK_TIMEOUT = 30
+# 추론 강도는 물려받되 xhigh를 넘는 값만 상한(xhigh)으로 내린다(low·medium·high·xhigh는 그대로 둔다).
+EFFORT_CAP = "xhigh"
+_ABOVE_EFFORT_CAP = frozenset({"max", "ultra", "persistent"})
+
+
+def cap_effort(level: str | None) -> str | None:
+    """Return `EFFORT_CAP` when `level` exceeds `xhigh`, otherwise return `level` unchanged."""
+    if isinstance(level, str) and level.strip().lower() in _ABOVE_EFFORT_CAP:
+        return EFFORT_CAP
+    return level
 # 하네스가 사용자 차례에 끼워 넣는 알림 — 사용자의 글이 아니다
 INJECTED = re.compile(r"<(system-reminder|task-notification|local-command-stdout|local-command-stderr|"
                       r"local-command-caveat|in-app-browser-context|ci-monitor-event|recent-project-folders|"
@@ -515,6 +526,11 @@ class Adapter:
         도구·권한·모델이다(#420, 결과 묶음을 다시 묻는다). 세션을 남기지 않거나 다른 세션을 이어받는
         명령, 옮기는 법을 모르는 인자가 든 명령이면 None."""
         return None
+
+    def cap_effort_command(self, argv: list[str], env: Mapping[str, str], cwd: Path,
+                           layers: Iterable[dict] = ()) -> tuple[list[str], dict[str, str]]:
+        """Keep inherited effort up to `EFFORT_CAP` and route levels above `xhigh` to `xhigh`."""
+        return argv, {}
 
     def hook_command(self, argv) -> str:
         """훅 설정에 넣을 명령 한 줄 — 그 호스트가 명령을 넘기는 셸(`hook_shell`)이 풀 수 있는
