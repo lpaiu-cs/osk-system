@@ -357,7 +357,7 @@ class WorkerCases:
             config.write_text(text, encoding='utf8')
             argv = ['codex', 'exec', '--json', '-']
             def forwarded(args):
-                env = {'CODEX_HOME':str(home), 'CLAUDE_CONFIG_DIR':str(home), 'OSK_PERSON_REFS':'private-ref'}
+                env = {'CODEX_HOME':str(home), 'OSK_PERSON_REFS':'private-ref'}
                 with patch.object(worker_process, 'check_command', return_value={'ok':False}) as check:
                     growth.run(VAULT, args, worker_env=env, capture=False)
                 return check.call_args.args[1]
@@ -419,77 +419,39 @@ class WorkerCases:
         self.check_case("""
             import json
             from unittest.mock import patch
-            from osk import harness
-            codex_home = VAULT.root / 'codex-home'
-            claude_home = VAULT.root / 'claude-home'
-            codex_home.mkdir()
-            claude_home.mkdir()
-            codex_cfg = codex_home / 'config.toml'
-            claude_cfg = claude_home / 'settings.json'
-
-            def checked_cmd(args, extra_env=None, cwd=None):
-                env = {'CODEX_HOME': str(codex_home), 'CLAUDE_CONFIG_DIR': str(claude_home), **(extra_env or {})}
+            from osk import harness, worker_preflight
+            home = VAULT.root / 'codex-home'
+            home.mkdir()
+            config = home / 'config.toml'
+            codex, cap = harness.get('codex'), ['-c', 'model_reasoning_effort="xhigh"']
+            def checked(*options, inherited=''):
+                config.write_text(f'model_reasoning_effort = "{inherited}"' if inherited else '', encoding='utf-8')
                 with patch.object(worker_process, 'check_command', return_value={'ok': False}) as check:
-                    growth.run(VAULT, args, cwd=cwd, worker_env=env, capture=False)
-                return check.call_args.args[1]
-
-            # Codex: inherited effort <= xhigh stays untouched; > xhigh is capped to xhigh.
-            base_codex = ['codex', 'exec', '--json', '-']
-            for level in ('low', 'medium', 'high', 'xhigh'):
-                codex_cfg.write_text(f'model_reasoning_effort = "{level}"\\n', encoding='utf-8')
-                assert checked_cmd(base_codex) == base_codex, level
+                    growth.run(VAULT, ['codex', 'exec', *options, '-'], worker_env={'CODEX_HOME': str(home)}, capture=False)
+                command = check.call_args.args[1]
+                assert command[:2 + len(options)] == ['codex', 'exec', *options] and command[-1] == '-', command
+                return command[2 + len(options):-1]
+            for level in ('', 'low', 'medium', 'high', 'xhigh'):
+                assert checked('--json', inherited=level) == [], level
             for level in ('max', 'ultra', 'persistent'):
-                codex_cfg.write_text(f'model_reasoning_effort = "{level}"\\n', encoding='utf-8')
-                got = checked_cmd(base_codex)
-                assert got == ['codex', 'exec', '--json', '-c', 'model_reasoning_effort="xhigh"', '-'], (level, got)
-                assert harness.get('codex').resume_argv(got, 't-0001-abcd') is not None
-            # Explicit CLI low beats inherited ultra; explicit CLI ultra/max is capped in-place.
-            codex_cfg.write_text('model_reasoning_effort = "ultra"\\n', encoding='utf-8')
-            cli_low = ['codex', 'exec', '--json', '-c', 'model_reasoning_effort="low"', '-']
-            assert checked_cmd(cli_low) == cli_low
-            assert checked_cmd(['codex', 'exec', '--ignore-user-config', '-']) == ['codex', 'exec', '--ignore-user-config', '-']
-            codex_cfg.write_text('model_reasoning_effort = "low"\\n', encoding='utf-8')
-            assert checked_cmd(['codex', 'exec', '-c', 'model_reasoning_effort="ultra"', '-']) == [
-                'codex', 'exec', '-c', 'model_reasoning_effort="xhigh"', '-']
-            assert checked_cmd(['codex', 'exec', '--config=model_reasoning_effort=max', '-']) == [
-                'codex', 'exec', '--config=model_reasoning_effort="xhigh"', '-']
-            assert checked_cmd(['codex', 'exec', '--effort', 'ultra', '-']) == ['codex', 'exec', '--effort', 'xhigh', '-']
-            assert checked_cmd(['codex', 'exec', '--effort=persistent', '-']) == ['codex', 'exec', '--effort=xhigh', '-']
-            # Active profile effort wins over top-level config.
-            codex_cfg.write_text('profile = "deep"\\nmodel_reasoning_effort = "low"\\n[profiles.deep]\\nmodel_reasoning_effort = "ultra"\\n', encoding='utf-8')
-            assert checked_cmd(base_codex) == ['codex', 'exec', '--json', '-c', 'profiles.deep.model_reasoning_effort="xhigh"', '-']
-            codex_cfg.write_text('profile = "fast"\\nmodel_reasoning_effort = "ultra"\\n[profiles.fast]\\nmodel_reasoning_effort = "low"\\n', encoding='utf-8')
-            assert checked_cmd(base_codex) == base_codex
+                assert checked('--json', inherited=level) == cap, level
+                assert checked('-c', f'model_reasoning_effort="{level}"', inherited='low') == cap, level
+                assert checked(f'--config=model_reasoning_effort={level}') == cap, level
+            # The command wins over the config file, and its last value wins over earlier ones.
+            assert checked('-c', 'model_reasoning_effort="low"', inherited='ultra') == []
+            assert checked('-c', 'model_reasoning_effort="ultra"', '-c', "model_reasoning_effort='low'") == []
+            assert checked('--ignore-user-config', inherited='ultra') == []
+            plain = ['codex', 'exec', 'fork', '--json', 'parent-tid', '-']
+            fork = harness.codex.cap_effort_argv(plain, [{'model_reasoning_effort': 'ultra'}])
+            assert fork == [*plain[:4], *cap, 'parent-tid', '-'], fork
+            assert codex.resume_argv(fork, 'child-tid') == ['codex', 'exec', 'resume', '--json', *cap, 'child-tid', '-']
 
-            # Claude: inherited effort <= xhigh stays untouched; > xhigh is capped via --effort xhigh + env cap.
-            base_claude = ['claude', '-p', '--output-format', 'stream-json']
-            for level in ('low', 'medium', 'high', 'xhigh'):
-                claude_cfg.write_text(json.dumps({'effortLevel': level}), encoding='utf-8')
-                assert checked_cmd(base_claude) == base_claude, level
-            claude_cfg.write_text(json.dumps({'effortLevel': 'max'}), encoding='utf-8')
-            got_claude = checked_cmd(base_claude)
-            assert got_claude == [*base_claude, '--effort', 'xhigh'], got_claude
-            assert harness.get('claude').resume_argv(got_claude, 's-0001-abcd') == [*got_claude, '--resume', 's-0001-abcd']
-            # Explicit CLI low or env low overrides settings max; --bare ignores settings files.
-            assert checked_cmd([*base_claude, '--effort', 'low']) == [*base_claude, '--effort', 'low']
-            assert checked_cmd(base_claude, {'CLAUDE_CODE_EFFORT_LEVEL': 'low'}) == base_claude
-            assert checked_cmd([*base_claude, '--bare']) == [*base_claude, '--bare']
-            # Settings env / project local / --settings / CLI --effort max are all capped.
-            claude_cfg.write_text(json.dumps({'env': {'CLAUDE_CODE_EFFORT_LEVEL': 'max'}}), encoding='utf-8')
-            assert checked_cmd(base_claude) == [*base_claude, '--effort', 'xhigh']
-            claude_cfg.write_text(json.dumps({'effortLevel': 'low'}), encoding='utf-8')
-            assert checked_cmd([*base_claude, '--settings', '{"effortLevel":"max"}']) == [
-                *base_claude, '--settings', '{"effortLevel":"max"}', '--effort', 'xhigh']
-            assert checked_cmd([*base_claude, '--effort', 'max']) == [*base_claude, '--effort', 'xhigh']
-            assert checked_cmd([*base_claude, '--effort=max']) == [*base_claude, '--effort=xhigh']
-            proj = VAULT.root / 'claude-proj'
-            (proj / '.claude').mkdir(parents=True)
-            (proj / '.claude' / 'settings.local.json').write_text(json.dumps({'effortLevel': 'max'}), encoding='utf-8')
-            assert checked_cmd(base_claude, cwd=proj) == [*base_claude, '--effort', 'xhigh']
-            # Env var CLAUDE_CODE_EFFORT_LEVEL=max also yields a capped env override.
-            capped_argv, env_out = harness.get('claude').cap_effort_command(
-                base_claude, {'CLAUDE_CONFIG_DIR': str(claude_home), 'CLAUDE_CODE_EFFORT_LEVEL': 'max'}, VAULT.root)
-            assert capped_argv == [*base_claude, '--effort', 'xhigh'] and env_out == {'CLAUDE_CODE_EFFORT_LEVEL': 'xhigh'}
+            # Claude Code applies its own cap to every source, so the engine only declares it.
+            claude = harness.get('claude')
+            argv = claude.growth_argv('claude', 'python', 'server.py', 'vault')
+            assert claude.subscription_only(argv), argv
+            for settings in (argv[argv.index('--settings') + 1], worker_preflight.CLAUDE_FORK_SETTINGS):
+                assert json.loads(settings)['maxEffortLevel'] == 'xhigh', settings
         """)
 
     def test_resume_argv_carries_only_known_arguments(self):

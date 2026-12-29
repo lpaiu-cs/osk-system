@@ -1,7 +1,7 @@
 """Codex 어댑터."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 import json
 import os
 import re
@@ -43,34 +43,6 @@ def _codex_tail_index(argv: list[str]) -> int:
     return end
 
 
-def _parse_toml_or_str(raw: str):
-    import tomllib
-    try:
-        return tomllib.loads(f"v = {raw}")["v"]
-    except ValueError:
-        return raw.strip()
-
-
-def _profile_effort_key(name: str) -> str:
-    quoted = name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name)
-    return f"profiles.{quoted}.model_reasoning_effort"
-
-
-def _profile_effort_target(setting: str) -> str | None:
-    if not (setting.startswith("profiles.") and setting.endswith(".model_reasoning_effort")):
-        return None
-    import tomllib
-    try:
-        profs = tomllib.loads(f"{setting} = 1").get("profiles")
-    except ValueError:
-        return None
-    if isinstance(profs, dict) and len(profs) == 1:
-        name = next(iter(profs))
-        if isinstance(profs[name], dict) and "model_reasoning_effort" in profs[name]:
-            return name
-    return None
-
-
 def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...]) -> list[str]:
     """Codex starts stdio servers with a filtered environment. Forward names, never job values."""
     import tomllib
@@ -101,6 +73,27 @@ def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...])
     # Keep the fork's positional pair (parent thread, stdin) together for resume_argv.
     end = _codex_tail_index(argv)
     return [*argv[:end], "-c", prefix + ".env_vars=" + json.dumps(forward), *argv[end:]]
+
+
+def cap_effort_argv(argv: list[str], layers: Iterable[dict]) -> list[str]:
+    """Append a capped effort when the inherited or given one exceeds it. Codex uses the last `-c` value."""
+    effort = None
+    for layer in layers:
+        effort = layer.get("model_reasoning_effort", effort)
+    for flag, arg in zip(argv, argv[1:]):
+        if flag in ("-c", "--config"):
+            value = arg
+        elif arg.startswith("--config="):
+            value = arg.partition("=")[2]
+        else:
+            continue
+        key, _, raw = value.partition("=")
+        if key.strip() == "model_reasoning_effort":
+            effort = raw.strip().strip("\"'")
+    if cap_effort(effort) == effort:
+        return argv
+    end = _codex_tail_index(argv)
+    return [*argv[:end], "-c", f'model_reasoning_effort="{EFFORT_CAP}"', *argv[end:]]
 
 
 def app_from_meta(meta: dict) -> str | None:
@@ -279,104 +272,6 @@ class Codex(Adapter):
         if sandbox and any(a in ("-c", "--config") and v.lstrip().startswith("sandbox_mode") for a, v in zip(out, out[1:])):
             return None
         return [*out, *sandbox, session, "-"]
-
-    def cap_effort_command(self, argv: list[str], env: Mapping[str, str], cwd: Path,
-                           layers: Iterable[dict] = ()) -> tuple[list[str], dict[str, str]]:
-        if argv[1:2] != ["exec"]:
-            return argv, {}
-        end = _codex_tail_index(argv)
-        cli_profile = cli_flag_effort = cli_top_effort = None
-        cli_prof_efforts: dict[str, tuple[int, str, str]] = {}
-        i = 3 if argv[2:3] in (["fork"], ["resume"]) else 2
-        while i < end:
-            arg = argv[i]
-            if not isinstance(arg, str):
-                i += 1
-                continue
-            if arg in ("-p", "--profile") and i + 1 < end and isinstance(argv[i + 1], str):
-                cli_profile, i = argv[i + 1], i + 2
-                continue
-            if arg.startswith("--profile="):
-                cli_profile, i = arg.partition("=")[2], i + 1
-                continue
-            if arg == "--effort" and i + 1 < end and isinstance(argv[i + 1], str):
-                cli_flag_effort, i = (i, "pair", argv[i + 1]), i + 2
-                continue
-            if arg.startswith("--effort="):
-                cli_flag_effort, i = (i, "eq", arg.partition("=")[2]), i + 1
-                continue
-            if arg in ("-c", "--config") and i + 1 < end and isinstance(argv[i + 1], str):
-                cfg, i = (i, "pair", argv[i + 1]), i + 2
-            elif arg.startswith("--config="):
-                cfg, i = (i, "eq", arg.partition("=")[2]), i + 1
-            else:
-                i += 1
-                continue
-            field, sep, raw = cfg[2].partition("=")
-            if not sep:
-                continue
-            setting, val = field.strip(), _parse_toml_or_str(raw)
-            if not isinstance(val, str):
-                continue
-            if setting == "profile":
-                cli_profile = val
-            elif setting == "model_reasoning_effort":
-                cli_top_effort = (cfg[0], cfg[1], val)
-            elif target := _profile_effort_target(setting):
-                cli_prof_efforts[target] = (cfg[0], cfg[1], val)
-        layer_profile = layer_top_effort = None
-        layer_prof_efforts: dict[str, str] = {}
-        if "--ignore-user-config" not in argv[2:end]:
-            for layer in layers:
-                if not isinstance(layer, dict):
-                    continue
-                if isinstance(layer.get("profile"), str):
-                    layer_profile = layer["profile"]
-                if isinstance(layer.get("model_reasoning_effort"), str):
-                    layer_top_effort = layer["model_reasoning_effort"]
-                profs = layer.get("profiles")
-                if isinstance(profs, dict):
-                    for name, body in profs.items():
-                        if (isinstance(name, str) and isinstance(body, dict)
-                                and isinstance(body.get("model_reasoning_effort"), str)):
-                            layer_prof_efforts[name] = body["model_reasoning_effort"]
-        out = list(argv)
-        if cli_flag_effort is not None:
-            idx, form, val = cli_flag_effort
-            if cap_effort(val) != val:
-                if form == "pair":
-                    out[idx + 1] = EFFORT_CAP
-                else:
-                    out[idx] = f"--effort={EFFORT_CAP}"
-            return out, {}
-        active_profile = cli_profile if cli_profile is not None else layer_profile
-        if active_profile is not None:
-            if active_profile in cli_prof_efforts:
-                idx, form, val = cli_prof_efforts[active_profile]
-                if cap_effort(val) != val:
-                    key = _profile_effort_key(active_profile)
-                    if form == "pair":
-                        out[idx + 1] = f'{key}="{EFFORT_CAP}"'
-                    else:
-                        out[idx] = f'--config={key}="{EFFORT_CAP}"'
-                return out, {}
-            if active_profile in layer_prof_efforts:
-                val = layer_prof_efforts[active_profile]
-                if cap_effort(val) != val:
-                    key = _profile_effort_key(active_profile)
-                    out = [*out[:end], "-c", f'{key}="{EFFORT_CAP}"', *out[end:]]
-                return out, {}
-        if cli_top_effort is not None:
-            idx, form, val = cli_top_effort
-            if cap_effort(val) != val:
-                if form == "pair":
-                    out[idx + 1] = f'model_reasoning_effort="{EFFORT_CAP}"'
-                else:
-                    out[idx] = f'--config=model_reasoning_effort="{EFFORT_CAP}"'
-            return out, {}
-        if layer_top_effort is not None and cap_effort(layer_top_effort) != layer_top_effort:
-            out = [*out[:end], "-c", f'model_reasoning_effort="{EFFORT_CAP}"', *out[end:]]
-        return out, {}
 
     def bundled_review_cli(self, apps):
         if (sys.platform == "darwin" and "codex-desktop" in apps and "codex-cli" not in apps

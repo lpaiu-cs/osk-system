@@ -57,7 +57,7 @@ FORK_DENY = json.dumps({'hookSpecificOutput': {
 FORK_HOOK = {'type': 'command', 'command': f"echo '{FORK_DENY}'"}
 
 
-CLAUDE_FORK_SETTINGS = json.dumps({'forceLoginMethod': 'claudeai', 'hooks': {'PreToolUse': [
+CLAUDE_FORK_SETTINGS = json.dumps({**adapters.claude.WORKER_SETTINGS, 'hooks': {'PreToolUse': [
     {'matcher': FORK_TOOLS, 'hooks': [FORK_HOOK]}]}})
 
 

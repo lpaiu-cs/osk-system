@@ -701,21 +701,6 @@ class RuntimeCases:
                 with patch.object(rg.subprocess, 'run', side_effect=[completed('codex-cli 0.155.0'), completed('Logged in using ChatGPT'), completed('true')]):
                     routed = rg.command(VAULT, source, str(exe), env)
                 self.assertIn(f'model_reasoning_effort="{expected}"', routed, (given, routed))
-            claude_src = {'harness': 'claude', 'conversation_id': 'own', 'model': 'claude-same',
-                          'cwd': folder, 'version': '2.1.266', 'permission_mode': 'default'}
-            claude_ok = [completed('2.1.266'), completed(json.dumps({'loggedIn': True, 'authMethod': 'claude.ai', 'subscriptionType': 'max'}))]
-            (Path(folder) / 'settings.json').write_text('{"effortLevel":"low"}', encoding='utf-8')
-            with patch.object(rg.subprocess, 'run', side_effect=list(claude_ok)):
-                low_cmd = rg.command(VAULT, claude_src, str(exe), env)
-            self.assertNotIn('--effort', low_cmd)
-            (Path(folder) / 'settings.json').write_text('{"effortLevel":"max"}', encoding='utf-8')
-            with patch.object(rg.subprocess, 'run', side_effect=list(claude_ok)):
-                max_cmd = rg.command(VAULT, claude_src, str(exe), env)
-            self.assertEqual(max_cmd[max_cmd.index('--effort') + 1], 'xhigh')
-            (Path(folder) / 'settings.json').write_text('{}', encoding='utf-8')
-            with patch.object(rg.subprocess, 'run', side_effect=list(claude_ok)):
-                env_cmd = rg.command(VAULT, claude_src, str(exe), {**env, 'CLAUDE_CODE_EFFORT_LEVEL': 'max'})
-            self.assertEqual(env_cmd[env_cmd.index('--effort') + 1], 'xhigh')
             with patch.object(rg.subprocess, 'run', side_effect=[completed('codex-cli 0.155.0'), completed('Logged in using an API key')]):
                 with self.assertRaisesRegex(ValueError, 'ChatGPT subscription login'):
                     worker_preflight.preflight(VAULT, source, str(exe), env)

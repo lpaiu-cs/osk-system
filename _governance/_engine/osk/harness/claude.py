@@ -1,16 +1,17 @@
 """Claude Code 어댑터."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
 import json
 import os
 import re
 from pathlib import Path
 
-from .base import EFFORT_CAP, MCP_NAME, Adapter, cap_effort
+from .base import EFFORT_CAP, MCP_NAME, Adapter
 
 _SEMVER = r"\d+\.\d+\.\d+(?:-[\w.]+)?"
-_EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
+# 사람이 없는 실행의 `--settings`. `maxEffortLevel`(2.1.267부터)은 환경 변수·`--effort`·설정 파일에서 온
+# 추론 강도 가운데 상한을 넘는 것만 낮춘다. `--effort`는 설정의 `env`에 지므로 상한이 되지 못한다(2.1.332 실측).
+WORKER_SETTINGS = {"forceLoginMethod": "claudeai", "maxEffortLevel": EFFORT_CAP}
 # 어떤 경우에도 이을 수 없는 인자(`resume_argv`)
 _NEVER_RESUMABLE = {"--no-session-persistence", "-r", "--continue", "-c", "--session-id"}
 # 사용자가 답변이나 도구 실행을 중단하면 Claude Code가 그 턴에 남기는 글
@@ -24,35 +25,6 @@ def _tail(path, limit: int) -> list[bytes]:
         f.seek(max(0, size - limit))
         lines = f.read().split(b"\n")
     return lines[1:] if size > limit else lines
-
-
-def _claude_settings_effort(data) -> str | None:
-    if not isinstance(data, dict):
-        return None
-    effort = data.get("effortLevel")
-    if isinstance(effort, str) and effort.strip():
-        return effort
-    env_map = data.get("env")
-    if isinstance(env_map, dict):
-        val = env_map.get(_EFFORT_ENV)
-        if isinstance(val, str) and val.strip():
-            return val
-    return None
-
-
-def _read_settings_effort(spec: str | Path, cwd: Path) -> str | None:
-    if isinstance(spec, Path):
-        if not spec.is_file():
-            return None
-        try:
-            return _claude_settings_effort(json.loads(spec.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            return None
-    try:
-        return _claude_settings_effort(json.loads(spec))
-    except ValueError:
-        path = cwd / spec
-        return _read_settings_effort(path, cwd) if path.is_file() else None
 
 
 class Claude(Adapter):
@@ -183,7 +155,7 @@ class Claude(Adapter):
         config = json.dumps({"mcpServers": {MCP_NAME: {"command": python, "args": [server],
                                                        "env": {"OSK_VAULT_ROOT": root}}}})
         return [cli, "-p", "--output-format", "stream-json", "--verbose",
-                "--settings", '{"forceLoginMethod":"claudeai"}', "--tools", "",
+                "--settings", json.dumps(WORKER_SETTINGS, separators=(",", ":")), "--tools", "",
                 "--strict-mcp-config", "--mcp-config", config,
                 "--allowedTools", f"mcp__{MCP_NAME}", "--permission-mode", "dontAsk"]
 
@@ -226,65 +198,6 @@ class Claude(Adapter):
                 except (ValueError, AttributeError):
                     return False
         return False
-
-    def cap_effort_command(self, argv: list[str], env: Mapping[str, str], cwd: Path,
-                           layers: Iterable[dict] = ()) -> tuple[list[str], dict[str, str]]:
-        end = argv.index("--", 1) if "--" in argv[1:] else len(argv)
-        bare = "--bare" in argv[1:end]
-        sources_spec = cli_effort = None
-        settings_specs: list[str] = []
-        i = 1
-        while i < end:
-            arg = argv[i]
-            if not isinstance(arg, str):
-                i += 1
-            elif arg == "--effort" and i + 1 < end and isinstance(argv[i + 1], str):
-                cli_effort, i = (i, "pair", argv[i + 1]), i + 2
-            elif arg.startswith("--effort="):
-                cli_effort, i = (i, "eq", arg.partition("=")[2]), i + 1
-            elif arg == "--settings" and i + 1 < end and isinstance(argv[i + 1], str):
-                settings_specs.append(argv[i + 1])
-                i += 2
-            elif arg.startswith("--settings="):
-                settings_specs.append(arg.partition("=")[2])
-                i += 1
-            elif arg == "--setting-sources" and i + 1 < end and isinstance(argv[i + 1], str):
-                sources_spec, i = argv[i + 1], i + 2
-            elif arg.startswith("--setting-sources="):
-                sources_spec, i = arg.partition("=")[2], i + 1
-            else:
-                i += 1
-        sources = (set() if bare else
-                   {s.strip() for s in sources_spec.split(",") if s.strip()} if sources_spec is not None else
-                   {"user", "project", "local"})
-        effective: str | None = None
-        config_dir = Path(env.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
-        for source, path in (("user", config_dir / "settings.json"),
-                             ("project", cwd / ".claude" / "settings.json"),
-                             ("local", cwd / ".claude" / "settings.local.json")):
-            if source in sources and (found := _read_settings_effort(path, cwd)):
-                effective = found
-        for spec in settings_specs:
-            if found := _read_settings_effort(spec, cwd):
-                effective = found
-        raw_env = env.get(_EFFORT_ENV)
-        if isinstance(raw_env, str) and raw_env.strip():
-            effective = raw_env
-        if cli_effort is not None and cli_effort[2].strip():
-            effective = cli_effort[2]
-        env_out = ({_EFFORT_ENV: EFFORT_CAP}
-                   if isinstance(raw_env, str) and cap_effort(raw_env) != raw_env else {})
-        out = list(argv)
-        if effective is not None and cap_effort(effective) != effective:
-            if cli_effort is not None:
-                idx, form, _ = cli_effort
-                if form == "pair":
-                    out[idx + 1] = EFFORT_CAP
-                else:
-                    out[idx] = f"--effort={EFFORT_CAP}"
-            else:
-                out = [*out[:end], "--effort", EFFORT_CAP, *out[end:]]
-        return out, env_out
 
 
 ADAPTER = Claude()

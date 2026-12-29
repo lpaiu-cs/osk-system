@@ -796,13 +796,12 @@ def command(vault: Vault, source: dict, executable: str, env: dict, *, recovery:
     if recovery:
         argv = adapters.get(harness).growth_argv(executable, sys.executable, server, str(vault.root))
         argv[argv.index('--settings') + 1] = worker_preflight.CLAUDE_FORK_SETTINGS
-        return adapters.get(harness).cap_effort_command([*argv, '--model', model], env, vault.root)[0]
+        return [*argv, '--model', model]
     # Persist the forked Claude session briefly so preserved reviews can receive a Turn-2
     # scope_brief follow-up; growth.run cleans up the child fork transcript after the run.
-    argv = [executable, '-p', '--resume', sid, '--fork-session',
+    return [executable, '-p', '--resume', sid, '--fork-session',
             '--model', model, '--permission-mode', source['permission_mode'],
             '--output-format', 'stream-json', '--verbose', '--settings', worker_preflight.CLAUDE_FORK_SETTINGS]
-    return adapters.get(harness).cap_effort_command(argv, env, Path(source.get('cwd') or vault.root))[0]
 
 
 def _ag_cache_usage(events: list) -> dict:
