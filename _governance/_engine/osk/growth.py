@@ -952,6 +952,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             command = adapters.codex.cap_effort_argv(command, layers.values())
         except (OSError, ValueError) as exc:
             return {"ok": False, "state": "invalid_command", "violations": [str(exc)]}
+    command = adapters.claude.cap_effort_argv(command)
     checked = worker_process.check_command(vault, command, follow_desktop_update=scope_job is None)
     if scope_job is None and worker_env is None and checked["ok"]:
         # 구독 로그인만 쓰겠다고 밝힌 명령은 fork와 같은 자격으로만 띄운다 — API 자격 변수를

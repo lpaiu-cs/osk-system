@@ -1696,9 +1696,8 @@ Codex의 ChatGPT 구독 로그인으로 실행할 때는 `codex login status`가
   보면 명령 끝에 `xhigh`를 덧붙인다. `-p <이름>`으로 고르는 프로필 파일은 읽지 않으므로, 정기 실행
   명령에 프로필을 쓴다면 강도를 `-c model_reasoning_effort=...`로 함께 적는다.
 - **Claude.** 명령의 `--settings`에 든 `"maxEffortLevel":"xhigh"`를 Claude Code가 적용한다(2.1.267부터).
-  `CLAUDE_CODE_EFFORT_LEVEL=max`도 이 상한을 넘지 못한다. 이 값이 생기기 전에 저장한 명령 파일은
-  자동으로 바뀌지 않으므로 `--settings`를 `{"forceLoginMethod":"claudeai","maxEffortLevel":"xhigh"}`로
-  고친다.
+  `CLAUDE_CODE_EFFORT_LEVEL=max`도 이 상한을 넘지 못한다. 예전 `setup`이 저장한 명령에는 실행할 때
+  엔진이 이 값을 넣는다. `--settings`를 직접 고쳐 쓴다면 `maxEffortLevel`도 함께 적는다.
 
 `exec`의 승인 정책은 `-c approval_policy=...`로 전달한다. 상위 명령의
 `-a on-request`만 붙이면 실제 실행은 `never`로 남아 `cite_round`·`read_cited`를 거절할 수 있다.

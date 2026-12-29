@@ -12,10 +12,18 @@ _SEMVER = r"\d+\.\d+\.\d+(?:-[\w.]+)?"
 # 사람이 없는 실행의 `--settings`. `maxEffortLevel`(2.1.267부터)은 환경 변수·`--effort`·설정 파일에서 온
 # 추론 강도 가운데 상한을 넘는 것만 낮춘다. `--effort`는 설정의 `env`에 지므로 상한이 되지 못한다(2.1.332 실측).
 WORKER_SETTINGS = {"forceLoginMethod": "claudeai", "maxEffortLevel": EFFORT_CAP}
+_SETTINGS_ARG = json.dumps(WORKER_SETTINGS, separators=(",", ":"))
+_UNCAPPED_SETTINGS_ARG = '{"forceLoginMethod":"claudeai"}'     # 상한이 생기기 전의 setup이 명령 파일에 저장한 값
 # 어떤 경우에도 이을 수 없는 인자(`resume_argv`)
 _NEVER_RESUMABLE = {"--no-session-persistence", "-r", "--continue", "-c", "--session-id"}
 # 사용자가 답변이나 도구 실행을 중단하면 Claude Code가 그 턴에 남기는 글
 _INTERRUPTED = {"[Request interrupted by user]", "[Request interrupted by user for tool use]"}
+
+
+def cap_effort_argv(argv: list[str]) -> list[str]:
+    """Add the cap to a command saved by an older setup. Settings the user wrote stay as they are."""
+    return [_SETTINGS_ARG if flag == "--settings" and arg == _UNCAPPED_SETTINGS_ARG else arg
+            for flag, arg in zip(["", *argv], argv)]
 
 
 def _tail(path, limit: int) -> list[bytes]:
@@ -155,7 +163,7 @@ class Claude(Adapter):
         config = json.dumps({"mcpServers": {MCP_NAME: {"command": python, "args": [server],
                                                        "env": {"OSK_VAULT_ROOT": root}}}})
         return [cli, "-p", "--output-format", "stream-json", "--verbose",
-                "--settings", json.dumps(WORKER_SETTINGS, separators=(",", ":")), "--tools", "",
+                "--settings", _SETTINGS_ARG, "--tools", "",
                 "--strict-mcp-config", "--mcp-config", config,
                 "--allowedTools", f"mcp__{MCP_NAME}", "--permission-mode", "dontAsk"]
 
