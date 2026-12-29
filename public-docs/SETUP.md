@@ -1677,13 +1677,13 @@ Codex의 ChatGPT 구독 로그인으로 실행할 때는 `codex login status`가
   "-c", "forced_login_method=\"chatgpt\"",
   "-c", "approval_policy=\"on-request\"",
   "-c", "mcp_servers.osk-system.default_tools_approval_mode=\"approve\"",
-  "-c", "model_reasoning_effort=\"low\"",
+  "-c", "model_reasoning_effort=\"high\"",
   "--model", "gpt-6.2-sol",
   "-"
 ]
 ```
 
-모델과 추론 강도는 명령에 적는다(기본 예시: `--model gpt-6.2-sol`, `model_reasoning_effort="low"`).
+모델과 추론 강도는 명령에 적는다(기본 예시: `--model gpt-6.2-sol`, `model_reasoning_effort="high"`).
 적지 않으면 대화용 전역 설정(`~/.codex/config.toml`의 `model`·`model_reasoning_effort`)을
 물려받아 대화 설정이 바뀔 때 정기 실행도 함께 바뀌고, `--model`이 빠지면 작업자에게 정확한
 `drafter` 모델명을 알려주지 못한다. 추론 강도의 상한은 `xhigh`다 — `ultra`는 쓰지 않는다.
