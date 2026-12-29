@@ -535,7 +535,7 @@ def _assess(vault: Vault, adapter, servers: list, hooks: list, trust: dict, stat
             row = {"start": None if unfinished else start, "wiring": latest.get("wiring", {})}
     registered = _registered(adapter, hooks)
     issues = {issue for h in hooks if (issue := base.hook_issue(h, trust))}
-    if name == "codex" and "start" in registered:
+    if "start" in registered:
         missing, duplicate = adapter.hook_coverage("start", hooks)
         if missing or duplicate:
             issues.add("coverage")

@@ -1042,6 +1042,28 @@ assert [h['title'] for h in structured['result']] == ['W1']
 assert json.loads(content[0].text) == structured['result'][0] and 'Could not verify' in content[1].text
 ''')
 
+    def test_claude_is_not_verified_while_forked_chats_skip_start(self):
+        self.check_case(r'''
+import mcp_server as M
+from osk.harness import activation as A
+name, key, sid = 'claude', 'proj', 'verified'
+host = harness.get(name)
+servers = [{'tokens':[py, str(server), '--harness', name]}]
+def state(matcher):
+    hooks = [{'event':host.events[k], 'matcher':matcher if k == 'start' else None, 'tokens':[py, str(hooks_dir / script)]}
+             for k, script in harness.SCRIPTS.items()]
+    return A.assess(VAULT, host, servers, hooks, {})['state']
+code, _ = A.challenge(key)
+A.started(VAULT, name, sid, key, code, {'known':True, 'events':list(harness.SCRIPTS), 'mcp':True})
+A.prompted(VAULT, name, sid, key, 0, 1, True)
+M._HOST = name
+M.overview(key + '#osk-check-' + code)
+A.stopped(VAULT, name, sid, key)
+with mock.patch.object(A, '_captured', return_value=True):
+    assert state(host.matchers['start']) == 'active'
+    assert state('startup|resume|clear|compact') == 'partial', 'a verified chat hid the skipped forks'
+''')
+
     def test_activation_links_one_turn_and_never_borrows_evidence(self):
         self.check_case(r'''
 import mcp_server as M
