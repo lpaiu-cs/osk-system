@@ -1,0 +1,286 @@
+"""Organization activity in this checkout. Only ordinary creations and deletions count."""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from math import fsum, sqrt
+from pathlib import Path
+from uuid import uuid4
+
+from . import core, graph, organization, person_review, placement
+from .vault import Vault
+
+THRESHOLD = 7
+
+
+def today() -> date:
+    return datetime.now(core.KST).date()
+
+
+def score(days: dict[str, int], through: date) -> float:
+    """Sum sqrt(cumulative count) up to and including the last finished KST date."""
+    # Group consecutive days with the same cumulative total. No midnight job.
+    start = None
+    total = 0
+    terms = []
+    for key, count in sorted(days.items()):
+        day = date.fromisoformat(key)
+        if day > through:
+            break
+        if start is not None:
+            terms.append((day - start).days * sqrt(total))
+        start = day
+        total += count
+    if start is not None:
+        terms.append(((through - start).days + 1) * sqrt(total))
+    return fsum(terms)
+
+
+def _cluster_folder(vault, path):
+    return vault.root.joinpath(*path.relative_to(vault.root).parts[:2])
+
+
+def _queued(state):
+    return {entry["cluster_id"] for entry in state.get("review_queue", [])}
+
+
+def _add(state, hub, day, event):
+    days = state.setdefault("activity", {}).setdefault(hub, {})
+    counts = days.setdefault(day, {"created": 0, "deleted": 0})
+    counts[event] += 1
+
+
+def _total_score(days, through):
+    return score({day: sum(counts.values()) for day, counts in days.items()}, through)
+
+
+def _included(kind, path, profile):
+    if kind[0] in ("scope", "domain"):
+        return True
+    return (kind[0] == "person" and kind[1] == profile and not path.stem.endswith("-law")
+            and path.stem not in (person_review.PORTRAIT, person_review.PORTRAIT_MARKED))
+
+
+def _profile(vault):
+    if person_review.active_profile(vault):
+        return person_review.law_path(vault).parent.name
+    return None
+
+
+def record_write(vault: Vault, idx: graph.Index, path: Path, nid: str, *, created: bool) -> dict:
+    """Called only after a successful file change, under the caller's mutation lock."""
+    try:
+        state = organization.load_state(vault)
+        last = state.get("last_node_locations")
+        kind = placement.space_of(vault, path)
+        profile = _profile(vault) if kind[0] == "person" else None
+        hub = None
+        if _included(kind, path, profile) and not placement.is_hub(path):
+            parent = placement.hub_file(path.parent)
+            if parent:
+                hub = idx.node(parent).id
+        # No full inventory yet: keep the events but never seed a partial baseline.
+        if hub and (not created or last is None or nid not in last):
+            queued = _queued(state)
+            root = placement.hub_file(_cluster_folder(vault, path)) if queued else None
+            if not root or idx.node(root).id not in queued:
+                day = today().isoformat()
+                if not created and last is not None and nid not in last:
+                    _add(state, hub, day, "created")
+                _add(state, hub, day, "created" if created else "deleted")
+        if last is not None:
+            if created:
+                last[nid] = hub
+            else:
+                last.pop(nid, None)
+        elif not hub:
+            return {}
+        organization.save_state(vault, state)
+    except (OSError, ValueError) as exc:
+        # The node is already committed. Missing deltas can be seen on the next complete scan.
+        return {"activity_warning": str(exc)}
+    return {}
+
+
+def _inventory(idx):
+    """Track excluded IDs too, so a role change or a transit move cannot create activity."""
+    if idx.scan_errors or idx.broken or idx.dup_ids or idx.dup_stems:
+        raise ValueError("Hub activity needs a complete, unambiguous inventory")
+    vault = idx.vault
+    profile = _profile(vault)
+    locations, members, hubs = {}, {}, {}
+    for path, kind in idx.nodes.values():
+        if kind[0] not in ("scope", "domain", "person", "workbench-transit"):
+            continue
+        nid = idx.node(path).id
+        if not nid:
+            raise ValueError(f"Missing node ID: {path.name}")
+        locations[nid] = None
+        if not _included(kind, path, profile):
+            continue
+        if placement.is_hub(path):
+            hubs[path.parent] = nid
+        else:
+            members[nid] = path.parent
+    roots = {}
+    for folder, hid in hubs.items():
+        top = _cluster_folder(vault, folder)
+        if cluster := hubs.get(top):
+            roots[hid] = cluster
+    for nid, folder in members.items():
+        locations[nid] = hubs.get(folder)
+    return locations, roots
+
+
+def _reconcile(state, idx, day):
+    locations, roots = _inventory(idx)
+    previous = state.get("last_node_locations")
+    queued = _queued(state)
+    if previous is not None:
+        for event, source, other in (("created", locations, previous), ("deleted", previous, locations)):
+            for nid in source.keys() - other.keys():
+                hub = source[nid]
+                if hub in roots and roots[hub] not in queued:
+                    _add(state, hub, day, event)
+    state["last_node_locations"] = locations
+    # A retired hub no longer competes for selection. Queued roots cover all descendants.
+    state["activity"] = {h: counts for h, counts in state.get("activity", {}).items()
+                         if h in roots and roots[h] not in queued}
+    return roots
+
+
+def _candidates(state, roots, through):
+    queued = _queued(state)
+    return [{"cluster_id": roots[hid], "hub_id": hid, "through": through.isoformat(), "score": value}
+            for hid, days in sorted(state.get("activity", {}).items())
+            if hid in roots and roots[hid] not in queued and (value := _total_score(days, through)) >= THRESHOLD]
+
+
+def _observe(vault, idx, state, record):
+    day = today()
+    previous = state.get("last_node_locations")
+    old_hubs = set(state.get("activity", {}))
+    roots = _reconcile(state, idx, day.isoformat())
+    if record and (previous != state["last_node_locations"] or old_hubs != state["activity"].keys()):
+        organization.save_state(vault, state)
+    return roots, day - timedelta(days=1)
+
+
+def refresh_locked(vault: Vault, idx: graph.Index) -> None:
+    """Persist changes during actual daily planning, reusing its complete index."""
+    _observe(vault, idx, organization.load_state(vault), True)
+
+
+def counts(idx: graph.Index, state: dict) -> dict:
+    """The status report can only show counts. Today's new events cannot affect yesterday's score."""
+    _, roots = _inventory(idx)
+    through = today() - timedelta(days=1)
+    return {"candidate_hubs": len(_candidates(state, roots, through)),
+            "queued_clusters": len(state.get("review_queue", []))}
+
+
+def initialize_locked(vault: Vault, idx: graph.Index) -> None:
+    """Install/upgrade baseline only. An existing baseline must not swallow external edits."""
+    state = organization.load_state(vault)
+    if "last_node_locations" not in state:
+        state["last_node_locations"], _ = _inventory(idx)
+        organization.save_state(vault, state)
+
+
+def initialize(vault: Vault) -> None:
+    with core.mutation_lock(vault):
+        initialize_locked(vault, graph.Index(vault))
+
+
+def scan(vault: Vault, *, record=False) -> list[dict]:
+    with core.mutation_lock(vault):
+        state = organization.load_state(vault)
+        roots, through = _observe(vault, graph.Index(vault), state, record)
+        return _candidates(state, roots, through)
+
+
+def prepare(vault: Vault, *, title_budget: int) -> list[dict]:
+    """Private input for meta selection. Never put these rows in the daily worker plan."""
+    with core.mutation_lock(vault):
+        idx = graph.Index(vault)
+        state = organization.load_state(vault)
+        roots, through = _observe(vault, idx, state, True)
+        rows = _candidates(state, roots, through)
+        if not rows:
+            return []
+        members = {row["hub_id"]: [] for row in rows}
+        for nid, hid in state["last_node_locations"].items():
+            if hid in members:
+                members[hid].append(idx.by_id[nid][0])
+        children = {hid: [] for hid in members}
+        by_dir = {idx.by_id[hid][0].parent: hid for hid in members}
+        for hid in roots:
+            path = idx.by_id[hid][0]
+            parent = by_dir.get(path.parent.parent)
+            if parent:
+                children[parent].append({"name": path.stem, "summary": idx.node(path).meta.get("summary", "")})
+        for row in rows:
+            hid = row["hub_id"]
+            path = idx.by_id[hid][0]
+            days = state["activity"][hid]
+            counts = [n for key, n in days.items() if key <= row["through"]]
+            recent = sorted(((str(idx.node(p).meta.get("created", "")), p.stem) for p in members[hid]),
+                            reverse=True)
+            first = min(days)
+            titles = [name for stamp, name in recent if first <= stamp[:10] <= row["through"]]
+            shown, remaining = [], title_budget
+            for title in titles:
+                if len(title) > remaining:
+                    break
+                shown.append(title)
+                remaining -= len(title)
+            row.update(cluster=idx.by_id[row["cluster_id"]][0].stem, path=core.posix_rel(path, vault.root),
+                       summary=idx.node(path).meta.get("summary", ""), direct_count=len(members[hid]),
+                       created=sum(n["created"] for n in counts), deleted=sum(n["deleted"] for n in counts),
+                       children=children[hid], recent_count=len(titles), recent_titles=shown)
+        return rows
+
+
+def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[str]) -> None:
+    """Apply the meta reviewer's response to the engine's original offer."""
+    decisions = enqueue + skip
+    if (len(set(decisions)) != len(decisions)
+            or not set(decisions) <= {item["cluster_id"] for item in offered}):
+        raise ValueError("Only offered clusters may be selected once")
+    with core.mutation_lock(vault):
+        state = organization.load_state(vault)
+        roots = _reconcile(state, graph.Index(vault), today().isoformat())
+        if set(decisions) & _queued(state):
+            raise ValueError("Cluster already queued")
+        days = state["activity"]
+        for item in offered:
+            cluster, hub = item["cluster_id"], item["hub_id"]
+            if cluster not in decisions:
+                continue
+            through = date.fromisoformat(item["through"])
+            if roots.get(hub) != cluster or _total_score(days.get(hub, {}), through) < THRESHOLD:
+                raise ValueError("Hub selection is no longer current")
+            if cluster in skip:
+                remaining = {d: n for d, n in days[hub].items() if d > item["through"]}
+                if remaining:
+                    days[hub] = remaining
+                else:
+                    del days[hub]
+        for hid in list(days):
+            if roots[hid] in enqueue:
+                del days[hid]
+        state.setdefault("review_queue", []).extend(
+            {"cluster_id": cluster, "key": uuid4().hex} for cluster in enqueue)
+        organization.save_state(vault, state)
+
+
+def complete(vault: Vault, key: str) -> None:
+    """Reconcile while the whole cluster is still excluded. Release only this assignment."""
+    with core.mutation_lock(vault):
+        state = organization.load_state(vault)
+        queue = state.get("review_queue", [])
+        entry = next((item for item in queue if item["key"] == key), None)
+        if entry is None:
+            raise ValueError("Unknown organization assignment")
+        _reconcile(state, graph.Index(vault), today().isoformat())
+        queue.remove(entry)
+        organization.save_state(vault, state)

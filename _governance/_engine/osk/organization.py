@@ -85,7 +85,7 @@ def load_state(vault: Vault) -> dict:
     return state
 
 
-def _save(vault: Vault, state: dict) -> None:
+def save_state(vault: Vault, state: dict) -> None:
     nodefile.write_file(_state_path(vault), json.dumps(state, ensure_ascii=False, sort_keys=True).encode())
 
 
@@ -114,7 +114,7 @@ def record_move(vault: Vault, plans: list, hub_links: list, idx) -> str:
     # Also recover arrival if a previous process stopped before its checkpoint.
     _retire_arrived_moves(vault, state, idx)
     state.setdefault("moves", {})[key] = {"items": items, "hub_links": hub_links}
-    _save(vault, state)
+    save_state(vault, state)
     return key
 
 
@@ -139,7 +139,7 @@ def checkpoint_moves(vault: Vault, idx) -> None:
     # ponytail: rewrite the small journal per arrival; batch/append progress if large moves make this costly.
     state = load_state(vault)
     _retire_arrived_moves(vault, state, idx)
-    _save(vault, state)
+    save_state(vault, state)
 
 
 @contextmanager
@@ -149,11 +149,11 @@ def forget_node(vault: Vault, node_id: str):
     state = load_state(vault)
     plans = {key: {**plan, "nodes": [n for n in plan["nodes"] if n["id"] != node_id]}
              for key, plan in state["plans"].items()}
-    _save(vault, {**state, "plans": plans})
+    save_state(vault, {**state, "plans": plans})
     try:
         yield
     except Exception:
-        _save(vault, state)
+        save_state(vault, state)
         raise
 
 
@@ -518,7 +518,7 @@ def record_attempts(vault: Vault, jobs: list[dict]) -> None:
             state["plans"][key]["nodes"] + current["nodes"]}.values())
         state["plans"][key]["review_units"] = current["review_units"]
         state["plans"][key]["last_attempt"] = core.now_kst()
-    _save(vault, state)
+    save_state(vault, state)
 
 
 def plan(vault: Vault, scope: str, *, record: bool = True) -> dict:
@@ -615,7 +615,7 @@ def review(vault: Vault, key: str, scope: str, outcome: str, reason: str, after:
         if bindings:
             # 결속 기록은 검토 저장 **앞에** — 대장 쓰기가 실패하면 검토도 남지 않는다(#191 리뷰)
             row["bindings"] = apply_binding_decisions(vault, bindings, state)
-        _save(vault, state)
+        save_state(vault, state)
         return row
 
 
@@ -866,7 +866,7 @@ def apply_binding_decisions(vault: Vault, decisions: list | None, state: dict | 
         seen[project] = len(routing.bindings(vault, project)["scopes"])
         applied.append({"project": project, "action": action, "scope": d.get("scope")})
     if own:
-        _save(vault, state)
+        save_state(vault, state)
     return applied
 
 

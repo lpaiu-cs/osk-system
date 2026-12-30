@@ -48,7 +48,17 @@ def finish_review(scope, reason, intentional=None):
 """
 
 
-class OrganizationTests(unittest.TestCase):
+class OrganizationCase(unittest.TestCase):
+    def case(self, code):
+        with tempfile.TemporaryDirectory(prefix="osk-organization-test-") as d:
+            env=dict(os.environ, OSK_VAULT_ROOT=d, PYTHONPATH=str(ENGINE), TEMP=d, TMP=d)
+            r=subprocess.run([sys.executable,"-B","-c",BOOT+textwrap.dedent(code)],cwd=d,env=env,
+                             capture_output=True,text=True,encoding="utf-8",timeout=90,
+                             creationflags=0x08000000 if os.name=="nt" else 0)
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
+
+class OrganizationTests(OrganizationCase):
     def test_later_selected_destination_cannot_disappear_before_completion(self):
         self.case("""
             node('A', long('First claim')); original = organization.plan(VAULT, 'W1')
@@ -186,7 +196,7 @@ class OrganizationTests(unittest.TestCase):
             state = organization.load_state(VAULT)
             state['handoff']['W1'] = {u: at - organization.HANDOFF_SECONDS - 1
                                       for u, at in state['handoff']['W1'].items()}
-            organization._save(VAULT, state)
+            organization.save_state(VAULT, state)
             finish_review('W1','Each synthetic claim is bounded and retained in this fixture')
             assert organization.status(VAULT, job)['status'] == 'complete'
             write.update_node(VAULT, 'Large',old_text='## Claim 0',new_text='## Claim 0 corrected')
@@ -195,7 +205,7 @@ class OrganizationTests(unittest.TestCase):
             # A pre-upgrade blanket completion cannot suppress semantic review.
             state = organization.load_state(VAULT); state.pop('coverage')
             state['reviews']['W1']['after'] = organization.snapshot(VAULT, 'W1')['snapshot']
-            organization._save(VAULT, state)
+            organization.save_state(VAULT, state)
             assert organization.plan(VAULT, 'W1')['coverage']['remaining'] > 3
             node('Small unselected', 'Another independent fixture claim')
             selected = organization.plan(VAULT, 'W1')
@@ -362,7 +372,7 @@ class OrganizationTests(unittest.TestCase):
             state = organization.load_state(VAULT)
             state['handoff']['W1'] = {u: at - organization.HANDOFF_SECONDS - 1
                                       for u, at in state['handoff']['W1'].items()}
-            organization._save(VAULT, state)
+            organization.save_state(VAULT, state)
             later = organization.plan(VAULT, 'W1')
             assert 'B' in {u['name'] for u in later['review_units']}, later['review_units']
             assert 'handoff' not in later['coverage'], later['coverage']
@@ -386,7 +396,7 @@ class OrganizationTests(unittest.TestCase):
             def cooled():
                 state = organization.load_state(VAULT)
                 state['handoff'] = {}
-                organization._save(VAULT, state)
+                organization.save_state(VAULT, state)
                 return organization.plan(VAULT, 'W1')
             node('A', long('First claim')); node('B', long('Second claim'))
             job = organization.plan(VAULT, 'W1')
@@ -402,14 +412,6 @@ class OrganizationTests(unittest.TestCase):
             out, made = deferred(job, job['review_units'][:1])
             assert made and out['settled_units'] == 1, out
         """)
-
-    def case(self, code):
-        with tempfile.TemporaryDirectory(prefix="osk-organization-test-") as d:
-            env=dict(os.environ, OSK_VAULT_ROOT=d, PYTHONPATH=str(ENGINE), TEMP=d, TMP=d)
-            r=subprocess.run([sys.executable,"-B","-c",BOOT+textwrap.dedent(code)],cwd=d,env=env,
-                             capture_output=True,text=True,encoding="utf-8",timeout=90,
-                             creationflags=0x08000000 if os.name=="nt" else 0)
-            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 
     def test_missing_round_does_not_hide_a_valid_observation_source(self):
         self.case(r"""
@@ -608,6 +610,8 @@ class OrganizationTests(unittest.TestCase):
             write.create_node(VAULT, "A","A","Retained nested knowledge","gpt-6-astra",space="00_Scope/W1/Gap/Child")
             wire("Child","A")
             gap=nodefile.live_locate(VAULT, "Gap",graph.Index(VAULT)); original=gap.read_bytes(); gap.unlink()
+            # Successful writes now persist activity. Simulate losing the checkout's local records.
+            organization._state_path(VAULT).unlink(missing_ok=True)
             assert not organization._state_path(VAULT).exists()
             job=organization.plan(VAULT, "W1")
             assert any(i["path"]=="00_Scope/W1/Gap" and i["hub"] is None for i in job["issues"]),job
@@ -1036,6 +1040,322 @@ class OrganizationTests(unittest.TestCase):
             obs_names = {n["name"] for n in hr.get("observation_nodes", [])}
             assert {"NormNode", "DenseNode", "Umbrella6"} <= obs_names, hr
             assert "observation_advice" in organization.guidance()
+        """)
+
+
+ACTIVITY = """
+from datetime import date, datetime
+from osk import hub_activity as activity
+home = VAULT.root / VAULT.scope / 'W1'
+root = contract.parse(home/'W1.md').id
+real_today = activity.today
+def day(n):
+    activity.today = lambda: date(2026, 9, n)
+def state():
+    return organization.load_state(VAULT)
+def totals(hub=root):
+    return {k: n['created']+n['deleted'] for k,n in state().get('activity', {}).get(hub, {}).items()}
+def observe():
+    return activity.scan(VAULT, record=True)
+def external(path, nid=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    nid = nid or core.new_node_id(datetime(2026, 8, 1, tzinfo=core.KST))
+    template = (home/'W1.md').read_text(encoding='utf8').split('# W1')[0]
+    path.write_text(template.replace(root, nid) + '# ' + path.stem, encoding='utf8')
+    return nid
+day(1)
+"""
+
+
+class HubActivityTests(OrganizationCase):
+    def case(self, code):
+        super().case(ACTIVITY + textwrap.dedent(code))
+
+    def test_local_events_are_not_a_net_difference(self):
+        self.case("""
+            observe()
+            item = node('temporary')
+            assert totals() == {'2026-09-01': 1}
+            nid = item['id']
+            assert state()['last_node_locations'][nid] == root
+            rejected(lambda: write.create_node(VAULT, 'temporary', 'same', 'same', 'gpt-6-astra', space='00_Scope/W1'))
+            rejected(lambda: node_moves.delete_node(VAULT, 'temporary', 'stale'))
+            assert totals() == {'2026-09-01': 1}
+            node_moves.delete_node(VAULT, 'temporary', item['new_hash'])
+            observe()
+            assert totals() == {'2026-09-01': 2} and nid not in state()['last_node_locations']
+        """)
+
+    def test_first_inventory_and_read_only_queries(self):
+        self.case("""
+            old = external(home/'existing.md')
+            node('before baseline')
+            assert 'last_node_locations' not in state()
+            observe()
+            assert totals() == {'2026-09-01': 1}
+            before = state()
+            assert before['last_node_locations'][old] == root
+            for n in range(49):
+                external(home/f'remote {n}.md')
+            from osk import growth_plan, growth_status
+            growth_plan.plan(VAULT)
+            activity.scan(VAULT)
+            growth_status._organization(VAULT, growth_plan.node_index(VAULT))
+            assert state() == before
+            day(2)
+            assert observe() == []
+            assert totals() == {'2026-09-01': 1, '2026-09-02': 49}
+            day(3)
+            candidate, = observe()
+            assert candidate['hub_id'] == root == candidate['cluster_id']
+            assert candidate['through'] == '2026-09-02' and candidate['score'] > 8
+            assert totals() == {'2026-09-01': 1, '2026-09-02': 49}
+        """)
+
+    def test_external_changes_and_failed_inventory(self):
+        self.case("""
+            observe()
+            nid = external(home/'unseen.md')
+            node_moves.delete_node(VAULT, 'unseen', core.sha256_file(home/'unseen.md'))
+            assert totals() == {'2026-09-01': 2}
+            old = external(home/'pulled.md')
+            observe()
+            before = state()
+            external(home/'copy.md', old)
+            rejected(observe)
+            assert state() == before
+            (home/'copy.md').unlink()
+            (home/'pulled.md').rename(home/'renamed.md')
+            observe()
+            assert state() == before
+            (home/'renamed.md').unlink()
+            day(2)
+            observe()
+            assert totals() == {'2026-09-01': 3, '2026-09-02': 1}
+        """)
+
+    def test_deep_hubs_role_changes_and_transit(self):
+        self.case("""
+            folder = home/'implementation'/'engine'
+            mid = external(folder.parent/'implementation.md')
+            deep = external(folder/'engine.md')
+            transit = VAULT.root/VAULT.scope/'Workbench'/'transit'/'passing.md'
+            passing = external(transit)
+            observe()
+            assert state()['last_node_locations'][passing] is None
+            node_moves.move_node(VAULT,'passing','00_Scope/W1')
+            observe()
+            assert not totals()
+            x = write.create_node(VAULT,'detail','detail','A detail','gpt-6-astra',
+                                  space='00_Scope/W1/implementation/engine')
+            assert totals(deep) == {'2026-09-01': 1} and not totals(mid) and not totals()
+            day(7)
+            assert not observe()
+            day(8)
+            row, = observe()
+            assert row['hub_id'] == deep and row['cluster_id'] == root and row['score'] == 7
+            (folder/'detail.md').rename(home/'detail.md')
+            observe()
+            assert state()['last_node_locations'][x['id']] == root
+            assert not totals() and totals(deep) == {'2026-09-01': 1}
+            (folder/'engine.md').rename(home/'old engine.md')
+            observe()
+            assert not totals() and not totals(deep)
+        """)
+
+    def test_kst_threshold_repeated_receipt_and_queue_boundary(self):
+        self.case("""
+            from unittest.mock import patch
+            from datetime import timezone
+            # UTC 15:00 is the beginning of the next KST day.
+            activity.today = real_today
+            with patch.object(activity,'datetime', wraps=datetime) as clock:
+                clock.now.side_effect = lambda tz: datetime(2026,9,1,14,59,tzinfo=timezone.utc).astimezone(tz)
+                activity.initialize(VAULT)
+                for i in range(49):
+                    external(home/f'editor {i}.md')
+                assert not observe()
+                clock.now.side_effect = lambda tz: datetime(2026,9,1,15,tzinfo=timezone.utc).astimezone(tz)
+                with patch.object(organization,'save_state',side_effect=AssertionError('redundant write')):
+                    row, = observe()
+                assert row['score'] == 7 and row['through']=='2026-09-01'
+                activity.select(VAULT,[row],enqueue=[root],skip=[])
+                rejected(lambda: activity.select(VAULT,[row],enqueue=[root],skip=[]))
+                assert len(state()['review_queue']) == 1
+        """)
+
+    def test_real_planning_records_external_changes_but_preview_never_does(self):
+        self.case("""
+            from osk import growth, growth_plan, growth_status
+            external(home/'before setup.md')
+            activity.initialize(VAULT)
+            external(home/'after setup.md')
+            activity.initialize(VAULT)
+            assert not totals()
+            growth_plan.plan(VAULT)
+            assert not totals()
+            result = growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                invocation='scheduled',capture=False)
+            assert totals() == {'2026-09-01':1}, result
+            day(8)
+            before = state()
+            report = growth_status._organization(VAULT, growth_plan.node_index(VAULT))
+            assert report['candidate_hubs'] == 1 and report['queued_clusters'] == 0, report
+            assert before == state()
+            assert 'after setup' not in json.dumps(report)
+        """)
+
+    def test_multiple_spaces_and_queue_isolation(self):
+        self.case("""
+            from osk import person_review
+            d = VAULT.root/VAULT.domain/'Science'
+            domain = external(d/'Science.md')
+            p = VAULT.root/VAULT.person/'User Profile'
+            person = external(p/'User Profile.md')
+            law = p/'User Profile-law.md'
+            external(law)
+            law.write_text(law.read_text(encoding='utf8').split('# User Profile-law')[0]
+                           + 'Active · Profile review' + chr(10), encoding='utf8')
+            assert person_review.active_profile(VAULT)
+            observe()
+            external(p/'About Me.md')
+            external(p/'About Me (osk).md')
+            external(p/'observation.md')
+            external(d/'data.md')
+            node('project')
+            observe()
+            assert totals(person) == totals(domain) == totals() == {'2026-09-01':1}, state()
+            day(8)
+            offers = observe()
+            assert {o['cluster_id'] for o in offers} == {root,domain,person}
+            activity.select(VAULT,offers,enqueue=[domain,person],skip=[])
+            assert [x['cluster_id'] for x in state()['review_queue']] == [domain,person]
+            assert totals() and not totals(domain) and not totals(person)
+            assert [x['hub_id'] for x in observe()] == [root]
+            external(p/'another observation.md')
+            external(d/'more data.md')
+            node('still outside')
+            observe()
+            assert totals()['2026-09-08'] == 1 and not totals(domain) and not totals(person)
+        """)
+
+    def test_failed_counter_save_does_not_turn_a_committed_write_into_a_retry(self):
+        self.case("""
+            from unittest.mock import patch
+            observe()
+            with patch.object(organization,'save_state',side_effect=OSError('storage full')):
+                item = node('committed')
+            assert item['ok'] and 'activity_warning' in item
+            assert not totals()
+            observe()
+            observe()
+            assert totals() == {'2026-09-01':1}
+            with patch.object(node_moves,'_to_trash',side_effect=OSError('cannot remove')):
+                try:
+                    node_moves.delete_node(VAULT, 'committed', item['new_hash'])
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError('expected failure')
+            assert (home/'committed.md').is_file()
+            assert state()['last_node_locations'][item['id']] == root
+            observe()
+            assert totals() == {'2026-09-01':1}
+        """)
+
+    def test_rejected_work_is_observed_as_a_disappearance(self):
+        self.case("""
+            from osk import approval_acts, approvals, region_tree
+            observe()
+            reg = '00_Scope/W1'
+            approval_acts.protect(VAULT, reg, 'Fixture')
+            note = node('provisional')
+            approval_acts.revert(VAULT,reg,approvals.approved_hash(VAULT,reg),
+                                 region_tree.working_tree_hash(VAULT,reg),'Fixture')
+            assert totals() == {'2026-09-01':1}
+            observe()
+            observe()
+            assert totals() == {'2026-09-01':2}
+            assert note['id'] not in state()['last_node_locations']
+        """)
+
+    def test_meta_input_shows_recent_titles_but_not_notes_or_unrelated_history(self):
+        self.case("""
+            folder = home/'branch'
+            hid = external(folder/'branch.md')
+            external(folder/'private topic.md')
+            observe()
+            for name in ('old note', 'first', 'second'):
+                p = home/(name+'.md')
+                external(p)
+                stamp = '2026-08-31' if name=='old note' else '2026-09-01'
+                p.write_text(p.read_text(encoding='utf8').replace('2026-08-01', stamp)
+                             .replace('260801-',stamp.replace('-','')[2:]+'-')+'PRIVATE BODY',encoding='utf8')
+            observe()
+            (home/'old note.md').unlink()
+            observe()
+            day(5)
+            offered = activity.prepare(VAULT, title_budget=6)
+            row, = offered
+            assert row['hub_id'] == root and row['cluster_id'] == root
+            assert row['created'] == 3 and row['deleted'] == 1
+            assert row['direct_count'] == 2 and row['recent_count'] == 2
+            assert len(row['recent_titles']) == 1
+            assert row['children'][0]['name'] == 'branch'
+            data = json.dumps(row)
+            assert all(x not in data for x in ('PRIVATE BODY','private topic','old note','structure_history'))
+            activity.select(VAULT,offered,enqueue=[root],skip=[])
+            assert set(state()['review_queue'][0]) == {'cluster_id','key'}
+            assert not activity.prepare(VAULT, title_budget=6)
+        """)
+
+    def test_score_is_cumulative_for_finished_days_only(self):
+        self.case("""
+            hist = {'2026-09-01': 1, '2026-09-02': 3, '2026-09-05': 90}
+            assert activity.score(hist, date(2026,9,1)) == 1
+            assert activity.score(hist, date(2026,9,4)) == 7
+            assert activity.score({'2026-09-02': 49}, date(2026,9,1)) == 0
+            assert activity.score({'2026-09-02': 49}, date(2026,9,2)) == 7
+            assert activity.score({'2026-09-01': 1}, date(2026,9,30)) == 30
+        """)
+
+    def test_meta_skip_enqueue_and_complete_boundaries(self):
+        self.case("""
+            sub = home/'branch'
+            hub = external(sub/'branch.md')
+            observe()
+            node('old')
+            day(8)
+            offered = observe()
+            fresh = node('fresh')
+            external(sub/'sibling.md')
+            observe()
+            activity.select(VAULT, offered, enqueue=[], skip=[root])
+            assert totals() == totals(hub) == {'2026-09-08': 1}
+            day(15)
+            offered = observe()
+            assert {item['hub_id'] for item in offered} == {root,hub}
+            rejected(lambda: activity.select(VAULT, offered, enqueue=[root], skip=[root]))
+            activity.select(VAULT, offered, enqueue=[root], skip=[])
+            entry, = state()['review_queue']
+            assert set(entry) == {'cluster_id','key'} and entry['cluster_id'] == root
+            node('while queued')
+            external(sub/'while waiting.md')
+            assert not totals() and not totals(hub)
+            external(home/'duplicate.md', fresh['id'])
+            rejected(lambda: activity.complete(VAULT,entry['key']))
+            assert state()['review_queue'] == [entry]
+            (home/'duplicate.md').unlink()
+            activity.complete(VAULT,entry['key'])
+            assert observe() == [] and not state()['review_queue']
+            assert not totals() and not totals(hub)
+            node('after')
+            assert totals() == {'2026-09-15': 1}
+            day(22)
+            activity.select(VAULT, observe(), enqueue=[root], skip=[])
+            assert state()['review_queue'][0]['key'] != entry['key']
+            rejected(lambda: activity.complete(VAULT,entry['key']))
+            assert len(state()['review_queue']) == 1
         """)
 
 

@@ -11,7 +11,7 @@ from pathlib import Path
 from .core import (ID_RE, canon_rel, local_lock_path, now_kst, posix_rel, resolve_in_root,
                    sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, distillation, distillation_store, evidence, graph,
-               hub_wiring, node_checks, nodefile, organization, provenance, rechecks, scope_memory, placement)
+               hub_activity, hub_wiring, node_checks, nodefile, organization, provenance, rechecks, scope_memory, placement)
 from .errors import WriteError
 from .naming import Listing, name_collision, nfc, portable_name_key, title_errors
 from .vault import Vault
@@ -768,7 +768,8 @@ def delete_node(vault: Vault, name: str, expect_hash: str, *, _seen: dict | None
         kept = "The node is now in the trash at `trash`, on this device only"
         if evidence.coordinates(n.body):
             kept += ", and the conversation turns it cited stay in _cited"
-        return {"ok": True, "deleted": {"title": path.stem, "id": n.id, "path": posix_rel(path, vault.root)},
+        activity = hub_activity.record_write(vault, idx, path, n.id, created=False)
+        return {"ok": True, **activity, "deleted": {"title": path.stem, "id": n.id, "path": posix_rel(path, vault.root)},
                 "unlisted_from": hub.stem if hub in inbound else None, "trash": posix_rel(trash, vault.root),
                 "kept": f"{kept}. Tell the user."}
 

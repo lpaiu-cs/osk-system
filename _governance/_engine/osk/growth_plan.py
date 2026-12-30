@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
-from . import core, distillation, evictions, graph, growth_ledger, organization, person_review, person_synthesis, rechecks, placement
+from . import core, distillation, evictions, graph, growth_ledger, hub_activity, organization, person_review, person_synthesis, rechecks, placement
 from .vault import Vault
 
 
@@ -371,7 +371,7 @@ def _eviction_jobs(vault: Vault, limit: int, idx: graph.Index, rows: list[dict])
 
 
 def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None, *,
-                request_person: bool = False, queues=growth_ledger.QUEUES) -> dict:
+                request_person: bool = False, queues=growth_ledger.QUEUES, record_activity=False) -> dict:
     """큐마다 `limit`개까지의 후보. `queues`에 없는 큐는 재지 않고 비워 둔다 — 하루에 여러 번 도는 묶음이
     쓰지 않을 큐를 재느라 변경 잠금을 오래 쥐지 않는다. 논지 판정과 재검토는 한 번에 재므로 늘 함께 낸다."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
@@ -382,6 +382,8 @@ def plan_locked(vault: Vault, limit: int, rows: list[dict] | None = None, *,
     if "candidates" in queues:
         planned.update(_domain_candidates(vault, limit, idx, rows))
     if "organization_jobs" in queues:
+        if record_activity:
+            hub_activity.refresh_locked(vault, idx)
         planned["organization_jobs"] = organization.pending(vault, limit=limit, idx=idx)
     if "eviction_jobs" in queues:
         planned["eviction_jobs"] = _eviction_jobs(vault, limit, idx, rows)

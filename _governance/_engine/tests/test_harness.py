@@ -1984,6 +1984,10 @@ claude_t = claude_home / 'projects' / 'p' / 'moc1.jsonl'
 out = hook('claude_session_start.py', {'session_id': 'moc1', 'transcript_path': str(claude_t),
                                        'cwd': str(proj), 'hook_event_name': 'SessionStart', 'source': 'startup'})
 ctx = out['hookSpecificOutput']['additionalContext']
+from osk import organization
+locations = organization.load_state(VAULT)['last_node_locations']
+assert sum(h == '260801-zzzz-w1ix' for h in locations.values()) == 3, locations
+assert 'last_node_locations' not in ctx
 assert f'[osk map — {VAULT.scope}/W1]' in ctx, ctx
 assert '[hub · 3 nodes] "W1" — W1의 훅·검색·기억 경계 허브' in ctx, ctx
 assert '  - Alpha rule' in ctx, ctx
