@@ -502,16 +502,25 @@ def _conversation(vault, st: dict, keep: int):
                  pull=f"the text field returned by `{command}`")
 
 
-def _organization(vault, jobs: list, keep: int):
-    from osk import organization
+def _organization(vault, jobs: list, keep: int, ident=None, *, startup: bool = False, shown_tree: str = ""):
+    """조직 검토 블록. 이 대화가 같은 작업(key·snapshot·구간)의 전문을 이미 받았으면 한 줄로
+    싣는다 — 같은 글이 9·15턴마다 쌓이지 않게(#275). 시작은 새 문맥이라 다시 전문을 싣는다."""
+    from osk import core, organization, conversation_state
     from osk.hook_text import Block
     if not jobs:
         return Block("organization", "")
     j = jobs[0]
     label = (f"organization review for scope {j['scope']} ({j['coverage']['remaining']}/{j['coverage']['total']} "
              "segments remaining)")
-    return Block("organization", organization.hook_prompt(vault, jobs), keep, label=label,
-                 pull="overview:organization")
+    mark = organization.hook_mark(jobs)
+    if ident and not startup and conversation_state.shown_before(vault, *ident, "organization", mark):
+        command = core.cli_command(vault, "organization", "plan", "--scope", j["scope"])
+        return Block("organization", f"[osk reference and organization review pending — {label}. The full "
+                                     "text is unchanged since it appeared earlier in this conversation. Run `"
+                                     f"{command}` to read it again.]", keep, label=label, pull="overview:organization")
+    return Block("organization", organization.hook_prompt(vault, jobs, shown_tree), keep, label=label,
+                 pull="overview:organization",
+                 on_shown=(lambda: conversation_state.note_shown(vault, *ident, "organization", mark)) if ident else None)
 
 
 def _organizes(vault) -> bool:
@@ -538,7 +547,7 @@ def _organization_jobs(vault, key: str) -> list:
     if not scopes or not _organizes(vault):
         return []
     with core.mutation_lock(vault):
-        return organization.pending(vault, scopes, limit=1)
+        return organization.pending(vault, scopes, limit=1, record=True)
 
 
 def _bindings_block(vault, key: str):
@@ -553,10 +562,10 @@ def _bindings_block(vault, key: str):
                                  "Continue the main task.]")
 
 
-def _start_organization(vault, key: str):
+def _start_organization(vault, key: str, ident=None):
     from osk.hook_text import Block
     try:
-        return _organization(vault, _organization_jobs(vault, key), 60)
+        return _organization(vault, _organization_jobs(vault, key), 60, ident, startup=True)
     except Exception as exc:    # 조직 검토를 못 골라도 시작의 경고·나머지는 싣는다
         return Block("organization", "[osk could not read the reference and organization review — "
                                      f"{type(exc).__name__}: {exc}. Continue the main task.]")
@@ -755,9 +764,10 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
                                    "separate fork. Pending reviews and counters are unchanged.]")
         if startup:
             if not captured["pending"]:
-                return result([warning, _start_organization(vault, key)])
+                return result([warning, _start_organization(vault, key, ident)])
             st = _review_prompt(vault, harness, sid)
-            return result([warning, _conversation(vault, st, 70), _organization(vault, st["organization_jobs"], 60)])
+            return result([warning, _conversation(vault, st, 70), _organization(vault, st["organization_jobs"], 60, ident, startup=True,
+                                                                  shown_tree=st.get("hub_tree", ""))])
         overdue_switch = selected['changed'] and cadence['unreviewed_prompts'] >= conversation_capture.SOFT
         if not cadence["due"] and not overdue_switch:
             # A stuck capture has no raw to review: one line once, not the whole review
@@ -774,7 +784,7 @@ def capture_blocks(vault, env: dict, key: str, *, startup: bool = False):
                         "review. "))
         st = _review_prompt(vault, harness, sid)
         blocks = [warning, lead, _conversation(vault, st, 95),
-                  _organization(vault, st["organization_jobs"], 60)]
+                  _organization(vault, st["organization_jobs"], 60, ident, shown_tree=st.get("hub_tree", ""))]
     except conversation_capture.SubagentEvent:
         return None  # Not this subagent's conversation: no capture, route or root review text.
     except Exception as exc:

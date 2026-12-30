@@ -234,7 +234,7 @@ def test_a_deletion_killed_around_the_move_does_not_bring_the_node_back() -> Non
         else:
             raise AssertionError("the same request wrote the forgotten node again")
         again = organization.plan(VAULT, "W1")
-        assert not again["missing_ids"], again
+        assert "missing_ids" not in again, again
 
 
 def test_work_that_cites_the_hub_sees_its_listing_go() -> None:
@@ -272,7 +272,7 @@ def test_unfinished_distillation_that_cites_the_node_comes_first() -> None:
 
 def test_a_deletion_that_fails_leaves_everything_as_it_was() -> None:
     for i, broken in enumerate((mock.patch.object(node_moves, "TRASH", "_governance/Rule.md/osk"),
-                                mock.patch.object(node_moves.organization_store, "removing", side_effect=OSError("disk")))):
+                                mock.patch.object(node_moves.organization, "forget_node", side_effect=OSError("disk")))):
         _setup("- [[Source]]", Source="출처 본문", Unlisted="허브에 없어 검토 대상이 되는 노드")
         key, title = f"k-failed-{i}", f"Kept {i}"
         made = _distill(key, title=title)
@@ -311,7 +311,7 @@ def test_organization_review_does_not_look_for_a_deleted_node() -> None:
     assert "260801-node-1000" in {n["id"] for n in job["nodes"]}, job
     node_moves.delete_node(VAULT, "260801-node-1000", _hash("Monitoring"))
     again = organization.plan(VAULT, "W1")
-    assert not again["missing_ids"], again
+    assert "missing_ids" not in again, again
 
 
 if __name__ == "__main__":

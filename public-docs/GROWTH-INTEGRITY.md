@@ -15,22 +15,18 @@
 $env:OSK_VAULT_ROOT = (Get-Location).Path
 $env:PYTHONPATH = '_governance/_engine'
 & .venv/Scripts/python.exe -m osk.cli organization plan --scope <scope>
-& .venv/Scripts/python.exe -m osk.cli organization plan --preview --ticket <ticket>
+& .venv/Scripts/python.exe -m osk.cli organization plan --scope <scope> --preview
 ```
 
-실제로 검토를 시작할 때 `plan --scope`를 실행한다. 같은 범위를 여러 사람이 맡아도 각자 처음 받은 `ticket`을 쓴다. 번호는 7일간 유효하다. `--preview`는 배정하지 않는다. `read_node`의 `view_hash`와 계획의 `expect_view_hash`가 다르면 두 번째 명령으로 원래 구간의 현재 위치를 다시 확인한다. 판독한 구간만 아래 형태의 UTF-8 JSON으로 `organization review`의 표준 입력에 보낸다.
+`plan`은 최초 선택 key를 보존한다. 실제 MCP 쓰기·이동 후 `--preview`로 현재 snapshot을 읽고 아래 형태의 UTF-8 JSON을 같은 실행 문맥의 `organization review`에 stdin으로 보낸다. 훅 안내에는 절대경로를 결속한 실행 명령도 제공한다.
 
 ```json
-{"ticket":"<최초 배정 번호>","checked":[{"unit":"<구간 ID>","reason":"두 조건에서 결론이 유지된다."}],"intentional":[],"memo":"다음에는 예외 기간을 확인해 주세요."}
+{"key":"<처음 선택한 key>","scope":"<scope>","outcome":"complete","reason":"본문을 읽고 현재 갈래를 유지한 이유","after":"<마지막으로 읽은 snapshot>","intentional":[]}
 ```
 
-유효한 구간의 첫 사유를 보존하고 바뀐 구간은 `skipped`로 돌려준다. 수정한 경우에도 제출해야 새 구간을 다음 검토자에게 넘긴다. 인계한 구간은 처음부터 12시간 뒤 다시 배정할 수 있다. 같은 작업의 인계문은 중복을 빼고 모아 다음 작업 첫 배정에 한 번 더 보여 준다. 장기 판단은 글이나 판독 사유에 남긴다.
+완료는 현재 snapshot, 선택된 ID의 잔존, 비어 있지 않은 지식 본문, 지역 허브의 구성원·하위 허브 연결, 남은 이동과 참조를 검사한다. 상위 허브가 분화된 구성원을 계속 직접 나열하면 재검토한다. 일반 노드의 교차 Link는 막지 않는다. 질문 또는 의도된 원료 Link는 `{id,relation:'Link',ref,reason}` 단위로 유지할 수 있으나 PE 미해석은 예외로 닫지 않는다.
 
-남은 배선 문제·미해결 참조·이동·빈 본문·판독 구간으로 상태를 계산한다. 지금 맡길 일이 있으면 `pending`, 유예 구간만 남으면 `handoff`, 분실만 남으면 `resolved`, 모두 끝났으면 `complete`다. 분실은 현황과 일일 점검에 범위별로 표시하며 계획의 `missing_ids`에서 확인한다. 상위 허브가 하위 구성원을 계속 직접 나열하면 재검토한다. 일반 노드의 교차 Link는 허용한다. 탐색 질문이나 의도된 원료 Link는 `intentional`에 `{id,relation:"Link",ref,resolution,reason}`을 남긴다. 현재 글과 해석 상태가 일치해야 하며 PE에는 적용하지 않는다.
-
-프로젝트 연결의 유지·해제·기본 위치 지정은 `routing show --project <project>`가 보여 준 `bind_rids`에서 해당 범위의 ID를 쓴다. `bindings`에 `{project,scope,bind_rid,action,reason}`을 넣거나, 별도 검토에서는 `routing keep` 또는 `routing unbind`에 `--project`, `--scope`, `--bind-rid`, `--reason`을 준다. 재전송에는 처음 본 ID를 그대로 쓴다. 변경된 연결은 다시 검토한다.
-
-자동 응답은 `ticket` 대신 배정된 `key`와 실행 묶음의 `manifest`를 쓴다. 프로젝트 설정은 자동 응답에 넣지 않는다. 완료 여부를 직접 선언하지 않는다. 이 검사는 의미 보존을 증명하지 않는다. 짧지만 틀린 본문, 근거와 무관한 주장, 부적절한 분화는 에이전트의 판독과 별도 평가 대상이다.
+이 검사는 의미 보존을 증명하지 않는다. 짧지만 틀린 본문, 근거와 무관한 주장, 부적절한 분화는 에이전트의 판독과 별도 평가 대상이다. 보류는 `outcome:'deferred'`와 다음 행동을 남긴다. 미완료 선택에서 사라진 ID는 그것만으로 Scope를 다시 열지 않는다. 다른 신호로 작업이 생기면 `missing_ids`로 함께 싣고, 그 선택의 완료는 받지 않는다.
 
 `move_nodes`는 실행 전 전부 검사하지만 여러 파일 이동은 하나의 트랜잭션이 아니다. I/O 중단 시 이동 의도와 이미 옮긴 항목·남은 항목을 보존한다. ID의 현재 위치를 확인해 남은 작업만 이어가고 `hub_links` 양쪽을 반영한다.
 

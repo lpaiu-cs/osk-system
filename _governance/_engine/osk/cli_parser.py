@@ -60,9 +60,7 @@ def _organization(sub) -> None:
     p = sub.add_parser("organization", help="Select and validate tasks for tidying Scope references and hubs")
     osub = p.add_subparsers(dest="organization_cmd", required=True)
     q = osub.add_parser("plan")
-    target = q.add_mutually_exclusive_group(required=True)
-    target.add_argument("--scope")
-    target.add_argument("--ticket")
+    q.add_argument("--scope", required=True)
     q.add_argument("--preview", action="store_true")
     osub.add_parser("review")
 
@@ -178,11 +176,7 @@ def _routing(sub) -> None:
         q.add_argument("--project", required=True, help="Project key")
         q.add_argument("--scope", required=True, help="Name of the scope")
         q.add_argument("--reason", default="")
-        if name == "unbind":
-            q.add_argument("--bind-rid")
     q = rt.add_parser("keep", help="Keep the current binding and record it as the most recently reviewed binding")
-    q.add_argument("--scope", required=True)
-    q.add_argument("--bind-rid")
     q.add_argument("--project", required=True, help="Project key")
     q.add_argument("--reason", required=True)
 

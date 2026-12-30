@@ -279,7 +279,7 @@ class GrowthStatusTests(unittest.TestCase):
             class Broken(io.BytesIO):
                 def flush(self):
                     raise OSError('not delivered')
-            with patch.object(hook_text, 'layout', return_value=hook_text.Layout('', [], set())):
+            with patch.object(hook_text, 'assemble', return_value=('', set())):
                 send(io.BytesIO())
             assert pending() == receipt
             try:
