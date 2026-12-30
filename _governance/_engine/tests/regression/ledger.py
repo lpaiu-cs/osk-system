@@ -1060,7 +1060,7 @@ def test_state_read_waits_out_replacement():
     cursor = conversation_state.state_path(vault, "codex", "replaced-while-read")
     blank = conversation_state.load_state(vault, cursor, "codex", "replaced-while-read")
     reads = (("대화 커서", cursor, blank, lambda: conversation_state.load_state(vault, cursor, "codex", "replaced-while-read")),
-             ("조직 상태", organization._state_path(vault), {"version": 1, "plans": {}, "reviews": {}},
+             ("조직 상태", organization._state_path(vault), organization.load_state(vault),
               lambda: organization.load_state(vault)))
     for name, path, state, read in reads:
         before = path.read_bytes() if path.exists() else None

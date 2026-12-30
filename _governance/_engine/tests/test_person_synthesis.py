@@ -502,9 +502,10 @@ class Synthesis(unittest.TestCase):
         note = v.root / self.space / "First trip.md"
         with note.open("a", encoding="utf8") as f:
             f.write("\n# Observations\n\n" + "".join(
-                f"- 2026-08-01 · `external` — Train {n}\n" for n in range(12)))
+                f"- 2026-08-01 · `https://example.org/trains/{n}` — Train {n}\n" for n in range(12)))
         profile = organization.plan(v, self.space)
         self.assertEqual(profile["scope"], self.space)
+        self.assertTrue(profile["key"].startswith(person_review.ORGANIZATION))
         self.assertTrue(any(j["key"] == profile["key"] for j in growth_plan.plan(v, 20)["organization_jobs"]))
         status = growth_status._organization(v, graph.Index(v))
         self.assertIn(self.space, [r["scope"] for r in status["items"]])
@@ -528,6 +529,14 @@ class Synthesis(unittest.TestCase):
         self.assertIn("read_cited(node=", prompt)
         self.assertNotIn(person_synthesis.ROLE, prompt)
         self.assertNotIn("Read the conversation once", prompt)
+        done = organization.review(v, profile["ticket"], checked=[
+            {"unit": u["unit"], "reason": "One qualified observation"} for u in profile["review_units"]])
+        self.assertEqual(done["status"], "complete")
+        with note.open("a", encoding="utf8") as f:
+            f.write("- 2026-08-02 · `https://example.org/trains/13` — Next journey\n")
+        another = organization.plan(v, self.space)
+        self.assertNotEqual(another["key"], profile["key"])
+        self.assertTrue(another["key"].startswith(person_review.ORGANIZATION))
         self.law.write_text(self.law.read_text("utf8").replace(person_review.DECLARATION, "Disabled"), "utf8")
         self.assertFalse(person_review.job_key(v, plan))
         self.assertNotIn("First trip", growth.prompt(v, plan))

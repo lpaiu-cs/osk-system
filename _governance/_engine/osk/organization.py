@@ -1,25 +1,25 @@
 """Persistent review of reference roles and the organization of a touched Scope.
 
-Knowledge files themselves retain unresolved work. A version-bound review only
-suppresses the exact inspected state; no new model runner or graph store exists.
+The graph determines what is outstanding. Local assignments identify the
+ranges offered to each reviewer, even across edits and concurrent reviews.
 """
 from __future__ import annotations
 
 from bisect import bisect_right
-from contextlib import contextmanager
-import hashlib
 import json
-import os
 import re
 import time
+import uuid
 from pathlib import Path
 
 from . import core, contract, graph, node_checks, nodefile, person_review, placement, prose, raw, routing, topology
-from .errors import LedgerDamage
+from .errors import LedgerDamage, WriteError
+from .organization_store import save as _save, state_path as _state_path, load_state
 from .vault import Vault
 
 REVIEW_CHARS = 4000  # Same bounded range returned by read_node.
 REVIEW_UNITS = 3
+HUB_TREE_CAP = 3000
 # 계획 뒤 검토자가 고친 구간은 다른 검토자에게 넘긴다. update_node는 검토자 신원을
 # 싣지 않으므로 시간으로 가른다 — 정기 실행은 하루 간격이고 한 세션은 반나절 안이다.
 # ponytail: 시간 냉각은 신원의 근사다. 쓰기가 검토자를 싣게 되면 신원으로 가른다.
@@ -63,32 +63,6 @@ def _units(node) -> list[dict]:
     return result
 
 
-def _remaining(current: dict, state: dict) -> list[dict]:
-    covered = state.get("coverage", {}).get(current["scope"], {})
-    return [u for u in current["units"] if u["unit"] not in covered]
-
-
-def _state_path(vault: Vault) -> Path:
-    # Worktrees share the mutation lock, but selections belong to this checkout.
-    root = os.path.normcase(str(vault.root.resolve()))
-    key = hashlib.sha256(root.encode()).hexdigest()[:16]
-    return core.local_lock_path(f"osk-organization-{key}.json", vault.root)
-
-
-def load_state(vault: Vault) -> dict:
-    p = _state_path(vault)
-    if not p.exists():
-        return {"version": 1, "plans": {}, "reviews": {}}
-    state = json.loads(core.read_shared(p))
-    if state.get("version") != 1 or not all(isinstance(state.get(k), dict) for k in ("plans", "reviews")):
-        raise ValueError("organization state is damaged; pending")
-    return state
-
-
-def _save(vault: Vault, state: dict) -> None:
-    nodefile.write_file(_state_path(vault), json.dumps(state, ensure_ascii=False, sort_keys=True).encode())
-
-
 def _retire_arrived_moves(vault: Vault, state: dict, idx) -> None:
     """Persist arrival, so a later legitimate placement cannot revive old intent."""
     for key, move in list(state.get("moves", {}).items()):
@@ -98,6 +72,8 @@ def _retire_arrived_moves(vault: Vault, state: dict, idx) -> None:
             path = core.resolve_in_root(vault, item["to"])
             if path is None or not path.is_file() or idx.node(path).id != item["id"]:
                 remaining.append(item)
+            else:
+                state["locations"][item["id"]] = _location(vault, path)
         if remaining:
             move["items"] = remaining
         else:
@@ -105,7 +81,7 @@ def _retire_arrived_moves(vault: Vault, state: dict, idx) -> None:
 
 
 def record_move(vault: Vault, plans: list, hub_links: list, idx) -> str:
-    """Caller holds mutation lock; record intent before the first filesystem move."""
+    """Caller holds mutation lock. Record intent before the first filesystem move."""
     items = [{"id": n.id, "name": src.stem, "from": core.posix_rel(src, vault.root),
               "to": core.posix_rel(dst, vault.root), "hash": core.sha256_file(src)}
              for src, dst, n in plans]
@@ -113,21 +89,24 @@ def record_move(vault: Vault, plans: list, hub_links: list, idx) -> str:
     state = load_state(vault)
     # Also recover arrival if a previous process stopped before its checkpoint.
     _retire_arrived_moves(vault, state, idx)
-    state.setdefault("moves", {})[key] = {"items": items, "hub_links": hub_links}
+    for item in items:
+        state["locations"][item["id"]] = _location(vault, vault.root / item["from"])
+    state["moves"][key] = {"items": items, "hub_links": hub_links}
     _save(vault, state)
     return key
 
 
-def pending_moves(vault: Vault, scope: str, idx) -> list:
+def pending_moves(vault: Vault, scope: str, idx, *, state=None) -> list:
     result = []
-    for key, move in load_state(vault).get("moves", {}).items():
+    state = load_state(vault) if state is None else state
+    for key, move in state["moves"].items():
         items = []
         for item in move["items"]:
             if Path(item["from"]).parts[:2] != scope_path(vault, scope).relative_to(vault.root).parts:
                 continue
             path = nodefile.live_locate(vault, item["id"], idx)
             current = core.posix_rel(path, vault.root) if path else None
-            if current != item["to"]:
+            if current and current != item["to"]:
                 items.append(dict(item, current=current,
                                   intact=bool(path and core.sha256_file(path) == item["hash"])))
         if items:
@@ -140,21 +119,6 @@ def checkpoint_moves(vault: Vault, idx) -> None:
     state = load_state(vault)
     _retire_arrived_moves(vault, state, idx)
     _save(vault, state)
-
-
-@contextmanager
-def forget_node(vault: Vault, node_id: str):
-    """Caller holds the mutation lock and deletes the node inside this block. A deleted node is not a lost one
-    (`_lost`). A failed deletion restores the plans, so a later accidental loss is still noticed."""
-    state = load_state(vault)
-    plans = {key: {**plan, "nodes": [n for n in plan["nodes"] if n["id"] != node_id]}
-             for key, plan in state["plans"].items()}
-    _save(vault, {**state, "plans": plans})
-    try:
-        yield
-    except Exception:
-        _save(vault, state)
-        raise
 
 
 def _index(vault: Vault):
@@ -181,7 +145,7 @@ def scope_path(vault: Vault, scope: str) -> Path:
     return p
 
 
-def snapshot(vault: Vault, scope: str, idx=None) -> dict:
+def snapshot(vault: Vault, scope: str, idx=None, *, state=None) -> dict:
     """Read bytes once per node; do not combine cached bodies with current hashes."""
     base = scope_path(vault, scope)
     idx = _index(vault) if idx is None else idx
@@ -227,7 +191,7 @@ def snapshot(vault: Vault, scope: str, idx=None) -> dict:
     prefix = person_review.ORGANIZATION if base.parent.name == vault.person else "organization:"
     return {"scope": scope, "key": prefix + version, "snapshot": version,
             "nodes": nodes, "units": units, "clusters": clusters, "issues": issues, "references": references,
-            "pending_moves": pending_moves(vault, scope, idx)}
+            "pending_moves": pending_moves(vault, scope, idx, state=state)}
 
 
 def hub_tree(vault: Vault, base: Path, idx=None) -> str:
@@ -401,242 +365,352 @@ def scope_moc(vault: Vault, scope: str | None, idx=None, *, budget: int = MOC_BU
     return _cap_moc([(scope_header, _render_moc_section(scope_entries, expand=False)), domain_sec], budget)
 
 
-def _ref_key(item: dict) -> tuple:
-    return item["id"], item["relation"], item["ref"]
+def _link_key(item: dict) -> tuple:
+    return tuple(item.get(k) for k in ("id", "relation", "ref", "resolution"))
 
 
-def _unresolved(current: dict, intentional: list) -> list:
-    accepted = {_ref_key(item) for item in intentional}
-    return [item for item in current["references"]
-            if not (item["relation"] == "Link" and _ref_key(item) in accepted)]
+def _location(vault, path):
+    parts = path.relative_to(vault.root).parts
+    if len(parts) < 3 or parts[1] == "Workbench":
+        return None
+    if parts[0] == vault.scope:
+        return parts[1]
+    if parts[0] in (vault.domain, vault.person):
+        return "/".join(parts[:2])
+    return None
 
 
-def _complete(scope: str, state: dict, current: dict, lost: list) -> bool:
-    """신호가 없으면 끝났다 — 배선 문제, 옮기다 만 것, 긴 노드의 남은 구간, 미해결 참조, 본문이 빈 노드, 고른 뒤
-    사라진 노드(`_lost`). 마지막 검토의 snapshot과 견주지 않는다. 그러면 신호와 무관한 쓰기도 scope를 다시 열었다."""
-    intentional = state["reviews"].get(scope, {}).get("intentional", [])
-    return not (current["issues"] or current["pending_moves"] or _remaining(current, state)
-                or _unresolved(current, intentional) or _bodiless(current) or lost)
+def _track(vault, state, idx, nodes):
+    locations = state["locations"]
+    for node in nodes:
+        locations[node["id"]] = _location(vault, vault.root / node["path"])
+    for move in state["moves"].values():
+        for item in move["items"]:
+            locations.setdefault(item["id"], _location(vault, vault.root / item["from"]))
+    for ident in locations.keys() & idx.by_id.keys():
+        scope = _location(vault, idx.by_id[ident][0])
+        if scope:
+            locations[ident] = scope
 
 
-def _lost(state: dict, current: dict, idx) -> list[str]:
-    """고른 계획에 적힌 노드 가운데 저장소 어디에도 없는 것. 다른 scope로 옮겨 간 노드는 살아 있으니 세지 않는다.
-    허브의 링크까지 함께 사라진 노드는 배선도 참조도 어긋나지 않아, 여기서 잡지 않으면 아무도 보지 못한다."""
-    prior = next((p for p in state["plans"].values() if p["scope"] == current["scope"]), {"nodes": []})
-    here = {n["id"] for n in current["nodes"]}
-    return sorted(n["id"] for n in prior["nodes"] if n["id"] not in here and n["id"] not in idx.by_id)
+def missing(vault: Vault, idx=None, state=None) -> dict:
+    state = load_state(vault) if state is None else state
+    if not state["locations"] and not state["moves"]:
+        return {}
+    idx = _index(vault) if idx is None else idx
+    _track(vault, state, idx, [])
+    active = person_review.active_profile(vault)
+    result = {}
+    for ident, scope in state["locations"].items():
+        if not scope or ident in idx.by_id:
+            continue
+        if scope.startswith(vault.person + "/") and (
+                not active or scope != f"{vault.person}/{person_review.law_path(vault).parent.name}"):
+            continue
+        result.setdefault(scope, []).append(ident)
+    return {k: sorted(v) for k, v in result.items()}
 
 
-def _bodiless(current: dict) -> bool:
-    """본문이 빈 지식 노드가 있다. 쓰기 표면은 빈 본문을 받으므로, 실수로 비운 지식을 잡는 자리가 여기뿐이다 —
-    구간이 없어 읽을 것도 없으니 신호로 두지 않으면 scope가 끝난 것으로 남는다."""
-    return any(not n["hub"] and not n["has_body"] for n in current["nodes"])
-
-
-def _cooling(state: dict, scope: str) -> set:
-    """넘김 중인 구간 — 계획 뒤 검토자가 고친 노드의 구간으로, 아직 냉각 시간 안이다."""
-    now = time.time()
-    return {unit for unit, at in state.get("handoff", {}).get(scope, {}).items()
-            if isinstance(at, (int, float)) and now - at < HANDOFF_SECONDS}
-
-
-def review_scopes(vault: Vault, idx, state: dict) -> set[str]:
+def review_scopes(vault: Vault, idx, state=None) -> set[str]:
     names = {k[1] if k[0] == "scope" else f"{vault.domain}/{k[1]}"
              for _, k in idx.nodes.values() if k[0] in {"scope", "domain"}}
-    names.update(p["scope"] for p in state["plans"].values())
-    # A plan can outlive the profile it was issued for.
-    names.difference_update(f"{vault.person}/{name}" for name in person_review.PROFILES)
+    for scope in (state or {}).get("plans", {}):
+        if not scope.startswith(vault.person + "/"):
+            path = Path(scope) if "/" in scope else Path(vault.scope, scope)
+            if (vault.root / path).is_dir():
+                names.add(scope)
     if person_review.active_profile(vault):
         names.add(f"{vault.person}/{person_review.law_path(vault).parent.name}")
     return names
 
 
-def pending(vault: Vault, scopes=None, limit: int = 3, *, idx=None, record: bool = False) -> list[dict]:
-    """Caller holds the vault lock. Pending references survive missing local state."""
+def _evaluate(current, state, lost):
+    """One view of outstanding work, shared by planning, submission and reporting."""
+    remaining = [u for u in current["units"] if u["unit"] not in state["coverage"]]
+    now = time.time()
+    offered = [u for u in remaining if u["unit"] not in state["handoff"]
+               or now - state["handoff"][u["unit"]] >= HANDOFF_SECONDS]
+    sizes = {n["id"]: n["body_chars"] for n in current["nodes"]}
+    offered.sort(key=lambda u: -sizes[u["id"]])
+    coverage = {"remaining": len(remaining), "total": len(current["units"])}
+    if len(offered) < len(remaining):
+        coverage["handoff"] = len(remaining) - len(offered)
+    kept = {_link_key(i) for i in state["intentional"]}
+    refs = [r for r in current["references"] if _link_key(r) not in kept]
+    empty = any(not n["hub"] and not n["has_body"] for n in current["nodes"])
+    if offered or empty or current["issues"] or refs or current["pending_moves"]:
+        status = "pending"
+    elif remaining:
+        status = "handoff"
+    else:
+        status = "resolved" if lost else "complete"
+    return dict(status=status, coverage=coverage, missing_ids=lost,
+                review_units=offered[:REVIEW_UNITS], references=refs)
+
+
+def candidate(vault, scope, idx, state, lost, *, record=False):
+    current = snapshot(vault, scope, idx, state=state)
+    if record:
+        _retain_current(state, current)
+    current.update(_evaluate(current, state, lost))
+    if current["status"] != "pending":
+        return {k: current[k] for k in ("scope", "status", "coverage", "missing_ids")}
+    prior = state["plans"].get(scope)
+    if prior:
+        if prior["closed"]:
+            prefix = person_review.ORGANIZATION if scope.startswith(vault.person + "/") else "organization:"
+            current["key"] = prefix + core.sha256_bytes((prior["key"] + current["snapshot"]).encode())
+        else:
+            current["key"] = prior["key"]
+    current["base_units"] = [u["unit"] for u in current.pop("units")]
+    current["hub_tree"] = hub_tree(vault, scope_path(vault, scope), idx)
+    return current
+
+
+def pending(vault: Vault, scopes=None, limit: int = 3, *, idx=None) -> list[dict]:
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
         raise ValueError("organization limit must be 1..20")
     idx = _index(vault) if idx is None else idx
     state, jobs = load_state(vault), []
     available = review_scopes(vault, idx, state)
-    scopes = sorted(available if scopes is None else available.intersection(scopes))
-    attempts = {p["scope"]: p.get("last_attempt", "") for p in state["plans"].values()}
-    scopes.sort(key=lambda name: (attempts.get(name, ""), name))
-    # ponytail: Scope inventories are read on maintenance, never on every write.
-    # Use persisted change hints only if this bounded readout becomes costly.
-    for scope in scopes:
-        prior = next((p for p in state["plans"].values() if p["scope"] == scope), None)
-        reviewed = state["reviews"].get(scope, {})
-        unfinished = prior and not (reviewed.get("key") == prior["key"] and reviewed.get("outcome") == "complete")
-        current = snapshot(vault, scope, idx)
-        missing_ids = sorted({n["id"] for n in prior["nodes"]} - {n["id"] for n in current["nodes"]}) if prior else []
-        if missing_ids:
-            current["missing_ids"] = missing_ids
-        if _complete(scope, state, current, _lost(state, current, idx)):
-            continue
-        remaining = _remaining(current, state)
-        sizes = {n["id"]: n["body_chars"] for n in current["nodes"]}
-        remaining.sort(key=lambda u: -sizes[u["id"]])
-        cooling = _cooling(state, scope)
-        offered = [u for u in remaining if u["unit"] not in cooling]
-        if (remaining and not offered and not current["issues"] and not current["references"]
-                and not current["pending_moves"]):
-            continue  # 남은 구간이 모두 넘김 중이다 — 고친 검토자가 아닌 다음 검토자의 몫
-        current["review_units"] = offered[:REVIEW_UNITS]
-        current["coverage"] = {"remaining": len(remaining), "total": len(current.pop("units"))}
-        if len(offered) < len(remaining):
-            current["coverage"]["handoff"] = len(remaining) - len(offered)
-        current["reason"] = "wiring, references, moves, empty or vanished nodes, or long-node ranges need review"
-        current["review_command"] = "python -m osk.cli organization review (UTF-8 JSON stdin)"
-        if unfinished or missing_ids:
-            current["key"] = prior["key"]
-        if reviewed.get("outcome") == "deferred":
-            current["previous_deferral"] = {
-                k: reviewed[k] for k in ("key", "reason", "after", "at")}
-            current["previous_deferral"]["snapshot_changed"] = reviewed["after"] != current["snapshot"]
-        current["hub_tree"] = hub_tree(vault, scope_path(vault, scope), idx)
-        jobs.append(current)
-        if len(jobs) == limit:
-            break
-    if record:
-        record_attempts(vault, jobs)
+    if scopes is not None:
+        available.intersection_update(scopes)
+    lost = missing(vault, idx, state)
+    for scope in sorted(available, key=lambda s: (state["plans"].get(s, {}).get("last_attempt", ""), s)):
+        job = candidate(vault, scope, idx, state, lost.get(scope, []))
+        if job["status"] == "pending":
+            jobs.append(job)
+            if len(jobs) == limit:
+                break
     return jobs
 
 
-def record_attempts(vault: Vault, jobs: list[dict]) -> None:
-    """Caller holds the vault lock; register only the jobs actually selected."""
+TICKET_SECONDS = 7 * 86400
+
+
+def auto_ticket(manifest, key):
+    return f"{manifest}/{key}"
+
+
+def _assignment(state, ticket):
+    row = state["assignments"].get(ticket)
+    if not row or time.time() - row["issued_at"] >= TICKET_SECONDS:
+        raise ValueError("unknown or expired organization ticket")
+    return row
+
+
+def record_attempts(vault: Vault, jobs: list[dict], manifest: str | None = None, *, idx=None, state=None) -> None:
+    """Register only final selections, under the caller's mutation lock."""
     if not jobs:
         return
-    state = load_state(vault)
-    for current in jobs:
-        scope, key = current["scope"], current["key"]
-        # The selected key retains the original unfinished snapshot across edits.
-        state["plans"] = {k: p for k, p in state["plans"].items() if p["scope"] != scope or k == key}
-        state["plans"].setdefault(key, dict(current))
-        # Preserve every identity selected during an unfinished review, including
-        # destinations created by an earlier batch of the same review.
-        state["plans"][key]["nodes"] = list({n["id"]: n for n in
-            state["plans"][key]["nodes"] + current["nodes"]}.values())
-        state["plans"][key]["review_units"] = current["review_units"]
-        state["plans"][key]["last_attempt"] = core.now_kst()
+    state = load_state(vault) if state is None else state
+    idx = _index(vault) if idx is None else idx
+    now = time.time()
+    state["assignments"] = {t: a for t, a in state["assignments"].items()
+                            if now - a["issued_at"] < TICKET_SECONDS}
+    _retire_arrived_moves(vault, state, idx)
+    _track(vault, state, idx, [n for j in jobs for n in j["nodes"]])
+    for job in jobs:
+        scope, key = job["scope"], job["key"]
+        prior = state["plans"].get(scope, {})
+        job["memos"] = prior.get("memos", [])
+        state["plans"][scope] = dict(key=key, last_attempt=core.now_kst(), closed=False,
+                                     memos=job["memos"] if prior.get("key") == key else [])
+        row = dict(scope=scope, key=key, issued_at=now, base_units=job["base_units"],
+                   review_units=[u["unit"] for u in job["review_units"]])
+        if manifest:
+            ticket = auto_ticket(manifest, key)
+            row["accepted"] = False
+        else:
+            job["ticket"] = ticket = uuid.uuid4().hex
+        state["assignments"][ticket] = row
     _save(vault, state)
 
 
-def plan(vault: Vault, scope: str, *, record: bool = True) -> dict:
+def _live(vault, idx, selected):
+    """Find the original ranges by content ID, including nodes moved to another cluster."""
+    available = review_scopes(vault, idx)
+    live = {}
+    for ident in {u.split(":", 1)[0] for u in selected["review_units"]}:
+        hit = idx.by_id.get(ident)
+        if not hit or _location(vault, hit[0]) not in available:
+            continue
+        path = hit[0]
+        data = path.read_bytes()
+        view_hash = "view:" + core.sha256_bytes(data)
+        for u in _units(contract.parse_bytes(path, data)):
+            live[u["unit"]] = dict(u, path=core.posix_rel(path, vault.root), expect_view_hash=view_hash)
+    return live
+
+
+def plan(vault: Vault, scope: str | None = None, *, record: bool = True, ticket=None) -> dict:
     with core.mutation_lock(vault):
+        state, idx = load_state(vault), _index(vault)
+        if ticket:
+            if record or scope:
+                raise ValueError("use --preview --ticket without --scope")
+            selected = _assignment(state, ticket)
+            live = _live(vault, idx, selected)
+            offered = selected["review_units"]
+            return dict(scope=selected["scope"], ticket=ticket,
+                        review_units=[live[u] for u in offered if u in live],
+                        skipped=[dict(unit=u, reason=CHANGED) for u in offered if u not in live])
         scope_path(vault, scope)
-        jobs = pending(vault, [scope], limit=1, record=record)
-        if jobs:
-            return jobs[0]
-        # 남은 구간이 모두 넘김 중이라 고르지 않은 것은 완료가 아니다 — 다음 검토자의 차례다
-        state = load_state(vault)
-        waiting = [u for u in _remaining(snapshot(vault, scope), state) if u["unit"] in _cooling(state, scope)]
-        if waiting:
-            return {"scope": scope, "status": "handoff", "handoff": len(waiting),
-                    "reason": "remaining ranges were corrected by their last reviewer; "
-                              "another reviewer takes them after the cooling period"}
-        return {"scope": scope, "status": "complete"}
+        job = candidate(vault, scope, idx, state, missing(vault, idx, state).get(scope, []), record=record)
+        if record:
+            if job["status"] == "pending":
+                record_attempts(vault, [job], idx=idx, state=state)
+            elif job["status"] in {"complete", "resolved"} and scope in state["plans"]:
+                state["plans"][scope]["closed"] = True
+                _save(vault, state)
+        job.pop("base_units", None)
+        return job
 
 
-def review(vault: Vault, key: str, scope: str, outcome: str, reason: str, after: str = "",
-           intentional: list | None = None, checked: list | None = None,
-           bindings: list | None = None) -> dict:
-    """Check saved state, not a claim that a plan was executed. `bindings`는 결속 검토의 판정
-    목록이다(`apply_binding_decisions`) — 군집 검토와 함께 한 묶음으로 낸다."""
-    if outcome not in {"complete", "deferred"} or not isinstance(reason, str) or not reason.strip():
-        raise ValueError("organization outcome and concrete reason required")
-    intentional = [] if intentional is None else intentional
+CHANGED = "body or range boundary changed, or node no longer available"
+
+
+def _retain_current(state, current):
+    """Only retire evidence for nodes actually inspected here. A move preserves identity."""
+    here = {n["id"] for n in current["nodes"]}
+    live = {u["unit"] for u in current["units"]}
+    for bucket in ("coverage", "handoff"):
+        for unit in list(state[bucket]):
+            if unit.split(":", 1)[0] in here and unit not in live:
+                del state[bucket][unit]
+    refs = {_link_key(r) for r in current["references"] if r["relation"] == "Link"}
+    state["intentional"] = [i for i in state["intentional"] if i["id"] not in here or _link_key(i) in refs]
+    return refs
+
+
+def review(vault: Vault, ticket: str, *, checked=None, intentional=None, memo="", bindings=None,
+           **legacy) -> dict:
     checked = [] if checked is None else checked
-    if (not isinstance(checked, list) or len(checked) > REVIEW_UNITS or any(
-            not isinstance(i, dict) or set(i) != {"unit", "reason"} or
-            not all(isinstance(v, str) and v.strip() for v in i.values()) for i in checked)
-            or len({i["unit"] for i in checked}) != len(checked)):
-        raise ValueError("checked must contain at most three distinct units and their claim/conditions assessment")
-    if not isinstance(intentional, list) or any(
-            not isinstance(i, dict) or set(i) != {"id", "relation", "ref", "reason"} or
-            i["relation"] != "Link" or not all(isinstance(v, str) and v.strip() for v in i.values())
-            for i in intentional):
-        raise ValueError("only individual exploratory/source Links may have an explicit retention reason")
+    intentional = [] if intentional is None else intentional
+    bindings = [] if bindings is None else bindings
+    if legacy.keys() - {"outcome", "after", "reason"}:
+        raise ValueError("unexpected organization fields")
+    if not isinstance(memo, str) or not all(isinstance(x, list) for x in (checked, intentional, bindings)):
+        raise ValueError("expected lists of decisions and a text memo")
     with core.mutation_lock(vault):
         state = load_state(vault)
-        selected = state["plans"].get(key)
-        if not selected or selected["scope"] != scope:
-            raise ValueError("organization review has no selected scope snapshot")
-        current = snapshot(vault, scope)
-        allowed = {u["unit"] for u in selected.get("review_units", [])}
+        selected = _assignment(state, ticket)
+        scope = selected["scope"]
+        idx = _index(vault)
+        current = snapshot(vault, scope, idx, state=state)
+        _retire_arrived_moves(vault, state, idx)
+        _track(vault, state, idx, current["nodes"])
+        refs = _retain_current(state, current)
         live = {u["unit"] for u in current["units"]}
-        skipped = [i["unit"] for i in checked if i["unit"] not in allowed & live]
-        if skipped and outcome == "complete":
-            raise ValueError("unselected or changed review unit; inspect a fresh plan")
-        # 구간 키가 본문을 묶으므로, 바뀌지 않은 구간의 판단은 그 뒤 scope가 바뀌어도(이
-        # 검토자의 쓰기 포함) 보류 진척으로 남긴다. 바뀌었거나 고르지 않은 구간은 기록하지
-        # 않고 돌려준다. 완료만 판독한 snapshot과 모든 구간을 요구한다(아래).
-        checked = [i for i in checked if i["unit"] not in skipped]
-        coverage = state.setdefault("coverage", {}).setdefault(scope, {})
+        if checked and not live.issuperset(selected["review_units"]):
+            live.update(_live(vault, idx, selected))
+        skipped, accepted = [], []
         for item in checked:
-            coverage[item["unit"]] = {"reason": item["reason"].strip(), "at": core.now_kst()}
-        state["coverage"][scope] = {k: v for k, v in coverage.items() if k in live}
-        if outcome == "complete":
-            if after != current["snapshot"]:
-                raise ValueError("organization changed after inspection; pending")
-            old_ids = {n["id"] for n in selected["nodes"]}
-            if not old_ids <= {n["id"] for n in current["nodes"]}:
-                raise ValueError("selected knowledge disappeared or crossed Scope; pending")
-            if _bodiless(current):
-                raise ValueError("knowledge body is empty; pending")
-            available = {_ref_key(i) for i in current["references"]}
-            if any(_ref_key(i) not in available for i in intentional):
-                raise ValueError("intentional Link is not a current review item")
-            if current["issues"] or current["pending_moves"] or _unresolved(current, intentional):
-                raise ValueError("reference or local hub wiring remains unfinished")
-            if _remaining(current, state):
-                raise ValueError("unreviewed content remains; checkpoint checked units as deferred")
-        row = {"key": key, "scope": scope, "outcome": outcome, "reason": reason.strip(),
-               "after": current["snapshot"], "intentional": intentional, "checked": checked,
-               "remaining_units": len(_remaining(current, state)), "at": core.now_kst()}
-        if skipped:
-            row["skipped"] = skipped
-        state["reviews"][scope] = row
-        if outcome == "complete":
-            state["moves"] = {k: m for k, m in state.get("moves", {}).items()
-                              if any(Path(i["from"]).parts[:2] != scope_path(vault, scope).relative_to(vault.root).parts
-                                     for i in m["items"])}
-        # 계획 뒤 바뀌거나 새로 생긴 노드는 이 검토자가 고친 것이다 — 그 구간은 자기
-        # 정정을 스스로 검토하지 않도록 냉각 시간 동안 다른 검토자에게 넘긴다(넘김).
-        planned = {n["id"]: n["hash"] for n in selected["nodes"]}
-        edited = {n["id"] for n in current["nodes"] if planned.get(n["id"]) != n["hash"]}
-        covered = state["coverage"][scope]
-        handoff = {u: at for u, at in state.get("handoff", {}).get(scope, {}).items()
-                   if u in live and u not in covered}
-        now = time.time()
-        for u in current["units"]:
-            if u["id"] in edited and u["unit"] not in covered:
-                handoff.setdefault(u["unit"], now)
-        state.setdefault("handoff", {})[scope] = handoff
+            unit = item.get("unit") if isinstance(item, dict) else None
+            if unit not in selected["review_units"]:
+                skipped.append(dict(unit=unit, reason="outside this assignment"))
+            elif unit not in live:
+                skipped.append(dict(unit=unit, reason=CHANGED))
+            elif not isinstance(item.get("reason"), str) or not item["reason"].strip():
+                skipped.append(dict(unit=unit, reason="assessment required"))
+            elif unit not in state["coverage"]:
+                state["coverage"][unit] = dict(reason=item["reason"].strip(), at=core.now_kst())
+                state["handoff"].pop(unit, None)
+                accepted.append(item)
+        kept = {_link_key(i) for i in state["intentional"]}
+        for item in intentional:
+            if (not isinstance(item, dict) or any(not isinstance(item.get(k), str) or not item[k].strip()
+                    for k in ("id", "relation", "ref", "resolution", "reason")) or _link_key(item) not in refs):
+                skipped.append(dict(link=item, reason="current unresolved Link, resolution and reason required"))
+            elif _link_key(item) not in kept:
+                state["intentional"].append({k: item[k] for k in ("id", "relation", "ref", "resolution", "reason")})
+                kept.add(_link_key(item))
+        work = state["plans"][scope]
+        if work["key"] == selected["key"]:
+            if memo.strip() and memo.strip() not in work["memos"]:
+                work["memos"].append(memo.strip())
+            new = {u["unit"] for u in current["units"]}.difference(selected["base_units"], state["coverage"])
+            now = time.time()
+            for unit in new:
+                state["handoff"].setdefault(unit, now)
+        if "accepted" in selected:
+            selected["accepted"] = True
+        result = _evaluate(current, state, missing(vault, idx, state).get(scope, []))
+        if work["key"] == selected["key"] and result["status"] in {"resolved", "complete"}:
+            work["closed"] = True
+        row = dict(key=selected["key"], scope=scope, status=result["status"], checked=accepted,
+                   skipped=skipped, remaining_units=result["coverage"]["remaining"],
+                   missing_ids=result["missing_ids"])
+        if legacy:
+            row["notes"] = ["Ignored legacy fields: " + ", ".join(sorted(legacy))]
         if bindings:
-            # 결속 기록은 검토 저장 **앞에** — 대장 쓰기가 실패하면 검토도 남지 않는다(#191 리뷰)
             row["bindings"] = apply_binding_decisions(vault, bindings, state)
+            skipped.extend(i for i in row["bindings"] if "skipped" in i)
         _save(vault, state)
         return row
 
 
-def status(vault: Vault, job: dict, idx=None) -> dict:
-    # 이 key의 검토 행을 요구한다 — 그래야 작업자가 쓰기로 신호를 다 없앤 실행에서도 결과 묶음(결속 판정
-    # 포함)이 적용된다(`growth_reviews.needs_review`). 다른 경로로 신호가 사라진 작업은 그 실행에서만
-    # pending이고, 신호가 없으니 `pending()`이 다시 고르지 않는다.
+def _problems(job):
+    """Identities of non-range work, independent of titles and reference resolution."""
+    ids = {n["name"]: n["id"] for n in job["nodes"]}
+    items = {("empty", n["id"]) for n in job["nodes"] if not n["hub"] and not n["has_body"]}
+    items.update(("ref", r["id"], r["relation"], r["ref"]) for r in job["references"])
+    for c in job["issues"]:
+        if not c["hub"]:
+            items.add(("folder", c["path"]))
+        else:
+            for kind in ("missing_links", "branch_bypass"):
+                items.update((kind, ids[c["hub"]], ids[name]) for name in c[kind])
+    return items
+
+
+def status(vault: Vault, job: dict, idx=None, *, manifest=None) -> dict:
+    """Compare only work offered in this run. Disappeared nodes are neutral."""
     idx = _index(vault) if idx is None else idx
-    current = snapshot(vault, job["scope"], idx)
     state = load_state(vault)
-    row = state["reviews"].get(job["scope"], {})
-    good = row.get("key") == job["key"] and _complete(job["scope"], state, current, _lost(state, current, idx))
-    remaining = {u["unit"] for u in _remaining(current, state)}
-    # 구간의 키는 본문을 묶는다 — 맡긴 구간이 남은 것에 없으면 확인했거나 고친 것이다. 지금 상태를 본 검토가
-    # 기록됐을 때만 센다: 고치기만 하고 결과를 내지 않으면 고친 구간이 다음 검토자에게 넘어가지 않는다.
-    # 미완료 작업은 key를 이어 쓰므로 key만으로는 앞 실행의 기록과 가리지 못한다.
-    recorded = row.get("key") == job["key"] and row.get("after") == current["snapshot"]
-    settled = [u for u in job["review_units"] if recorded and u["unit"] not in remaining]
-    return {"key": job["key"], "scope": job["scope"],
-            "status": "complete" if good else "pending", "snapshot": current["snapshot"],
-            "remaining_units": len(remaining), "settled_units": len(settled)}
+    scope, key = job["scope"], job["key"]
+    selected = state["assignments"].get(auto_ticket(manifest, key) if manifest else job.get("ticket"))
+    if scope not in review_scopes(vault, idx, state):
+        return dict(key=key, scope=scope, status="resolved", progress=False, outstanding=False, unhanded=False)
+    current = snapshot(vault, scope, idx, state=state)
+    result = _evaluate(current, state, missing(vault, idx, state).get(scope, []))
+    current.update(result)
+    here = {n["id"] for n in current["nodes"]}
+    folders = {c["path"] for c in current["clusters"]}
+    before = {item for item in _problems(job)
+              if (item[1] in folders if item[0] == "folder" else item[1] in here)
+              and (item[0] not in {"missing_links", "branch_bypass"} or item[2] in here)}
+    after = _problems(current)
+    outstanding, settled = bool(before & after), bool(before - after)
+    pending_moves = {(m["key"], i["id"]) for m in current["pending_moves"] for i in m["remaining"]}
+    for move in job["pending_moves"]:
+        for item in move["remaining"]:
+            hit = idx.by_id.get(item["id"])
+            if hit and core.posix_rel(hit[0], vault.root) == item["to"]:
+                settled = True
+            elif (move["key"], item["id"]) in pending_moves:
+                outstanding = True
+    units = {u["unit"] for u in current["units"]}
+    new = units.difference(job.get("base_units", (selected or {}).get("base_units", ())),
+                           state["coverage"], state["handoff"])
+    changed = {u.split(":", 1)[0] for u in new}
+    unhanded = False
+    count = 0
+    for u in job["review_units"]:
+        if u["id"] not in here:
+            continue
+        unit = u["unit"]
+        if unit not in units and u["id"] in changed:
+            unhanded = outstanding = True
+        elif unit not in units or unit in state["coverage"] or (
+                unit in state["handoff"] and time.time() - state["handoff"][unit] < HANDOFF_SECONDS):
+            count += 1
+        else:
+            outstanding = True
+    accepted = bool(selected and selected.get("accepted"))
+    return dict(key=key, scope=scope, status=result["status"], outstanding=outstanding,
+                progress=accepted and (settled or count > 0), unhanded=unhanded,
+                remaining_units=result["coverage"]["remaining"], settled_units=count)
 
 
 def readout(jobs: list[dict]) -> list[dict]:
@@ -645,25 +719,21 @@ def readout(jobs: list[dict]) -> list[dict]:
     for job in jobs:
         selected = {u["id"] for u in job.get("review_units", [])}
         nodes = [n for n in job["nodes"] if n["id"] in selected or n["hub"]]
-        result.append({**job, "nodes": nodes, "other_nodes": len(job["nodes"]) - len(nodes)})
+        result.append({**{k: v for k, v in job.items() if k != "base_units"}, "nodes": nodes, "other_nodes": len(job["nodes"]) - len(nodes)})
     return result
 
 
 def guidance(*, cli: bool = True) -> str:
-    """The whole rule text — growth prompts (`cli=False`) and `plan` (`cli=True`) carry it; hooks carry `HOOK_GUIDANCE`."""
+    refresh = ("Use organization plan --preview --ticket T to locate your original ranges. "
+               if cli else "Omit any range you cannot verify in the current text. ")
     return ("Saving content and completing the reference and organization review are separate steps. First "
             "inspect the summaries, sizes, and reference lists for the selected clusters below. Review only "
             "the segments in review_units (up to 3 segments of at most 4000 characters each). Read each "
             "with read_node(name=id, view=view). If the returned view_hash differs from the segment's "
-            "expect_view_hash, verify the range in a new plan before reading it again. The sha256 in unit "
-            "identifies the segment's content. Do not compare it with view_hash. The segments cover parts "
-            "of long nodes (organization_advice). You are not reviewing the entire cluster. If a condition "
-            "or source falls outside the segment, retrieve only the segment containing the evidence you "
-            "need. Start with the questions and evidence requested in the previous deferred entry. If you "
-            "cannot reach a decision within budget, leave that segment out of checked and put the sections "
-            "and questions you still need in deferred. Avoid repeatedly reading long bodies in full. If "
-            "previous_deferral.snapshot_changed is true, check the current content of the target ID before "
-            "deciding. The earlier judgment no longer counts toward completion. "
+            "expect_view_hash, recheck before reporting it. " + refresh +
+            "The sha256 in unit identifies segment content. Do not compare it with view_hash. "
+            "Review these ranges, not the entire cluster. Retrieve only additional evidence you need. "
+            "Check memos against current files. Some questions may already be resolved. "
             + node_checks.CLAIM_GUIDANCE +
             "This review also handles hub splits (Bylaws §3(7)). hub_tree lists the hubs in the scope and "
             "the number of nodes directly under each hub. Use the content to decide whether to keep the "
@@ -677,7 +747,7 @@ def guidance(*, cli: bool = True) -> str:
             "existing conclusions in place without appending a progress log each time. Cite the "
             "repository's documentation for instructions on running its code. If you cannot resolve "
             "something within budget, leave it intact and pending. Put the next node ID, section, and "
-            "question in deferred. Move nodes as needed within the same top-level cluster and report the "
+            "question in memo. Move nodes as needed within the same top-level cluster and report the "
             "changes. Respect protected regions, and top-level boundaries. Store lasting conclusions in "
             "nodes. Treat transcripts and repository documents as source material. Never promote raw "
             "Markdown to a knowledge node or hub. Cite external repository documents by verified URL and "
@@ -687,98 +757,31 @@ def guidance(*, cli: bool = True) -> str:
             "members, then update both sides of hub_links. When creating or editing a hub, use summary (up "
             "to 80 characters) to show how the child topics relate. Avoid generic phrases such as 'subcluster' "
             "or 'cluster overview'. If interrupted, first locate the same node by ID, then resume the "
-            "remaining work. A job with missing_ids cannot be marked complete. Submit the segments you "
-            "assessed as deferred. "
-            + ("Before marking a job complete, run organization plan --scope <scope> --preview to read the "
-               "latest snapshot. " if cli else "")
-            + ("For each reviewed segment, record its claim, the conditions under which it applies, and "
-               "the reason for splitting or keeping it in checked=[{unit,reason}]. Each checked entry is "
-               "bound to the current text of its selected segment. At review time, segments of nodes "
-               "created or edited since the plan are handed off to another reviewer and excluded from "
-               "plans for 12 hours (coverage.handoff). This lets another reviewer check your corrections. "
-               "If coverage.remaining exceeds the number of checked entries in this review, save your "
-               "partial progress as deferred. List exploratory question Links to keep in "
-               "intentional=[{id,relation:Link,ref,reason}]. ")
-            + ("Send the originally selected key, the latest after=snapshot, scope, "
-               "outcome=complete|deferred, reason, checked, and intentional to organization review as JSON "
-               "on stdin. "
-               if cli else "")
-            + ("If no tidying is needed, record why the current structure fits. If work remains, leave the "
-               "review deferred."))
+            "remaining work. Report checked=[{unit,reason}] with each claim, its conditions, and your "
+            "decision. Leave unread or changed units out. Send a receipt even after edits so that new "
+            "ranges pass to the next reviewer after 12 hours. List kept exploratory Links in "
+            "intentional=[{id,relation:Link,ref,resolution,reason}] using the observed resolution. "
+            "Leave an optional memo for the next reviewer. "
+            + ("Send ticket, checked, intentional, memo and optional bindings as JSON on stdin to "
+               "organization review. Keep the original ticket when retrying. For binding_review use "
+               "{project,scope,bind_rid,action:keep|unbind|primary,reason} with the observed bind_rids[scope]."
+               if cli else ""))
 
 
 def prompt(vault: Vault, jobs: list[dict], *, inventory: bool = True) -> str:
     if not jobs:
         return ""
-    head = "\n[osk reference and organization review]\n" + guidance(cli=inventory) + "\n"
     if inventory:
-        return (head + "Execution command prefix: " + core.cli_command(vault, "organization") + "\n"
-                + json.dumps(readout(jobs), ensure_ascii=False))
-    return head + "The list is in organization_jobs below.\n"
-
-
-# 훅에 싣는 몫 — 착수와 완료의 조건, 판정이 결속되는 값. 나머지 규칙과 군집·노드 목록은
-# 작업 직전에 `plan`이 준다(2026-09-27 독립 검토: 규칙은 문서가 아니라 쓰는 순간에).
-HOOK_GUIDANCE = (
-    "Saving content and completing the reference and organization review are separate steps. Review only "
-    "the segments listed in review_units below. They cover parts of long nodes, not whole clusters. Read "
-    "them with `read_node(name=id, view=view)` and determine whether their claims and conditions of "
-    "applicability are still valid. If the returned view_hash differs from the segment's expect_view_hash, "
-    "the body has changed since selection. Check the segment's bounds in a fresh plan before reading it "
-    "again. The unit's sha256 identifies the segment content and is not the hash to compare. If "
-    "previous_deferral.snapshot_changed is true, check the current content without carrying over the "
-    "earlier judgment. Correct errors in place, preserve the judgments and sources from before and after "
-    "the correction, and leave the edited segment for the next review. Do not delete or mark complete "
-    "anything you could not assess. Preserve protected regions, and top-level boundaries. Do not promote "
-    "raw material to nodes or hubs. This review also handles hub splits (Bylaws §3(7)). hub_tree lists the "
-    "hubs for the selected scope and the number of nodes directly under each hub. Use the content to decide "
-    "whether to keep the current structure, consolidate existing entry points, or split the hub. A node "
-    "count alone is insufficient grounds for a split. When creating or editing a hub, summarize how its "
-    "specific subtopics relate instead of boilerplate. Before submitting, read the latest snapshot with prefix + `plan "
-    "--scope <scope> --preview` and put it in after. If coverage.remaining exceeds the number of checked "
-    "entries, submit outcome=deferred and record the next target (node ID, section, and question) in "
-    "reason. Send {key, after, scope, outcome: complete|deferred, reason, checked: [{unit, reason}], "
-    "intentional: [{id, relation: Link, ref, reason}]} as JSON on stdin to prefix + `review`. If "
-    "interrupted, resume by reading the plan again with the same key. The full rules are in the plan "
-    "response's guidance.")
-_FLAGGED = (" Use actual evidence to resolve any problems listed in references or issues. In intentional, "
-            "keep only Link entries for exploratory questions and give each its own reason. This exception "
-            "cannot resolve an outstanding PE entry.")
-_LIST_CAP = 10
-HUB_TREE_CAP = 3000
-
-
-def hook_readout(job: dict) -> dict:
-    """훅에 싣는 계획 — 판정이 결속되는 값과 채워진 목록만, 필드 이름은 `plan`과 같다."""
-    out = {k: job[k] for k in ("scope", "key", "snapshot", "coverage", "hub_tree") if k in job}
-    # 구간의 view는 선택 당시 파일의 위치다. read_node의 view_hash와 맞춰 볼 expect_view_hash는
-    # 남긴다 — 없으면 다른 세션의 삽입으로 밀린 구간을 읽고도 제출이 통과한다.
-    out["review_units"] = [{k: u[k] for k in ("unit", "id", "name", "view", "chars", "expect_view_hash")
-                            if k in u} for u in job.get("review_units", [])]
-    prior = job.get("previous_deferral")
-    if prior:
-        out["previous_deferral"] = {k: prior[k] for k in ("snapshot_changed", "at", "reason") if k in prior}
-    broken = [c for c in job.get("clusters", []) if c.get("missing_links") or c.get("branch_bypass")]
-    obs_nodes = [{"id": n["id"], "name": n["name"],
-                  "signals": n["observation_advice"]["signals"],
-                  "obs_lines": n["observation_advice"]["obs_lines"]}
-                 for n in job.get("nodes", []) if "observation_advice" in n]
-    for name, items in (("issues", job.get("issues")), ("references", job.get("references")),
-                        ("pending_moves", job.get("pending_moves")), ("missing_ids", job.get("missing_ids")),
-                        ("clusters", broken), ("observation_nodes", obs_nodes)):
-        if items:
-            out[name] = items[:_LIST_CAP]
-            if len(items) > _LIST_CAP:
-                out[name + "_total"] = len(items)
-    return out
+        return "\n" + hook_prompt(vault, jobs)
+    return "\n[osk reference and organization review]\n" + guidance(cli=False) + "\n"
 
 
 BINDING_LIMIT = 3       # 결속 검토 임계 — 시행령 §3 10항(기계 상한이 아니라 검토 임계)
 
 
 def bindings_audit(vault: Vault, project: str | None = None) -> list[dict]:
-    """프로젝트 결속의 검토 대상(시행령 §3 10항 · Mechanism §9-4 3항) — 결속이 셋을 넘거나, 지난
-    검토 뒤 늘어났거나, 주된 scope가 없거나, 없는 scope(개명·삭제)에 결속된 프로젝트. `project`를
+    """프로젝트 결속의 검토 대상(시행령 §3 10항 · Mechanism §9-4 3항) — 결속이 셋을 넘거나,
+    검토하지 않은 연결이 있거나, 주된 scope가 없거나, 없는 scope(개명·삭제)에 결속된 프로젝트. `project`를
     주면 그 프로젝트만 본다. 판정은 라우팅 대장에서 다시 계산하고, '지난 검토'는 이 기기의 조직 검토
     상태가 기억한다."""
     try:
@@ -791,25 +794,25 @@ def bindings_audit(vault: Vault, project: str | None = None) -> list[dict]:
     if project is not None:
         keys = [k for k in keys if k == (routing.canonical_session(vault, project, recs) or project)]
     try:
-        seen = load_state(vault).get("bindings_seen", {})
+        seen = load_state(vault).get("reviewed_bindings", {})
     except ValueError:
         seen = {}
     names, out = set(placement.scope_names(vault)), []
     for key in keys:
-        b = routing.bindings(vault, key, recs)
+        b = routing.bindings(vault, key, recs, with_ids=True)
         if not b["scopes"]:
             continue
         flags = []
         if len(b["scopes"]) > BINDING_LIMIT:
             flags.append("over_limit")
-        if key in seen and len(b["scopes"]) > seen[key]:
+        if set(b["bind_rids"].values()) - set(seen.get(key, [b["bind_rids"].get(b["primary"])])):
             flags.append("grew")
         if b["primary"] is None:
             flags.append("undetermined" if b["undetermined"] else "no_primary")
         if any(s not in names for s in b["scopes"]):
             flags.append("missing_scope")
         if flags:
-            out.append({"project": key, "scopes": b["scopes"], "primary": b["primary"], "flags": flags})
+            out.append({"project": key, **b, "flags": flags})
     return out
 
 
@@ -820,75 +823,82 @@ def bindings_prompt(vault: Vault, project: str | None = None) -> str:
     if not items:
         return ""
     head = " · ".join(f"{i['project']} · scope bindings: {len(i['scopes'])} ({', '.join(i['flags'])})" for i in items)
-    return (f"[osk project binding review — {head}]\nEach project listed here has more than three bindings, "
-            "has gained bindings, lacks a primary scope, or is bound to a missing scope (Bylaws §3(10)). "
-            "Remove bindings to missing scopes (`missing_scope`). For each project, choose whether to keep "
-            "the binding, move the nodes and then unbind, propose a scope split with the user's permission, "
-            "or set a primary scope. Set the primary scope only after confirming that the project's own "
-            "activity belongs there. Submit decisions in bindings([{project, scope, action: "
-            "keep|unbind|primary, reason}]) via prefix + `review`, or record them with the `routing` "
-            "command.\n"
-            + json.dumps(items, ensure_ascii=False))
+    commands = [core.cli_command(vault, "routing", "keep", "--project", i["project"], "--scope", scope,
+                                 "--bind-rid", rid, "--reason", "<reason>")
+                for i in items for scope, rid in i["bind_rids"].items()]
+    return (f"[osk project binding review — {head}]\n"
+            "Check each binding. Keep it, move nodes then unbind, propose a split with permission, or "
+            "set a primary scope if empty and confirmed. For organization review use bindings entries "
+            "{project, scope, bind_rid, action: keep|unbind|primary, reason}. Keep the original ID on retry. "
+            "For standalone review replace keep with unbind to remove a binding.\n"
+            + json.dumps(items, ensure_ascii=False) + "\n" + "\n".join(commands))
 
 
-def apply_binding_decisions(vault: Vault, decisions: list | None, state: dict | None = None) -> list[dict]:
-    """조직 검토가 낸 결속 판정을 적용한다 — `keep`은 지금 결속 수를 '지난 검토'로 기억하고, `unbind`는
-    집합에서 빼며, `primary`는 주된 scope를 지정한다. 호출자가 변경 잠금을 쥔다. 묶음을 먼저 검증해
-    하나라도 틀리면(없는 scope의 지정) 아무것도 적지 않는다. 적용은 **멱등**이다 — 이미 뺀 scope와 이미 주된
-    scope는 다시 적지 않으므로, 중간에 실패한 묶음은 같은 묶음의 재시도가 남은 판정부터 잇는다(기록은
-    append-only라 되돌릴 수 없고, 되돌릴 필요도 없다). 없는 scope의 해제는 받는다 — 개명·삭제된 scope를
-    결속에서 빼는 길이고, 결속에 없으면 적지 않으므로 재시도도 멱등이다. `state`를 받으면 그 상태에
-    적고 저장은 호출자가 한다."""
-    if not decisions:
-        return []
-    if not isinstance(decisions, list) or any(
-            not isinstance(d, dict) or not {"project", "action", "reason"} <= set(d)
-            or d["action"] not in ("keep", "unbind", "primary")
-            or not all(isinstance(d.get(k), str) and d[k].strip() for k in ("project", "reason"))
-            or (d["action"] != "keep" and not (isinstance(d.get("scope"), str) and d["scope"].strip()))
-            for d in decisions):
-        raise ValueError("bindings decisions are [{project, action: keep|unbind|primary, scope?, reason}]")
-    scopes = placement.scope_names(vault)
-    for d in decisions:
-        if d["action"] == "primary" and d["scope"].strip() not in scopes:
-            raise ValueError(f"{d['action']} names a scope that does not exist: {d['scope'].strip()}")
+def _apply_binding(vault, project, decision):
+    scope, action = decision["scope"], decision["action"]
+
+    def check(rows):
+        current = routing.bindings(vault, project, rows, with_ids=True)
+        if (current["bind_rids"].get(scope) != decision["bind_rid"]
+                or (action == "primary" and (current["primary"] or current["undetermined"]
+                                             or scope not in placement.scope_names(vault)))):
+            raise WriteError("Binding changed or primary unavailable", changed=True)
+
+    if action == "keep":
+        check(core.ledger_read(vault.routing))
+        return decision["bind_rid"]
+    append = routing.unbind_session if action == "unbind" else routing.bind_session
+    row = append(vault, project, scope, decision["reason"], expect=check)
+    return row["rid"] if action == "primary" else None
+
+
+def apply_binding_decisions(vault: Vault, decisions: list, state: dict | None = None) -> list[dict]:
+    """Check the observed connection under the routing ledger lock, without changing its schema."""
     own = state is None
-    state = load_state(vault) if own else state
-    seen = state.setdefault("bindings_seen", {})
-    applied = []
+    if own:
+        state = load_state(vault)
+    rows = core.ledger_read(vault.routing)
+    groups, results = {}, []
     for d in decisions:
-        project, action = routing.canonical_session(vault, d["project"].strip()), d["action"]   # 별칭은 정본 키로
-        current = routing.bindings(vault, project)
-        if action == "unbind" and d["scope"].strip() in current["scopes"]:
-            routing.unbind_session(vault, project, d["scope"].strip(), d["reason"].strip())
-        elif action == "primary" and current["primary"] != d["scope"].strip():
-            routing.set_primary(vault, project, d["scope"].strip(), d["reason"].strip())
-        seen[project] = len(routing.bindings(vault, project)["scopes"])
-        applied.append({"project": project, "action": action, "scope": d.get("scope")})
+        if (not isinstance(d, dict) or d.get("action") not in ("keep", "primary", "unbind")
+                or any(not isinstance(d.get(k), str) or not d[k].strip()
+                       for k in ("project", "scope", "bind_rid", "reason"))):
+            results.append({"decision": d, "skipped": "project, scope, bind_rid, action and reason required"})
+            continue
+        project = routing.canonical_session(vault, d["project"].strip(), rows)
+        groups.setdefault(project, []).append(d)
+    for project, group in groups.items():
+        if (len({(d["scope"], d["action"]) for d in group}) > len({d["scope"] for d in group})
+                or len({d["scope"] for d in group if d["action"] == "primary"}) > 1):
+            results.append(dict(project=project, skipped="conflicting binding decisions"))
+            continue
+        initial = routing.bindings(vault, project, rows, with_ids=True)
+        seen = set(state["reviewed_bindings"].get(project, [initial["bind_rids"].get(initial["primary"])]))
+        for d in sorted(group, key=lambda item: item["action"] != "unbind"):
+            item = dict(project=project, scope=d["scope"], action=d["action"])
+            try:
+                rid = _apply_binding(vault, project, d)
+                if rid:
+                    seen.add(rid)
+            except WriteError as exc:
+                if not exc.extra.get("changed"):
+                    raise
+                item["skipped"] = str(exc)
+            results.append(item)
+        current = routing.bindings(vault, project, core.ledger_read(vault.routing), with_ids=True)
+        state["reviewed_bindings"][project] = sorted(seen.intersection(current["bind_rids"].values()))
+        for item in results:
+            if item.get("project") == project and "skipped" in item:
+                item["current"] = current
     if own:
         _save(vault, state)
-    return applied
+    return results
 
 
-def hook_prompt(vault: Vault, jobs: list[dict], shown_tree: str = "") -> str:
-    """조직 검토의 훅 블록. 빈 목록이면 빈 문자열이다. `shown_tree`는 같은 주입의 대화 검토
-    블록이 이미 실은 허브 트리다 — 같은 트리는 한 번만 싣는다(#275)."""
-    if not jobs:
-        return ""
-    head = " · ".join(f"scope {j['scope']} ({j['coverage']['remaining']}/{j['coverage']['total']} segments left)"
-                      for j in jobs)
-    flagged = any(j.get("references") or j.get("issues") for j in jobs)
-    readouts = [hook_readout(j) for j in jobs]
-    for r in readouts:
-        if shown_tree and r.get("hub_tree") == shown_tree:
-            r["hub_tree"] = "Same as the hub tree in the conversation review above"
-    return (f"[osk reference and organization review — {head}]\n" + HOOK_GUIDANCE + (_FLAGGED if flagged else "") + "\n"
-            + "Execution command prefix: " + core.cli_command(vault, "organization") + "\n"
-            + json.dumps(readouts, ensure_ascii=False))
-
-
-def hook_mark(jobs: list[dict]) -> str:
-    """훅 블록이 같은지 가리는 지문 — 싣는 내용(`hook_readout`) 그대로를 잰다(#275). 제출로 구간이
-    바뀌거나, scope 밖 대상이 바뀌어 참조 오류가 새로 생기면 다시 전문을 싣는다."""
-    return core.sha256_bytes(json.dumps([hook_readout(j) for j in jobs], ensure_ascii=False,
-                                        sort_keys=True).encode("utf-8"))
+def hook_prompt(vault: Vault, jobs: list[dict]) -> str:
+    return "\n".join(
+        f"[osk reference and organization review — scope {j['scope']} "
+        f"({j['coverage']['remaining']}/{j['coverage']['total']} segments left, "
+        f"{len(j.get('missing_ids', []))} missing). Start with "
+        f"`{core.cli_command(vault, 'organization', 'plan', '--scope', j['scope'])}`]"
+        for j in jobs)

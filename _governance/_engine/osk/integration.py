@@ -899,7 +899,7 @@ def prompt(vault: Vault, harness: str, conversation_id: str, *, include_organiza
     jobs = []
     try:
         with core.mutation_lock(vault):
-            jobs = (organization.pending(vault, scopes, limit=1, record=True)
+            jobs = (organization.pending(vault, scopes, limit=1)
                     if scopes and include_organization else [])
     except (OSError, ValueError, write.WriteError) as exc:
         text += (f"Reference and organization review is pending: {exc}. Continue with the conversation "
