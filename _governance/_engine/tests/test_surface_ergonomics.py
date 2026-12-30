@@ -28,6 +28,7 @@ os.environ["OSK_VAULT_ROOT"] = str(ROOT)
 os.environ["OSK_UPDATE_CHECK"] = "0"
 sys.path.insert(0, str(ENGINE))
 
+import fixed_engine  # noqa: E402,F401
 from osk import (contract, conversation_capture, conversation_cite, conversation_state,  # noqa: E402
                  distillation, growth, raw, validate, write)
 from osk.vault import Vault  # noqa: E402

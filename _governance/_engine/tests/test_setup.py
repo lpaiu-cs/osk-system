@@ -66,6 +66,7 @@ root = VAULT.root
 validate.make_mini_vault(VAULT, root)
 subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True, capture_output=True)
 home = Path.home()
+harness.codex._MAC_CODEX = home / 'ChatGPT.app' / 'codex'
 claude_home = Path(os.environ['CLAUDE_CONFIG_DIR'])
 codex_home = Path(os.environ['CODEX_HOME'])
 for folder in (claude_home, codex_home):
@@ -432,7 +433,7 @@ assert codex_hooks['SessionStart'][0]['hooks'][0]['statusMessage'].startswith('o
 matcher = codex_hooks['SessionStart'][0]['matcher']
 assert matcher == 'startup|resume|clear|compact|fork', codex_hooks
 assert 'fork' in harness.get('codex').fires_on('start', matcher)
-assert 'fork' not in harness.get('claude').fires_on('start', None)
+assert any(g.get('matcher') == matcher for g in kept['hooks']['SessionStart']), 'Claude forks need Start too'
 added = [c for c in calls() if c[1:3] == ['mcp', 'add']]
 assert [c[0] for c in added] == ['claude', 'codex'], calls()
 assert all(c[-4:] == [vpy.as_posix(), server.as_posix(), '--harness', c[0]] for c in added), added
@@ -810,6 +811,32 @@ rep, code = S.run(VAULT, only=['claude'], apply=True, uninstall=True)
 assert code == 2 and apps.read(VAULT) == ['claude'], rep
 rep, code = S.run(VAULT, only=['claude'], apply=True, uninstall=True)
 assert code == 0 and apps.read(VAULT) == [], rep
+''')
+
+    @unittest.skipIf(os.name == 'nt', 'shutil.which finds codex.cmd only while sys.platform is win32')
+    def test_macos_desktop_prefers_its_bundle_only_for_new_desktop_settings(self):
+        self.check_case(r'''
+from osk import response_growth
+fake_clis()
+baseline()
+desktop = ['codex-desktop']
+def cli(apps):
+    return S.plan(VAULT, apps)['fork']['entries']['codex']['path']
+with mock.patch.object(S.sys, 'platform', 'darwin'):
+    fallback = cli(desktop)
+    harness.codex._MAC_CODEX.parent.mkdir()
+    harness.codex._MAC_CODEX.write_bytes(b'')
+    harness.codex._MAC_CODEX.chmod(0o755)
+    assert fallback and fallback != str(harness.codex._MAC_CODEX)
+    assert cli(desktop) == str(harness.codex._MAC_CODEX)
+    assert cli(['codex-cli']) == cli(desktop + ['codex-cli']) == fallback
+    plan = S.plan(VAULT, desktop)['fork']
+    assert S._write_fork(VAULT, plan, False, 'test')['ok']
+    path = response_growth.config_path(VAULT)
+    assert read(path)['codex'] == str(harness.codex._MAC_CODEX)
+    for value in (fallback, None, False):
+        path.write_text(json.dumps({'codex':value}))
+        assert cli(desktop) == value
 ''')
 
     def test_desktop_and_cli_share_explicit_fork_choices(self):
@@ -1716,7 +1743,8 @@ argv = rep['schedule']['command']['argv']
 assert code == 0 and rep['schedule']['command']['action'] == 'add' and not Fake.rows, rep
 assert argv[1] == '-p' and argv[argv.index('--permission-mode') + 1] == 'dontAsk', argv
 assert argv[argv.index('--allowedTools') + 1] == 'mcp__osk-system' and '--strict-mcp-config' in argv, argv
-assert json.loads(argv[argv.index('--settings') + 1]) == {'forceLoginMethod': 'claudeai'}, argv
+assert json.loads(argv[argv.index('--settings') + 1]) == {
+    'forceLoginMethod': 'claudeai', 'maxEffortLevel': 'xhigh'}, argv
 assert argv[argv.index('--tools') + 1] == '', argv          # no built-in tool, whatever settings allow
 assert harness.get('claude').subscription_only(argv), argv  # the runner applies the fork's credentials
 server_entry = json.loads(argv[argv.index('--mcp-config') + 1])['mcpServers']['osk-system']

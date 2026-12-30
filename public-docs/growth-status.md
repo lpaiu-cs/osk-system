@@ -20,6 +20,7 @@ POSIX에서는 `PYTHONPATH=_governance/_engine .venv/bin/python -B -m osk.cli gr
 | 구역 | 단위와 판정 |
 |---|---|
 | `integration` | 이 기기·vault의 저장된 대화 커서. 포착 라운드, 최초 검토 대기, 정정으로 다시 연 검토, 포착 대기·오류를 분리 |
+| `recovery` | 밀린 대화 한 건을 추가 검토할지 이 기기에서 마지막으로 판단한 결과. `checked_at`과 `attempted_at`은 Unix 초, `delayed`는 재시도 대기 중인 범위 수 |
 | `reviews` | 기간 안에 기록한 대화 검토 결정. `preserved`, `scope_brief`(구 기록은 `summary`), `no_value`, `deferred`를 그대로 구별 |
 | `runs` | 기간 안에 결과가 기록된 성장 실행. 선택 작업 수, 기록된 `ok`, native 종료 코드, 작업별 처분을 별도 표시 |
 | `preservation` | 기간 안의 보존 결정이 참조한 서로 다른 저장 영수증. ACK 뒤의 구조 신호(대상 노드·최상위 군집·출처 링크)를 실제 파일에 대조 |
@@ -129,7 +130,12 @@ Codex의 되돌리기(`thread/revert`)는 옛 기록 파일을 그대로 두고 
 옛 Stop 문맥은 `legacy_stop_context`로 분류한다.
 
 새 실행은 기존 plan에 `invocation`과 적재한 `engine_rev`를 추가로 남긴다. 새 원장을 만들지 않는다.
-Stop 검토 진입점은 `stop_hook`을 기록한다. 명시적인 일괄 실행은 기존 `growth run`에
+원 대화의 Stop 검토는 `stop_hook`, 별도로 실행한 밀린 대화 검토는 `recovery`를 기록한다.
+`recovery.state`가 `recent`면 지난 24시간 안에 검토한 대화가 있고, `empty`면 조건에 맞는
+대화가 없었다. `unavailable`은 실행기 확인 실패, `no_signal`은 구독 여유 확인 실패,
+`rest`는 사용률 상한 도달, `busy`는 실행 잠금 경합을 뜻한다. `reserved`는 실행 전에
+한도를 확보한 상태다. 완료 여부와 토큰 사용량은 `runs.items`에서 확인한다.
+명시적인 일괄 실행은 기존 `growth run`에
 `--invocation manual` 또는 사용자의 보존 요청에 따른 실행이면 `--invocation user_request`를 붙일 수 있다.
 생략하면 `unknown`이다. `scheduled`도 명시한 원인 값일 뿐이며, 이 옵션은 작업을 등록하거나 켜지 않는다.
 기동 원인 선언은 사용자 발화의 실제 의도나 OS 스케줄러의 호출을 독립 검증한 증거가 아니다.

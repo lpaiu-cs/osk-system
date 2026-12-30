@@ -163,7 +163,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 **예제 보관함 준비.** Git, Python 3.11 이상, 로그인한 Claude Code CLI가 필요하다. 평소 쓰는 프로젝트 바깥 폴더에서 실행한다.
 
 ```sh
-git clone --depth 1 --branch v7.2.1 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v7.2.2 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -226,7 +226,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## 1단계: vault 만들기
 
-[공식 v7.2.1 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.1/osk-system-v7.2.1.zip)을 받는다.
+[공식 v7.2.2 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.2/osk-system-v7.2.2.zip)을 받는다.
 GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶음이다.
 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에서 더 새 판의
 `osk-system-<태그>.zip`을 받았다면 2단계에서도 같은 태그를 쓴다.
@@ -254,7 +254,7 @@ GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶�
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v7.2.1"
+   git commit -m "Initialize osk-system v7.2.2"
    git log -1 --oneline
    ```
 
@@ -317,19 +317,19 @@ $env:PYTHONPATH = "_governance\_engine"
 이제 릴리스 기준선을 기록한다. 갓 clone한 저장소에는 파일이 어느 릴리스에서 왔는지
 기록이 없다. 이것을 기록해 두어야 이후의 갱신이 릴리스 파일과 로컬 수정을 구별한다.
 갱신기는 대조하려고 GitHub에서 릴리스를 내려받는다.
-설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v7.2.1`을
+설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v7.2.2`을
 그 판본으로 바꾼다. `--apply`를 빼면 통치 구획(`_governance`)을 포함한 변경을 미리 본다.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v7.2.1 --apply
+.venv/bin/python -m osk.update --to v7.2.2 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v7.2.1 --apply
+.venv\Scripts\python.exe -m osk.update --to v7.2.2 --apply
 ```
 
 새 설치에서 릴리스와 내용이 같은 파일은 `rebaseline`에 올라가고 기준선만 기록된다.
@@ -367,7 +367,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **확인:** `.venv/bin/python -m osk.update`의 `current`가 선택한 버전을 가리킨다
-(위 예제에서는 `v7.2.1`).
+(위 예제에서는 `v7.2.2`).
 Windows에서는 `.venv\Scripts\python.exe -m osk.update`를 쓴다. `git status`는
 깨끗하다. `osk.cli status`가 `"protected_regions": {"_governance": "clean"}`을
 보여 준다.
@@ -403,7 +403,7 @@ claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vaul
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|resume|clear|compact",
+        "matcher": "startup|resume|clear|compact|fork",
         "hooks": [
           {
             "type": "command",
@@ -442,6 +442,10 @@ claude mcp add --scope user osk-system -- <vault>/.venv/Scripts/python.exe <vaul
 같은 스크립트가 Claude Code와 Codex를 함께 맡는다. 두 파일 이름에 붙은 `claude_`는
 예전 이름이 남은 것이다.
 
+Claude Code도 갈라진 대화를 `fork`로 시작한다. 예전에 등록한 `SessionStart`의 `matcher`에
+`fork`가 없으면 갈라진 대화는 시작 기억을 받지 못한다. `setup.py --harness claude`로 계획을
+보고 적용한다.
+
 **확인:** 먼저 프로젝트 저장소 하나에서 세션 시작 훅을 손으로 실행해 본다. 그곳의
 새 세션이 받을 내용이 출력된다. Windows에서는 Git Bash에서
 `.venv/Scripts/python.exe`로 실행한다. PowerShell은 파이프로 넘기는 텍스트 앞에
@@ -478,7 +482,7 @@ codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance
 
 이 명령은 `~/.codex/config.toml`에 `command`와 `args`를 담은
 `[mcp_servers.osk-system]` 테이블을 추가한다. Codex는 TOML을 읽으므로
-`.mcp.json.example`을 이 파일에 붙여 넣지 않는다.
+`public-docs/mcp.json.example`을 이 파일에 붙여 넣지 않는다.
 
 **확인:** `codex mcp list`에 `osk-system`이 `enabled` 상태로 보인다.
 
@@ -1290,4 +1294,4 @@ Windows (PowerShell):
   scope를 다룬다.
 - [엔진 README](../_governance/_engine/README.md)에는
   [알려진 한계](../_governance/_engine/README.md#알려진-한계)가 정리돼 있다.
-- [README](../README.ko.md)는 프로젝트 개요와 설계의 배경을 담는다.
+- [README](README.ko.md)는 프로젝트 개요와 설계의 배경을 담는다.

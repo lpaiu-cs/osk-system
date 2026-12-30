@@ -157,7 +157,10 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   확인하고 새 대화로 [자동 포착을 검증](#연결-점검-doctor)한다.
 - **백그라운드 대화 검토.** Claude Code·Codex·Antigravity에서 기본으로 CLI를 찾아
   `.osk/response-growth.json`에 적는다. Windows 데스크톱 앱의 CLI가 있으면 가장 새로
-  설치된 것을, 없으면 PATH의 CLI를 쓴다. 이미 설정한 유효한 경로는 유지한다.
+  설치된 것을 쓴다. macOS에서 Codex 앱 중 데스크톱만 고르면 `/Applications/ChatGPT.app`에
+  포함된 실행 파일을 우선한다. 해당 파일이 없으면 PATH에서 찾는다. 이미 설정한 유효한
+  경로는 유지한다. 버전 경고가 뜨면 해당 기기에서 `fork doctor --harness codex --session <대화ID>`로
+  대화의 버전과 실제 검토에 쓸 실행 파일의 버전을 대조한다.
   구독 로그인은 사용자가 직접 한다. [CLI 로그인 도움](OPERATE-AGENT.md#cli-sign-in-help)을
   요청하면 에이전트가 로그인 뒤 `fork doctor`로 확인한다. CLI가 없거나 준비 검사에 실패하면
   경고와 함께 9·15턴 세션 안 검토로 전환한다. Kiro와 OpenCode는 세션 안에서 검토한다.
@@ -175,7 +178,9 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
     워커 명령(`.osk/growth-command-claude.json`, 위와 같은 Claude 명령)도 만들어 함께 등록한다. Windows에서 CLI가 배치 파일(npm 설치의 `claude.cmd`)이면 cmd가 인자를 다시
     읽는다 — vault 경로에 `&`·`^`·`%`·`!`가 있으면 인자가 바뀌므로 계획에서 멈춘다. 그때는
     네이티브 CLI(`claude.exe`)를 쓴다. 정기 실행은 한 기기에만 둔다 — 결과는 대장으로 모든
-    기기가 나눈다.
+    기기가 나눈다. 대화 원본은 기기마다 따로 있어, 다른 기기의 미검토 대화는 그 대화를
+    나눈 기기에서 검토해야 한다. 짧은 대화나 이전 버전에서 검토가 꺼져 있던 대화가 여기에
+    포함될 수 있다. 먼저 그 기기에서 `doctor --vault`로 대기 현황을 확인한다.
   - `--sync` — 동기화 데몬(아래 '동기화 데몬')을 상시 서비스로 등록하고 띄운다. 먼저
     vault가 저장소 루트인지, 로컬 `main`이 있는지, 커밋할 작성자 정보가 있는지, `origin`의 fetch 주소와 모든 push 대상
     (`pushurl`·`pushInsteadOf`를 푼 실제 전송 자리)이 공개 정본이 아닌지, 묻지 않고 push할
@@ -351,7 +356,7 @@ scope나 Person 아래에 두지 않는다(헌법 4조 3항). 구판이 scope �
 보호영역 권위와 pin은 **표면에 영구히 노출하지 않는다**(Mechanism §6-2 2항).
 지정·해제·승인·반려의 발의는 사용자 전속이므로 아래 CLI에만 있다.
 
-**도구만 사용**하려면 `.mcp.json.example`의 `<REPO>`를 바꿔 연결한다.
+**도구만 사용**하려면 `public-docs/mcp.json.example`의 `<REPO>`를 바꿔 연결한다.
 **자동 포착까지 확인**하려면 해당 앱의 MCP 등록에 `--harness`와 앱 이름을 넣고 훅 세 개도 등록한다.
 새 대화 첫 입력으로 **Verify OSK activation**을 보내고, 답변이 끝난 뒤 아래 [연결 점검](#연결-점검-doctor)을 따른다.
 
@@ -362,7 +367,7 @@ claude mcp add --scope user osk-system -- <REPO>/.venv/bin/python <REPO>/_govern
 ```
 
 JSON 설정 파일을 직접 쓰는 클라이언트(Antigravity의
-`~/.gemini/config/mcp_config.json` 등)는 `.mcp.json.example`에서
+`~/.gemini/config/mcp_config.json` 등)는 `public-docs/mcp.json.example`에서
 `<REPO>`를 바꾼다. 자동 포착을 확인하려면 `"--tools-only"`도
 `"--harness", "antigravity"`나 `"--harness", "kiro"`로 바꾼다. Codex는 TOML(`~/.codex/config.toml`)을 읽으므로 JSON을 베끼지
 않고 `codex mcp add osk-system -- <REPO>/.venv/bin/python <REPO>/_governance/_engine/mcp_server.py --harness codex`로
@@ -630,6 +635,25 @@ printf '%s' "$새전문" | .venv/bin/python -m osk.cli sm write   --session <키
 UserPromptSubmit의 입력 계수는 별도로 계속 올려 fallback에 대비한다. 이 입력 계수가
 백그라운드 모델 실행을 트리거하지는 않는다.
 
+**밀린 대화 한 건의 추가 검토.** Codex와 Claude Code는 원 대화의 검토가 끝나면
+같은 기기에서 같은 하네스로 나눈 다른 대화를 별도 구독 세션으로 검토할 수 있다.
+짧은 대화만 이어져 이 기기·저장소에서 24시간 동안 완료한 대화 검토가 없으면
+9회에 이르기 전에도 새 최종 답변이 성공한 뒤 확인한다. 이때 대기 목록은 하네스별로
+한 시간에 한 번까지 확인한다. 사용자의 입력이나 Stop 훅에서 기다리지 않는다.
+
+- 검토하지 않은 첫 요청이 12시간 이상 지난 대화만 고른다. 시각을 알 수 없으면 대화가
+  12시간 조용해질 때까지 기다린다. 예전 버전이 자동으로 끈 Codex 앱 대화와 실행에
+  실패한 대화, 보류한 대화, 짧은 대화 순으로 살피고 같은 순위에서는 오래된 것부터 고른다.
+- 한 기기의 한 저장소에서 두 하네스를 합해 24시간마다 한 번, 한 대화의 최대 9턴만 처리한다.
+  같은 범위가 계속 남으면 2일, 4일, 이후 7일 간격으로 재시도한다. 다른 대화는 그동안에도
+  고를 수 있다. 원본이 없거나 포착이 끝나지 않은 대화와 제외한 대화는 건너뛴다.
+- 현재 구독의 사용량이 90%에 닿았거나 확인할 수 없으면 쉰다. Codex는 5시간과 주간
+  사용률을 모두 확인하고 일반 구독 사용이 허용될 때만 실행한다. Claude Code는 최근 실행에
+  남은 주간 한도 정보가 유효할 때만 실행한다. API 키나 다른 제공자로 대신하지 않는다.
+- `--no-fork`나 `false`를 선택하면 추가 검토도 실행하지 않는다. `growth status`의
+  `recovery`에서 이 기기의 마지막 판단을, `runs.items`의 `invocation=recovery`에서
+  실행 결과와 사용량을 확인한다. 추가 검토는 정기 실행으로 세지 않는다.
+
 인스턴스의 기기 로컬 `.osk/response-growth.json`에 **사용할 하네스만** 등록한다.
 아래 경로는 예시이며 원대화 하네스와 같은 버전의 실제 네이티브 CLI 경로로 바꾼다.
 명령 문자열이나 모델을 설정하는 파일이 아니다. 활성화 전 같은 출발 환경에서
@@ -699,7 +723,7 @@ $env:PYTHONPATH='_governance/_engine'
 
 기존 세 훅 등록 경로는 유지한다. Stop은 숨김 프로세스를 띄우고 즉시 반환한다.
 자식은 전사의 최종 완료 표식을 최대 5초 기다린 뒤 원대화와 같은 실제 모델·cwd의
-일회성 fork를 실행한다. Codex는 원대화의 추론 강도와 권한도 유지한다. CLI 버전·
+일회성 fork를 실행한다. Codex는 원대화의 추론 강도(최대 `xhigh`)와 권한도 유지한다. CLI 버전·
 구독 인증이 확인되지 않으면 실행하지 않으며 API 키/다른 모델로 대체하지 않는다.
 Codex fork는 `-c openai_base_url`로 공식 백엔드(`https://chatgpt.com/backend-api/codex`)를
 고정하고 `OPENAI_BASE_URL`을 넘기지 않으므로 최상위 로컬 브리지·프록시를 거치지 않는다. 고정을
@@ -1146,7 +1170,7 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
   기록은 Git 디렉터리의 `osk-hook-claims.json`이며, 판정하지 못하면 처리한다. doctor는
   문서의 자리에서 같은 호출에 함께 걸리는 등록이 둘 이상이거나, 지난 7일 안에 중복
   호출이 있었으면 경고한다. SessionStart는 묶음의 matcher가 고르는 시작 원인(`startup`·
-  `resume`·`clear`·`compact`, Codex의 `fork`)이 겹칠 때만 함께 걸린다 — `startup` 묶음과 `resume` 묶음에
+  `resume`·`clear`·`compact`·`fork`)이 겹칠 때만 함께 걸린다 — `startup` 묶음과 `resume` 묶음에
   따로 둔 등록은 중복이 아니다.
 - **전달.** 첫 대화 확인에만 시작 문맥의 일회용 값을 붙여 `overview`를 호출한다.
   서버는 등록 인자의 앱 이름과 대화별 확인값을 대조하고 본래 프로젝트 키로 조회한다.
@@ -1359,7 +1383,8 @@ cite_round(conversation="claude/<대화 ID>", quote="그 턴 사용자 발화의
 비밀값 치환·숫자 H2 escape·append-only 규칙을 그대로 따른다. 인용은 결속을 세우지 않는다 —
 결속은 노드 쓰기가 더한다.
 
-검토하지 않은 첫 사용자 발화로부터 12시간이 지난 대화는 이어지고 있어도 정기 실행이 맡는다(#534).
+검토하지 않은 첫 사용자 발화로부터 12시간이 지난 대화는 이어지고 있어도 정기 실행이나
+[밀린 대화의 추가 검토](#대화별-검토-훅-최종-답변-stop-9회)가 맡을 수 있다(#534, #653).
 진행 중인 턴은 끝난 뒤에 읽는다. 원본 전사에서 그 발화의 시각을 알 수 없으면 대화가 12시간 넘게
 조용해진 뒤에 맡는다. 조용해졌는지는 전사 파일의 수정 시각으로 본다. 다만 Claude
 Code는 대화가 이어지지 않아도 세션 파일을 다시 고치므로, 최근에 바뀐 Claude 전사는 마지막
@@ -1652,17 +1677,27 @@ Codex의 ChatGPT 구독 로그인으로 실행할 때는 `codex login status`가
   "-c", "forced_login_method=\"chatgpt\"",
   "-c", "approval_policy=\"on-request\"",
   "-c", "mcp_servers.osk-system.default_tools_approval_mode=\"approve\"",
-  "-c", "model_reasoning_effort=\"xhigh\"",
+  "--model", "gpt-6.2-sol",
   "-"
 ]
 ```
 
-추론 강도는 명령에 적는다. 적지 않으면 대화용 전역 설정(`~/.codex/config.toml`의
-`model_reasoning_effort`)을 물려받아, 대화에서 강도를 올리면 정기 실행도 그 강도로 돈다.
-상한은 `xhigh`다 — 그보다 낮은 값은 그대로 써도 되고, `ultra`는 쓰지 않는다. 12월 한
-인스턴스에서 `ultra`를 물려받은 Scope 묶음은 중앙값 약 4분이 걸려, 하루 한도 27묶음을 채우기
-전에 벽시계 예산 1.5시간이 16~20묶음에서 먼저 닿았다. 대화별 검토 fork는 이 값과 무관하게
-원 대화의 강도를 따른다.
+모델은 명령에 적는다(기본 예시: `--model gpt-6.2-sol`). `--model`이 빠지면 작업자에게 정확한
+`drafter` 모델명을 알려주지 못한다. 추론 강도는 따로 적지 않으면 전역 설정을 물려받는다 — Codex는
+`~/.codex/config.toml`의 `model_reasoning_effort`, Claude는 `CLAUDE_CODE_EFFORT_LEVEL`(셸이나
+`~/.claude/settings.json`의 `env`)이다. `low`는 `low`로 돈다. Claude의 `effortLevel`은 정기 실행 같은
+`-p` 실행에 적용되지 않았다(2.1.332 실측).
+
+정기 실행과 대화별 검토 fork의 상한은 `xhigh`다. 12월 한 인스턴스에서 `ultra`를 물려받은 Scope
+묶음은 중앙값 약 4분이 걸려, 하루 한도 27묶음을 채우기 전에 벽시계 예산 1.5시간이 16~20묶음에서
+먼저 닿았다.
+
+- **Codex.** 엔진이 `config.toml`과 명령의 `-c`에서 `xhigh`를 넘는 값(`max`·`ultra`·`persistent`)을
+  보면 명령 끝에 `xhigh`를 덧붙인다. `-p <이름>`으로 고르는 프로필 파일은 읽지 않으므로, 정기 실행
+  명령에 프로필을 쓴다면 강도를 `-c model_reasoning_effort=...`로 함께 적는다.
+- **Claude.** 명령의 `--settings`에 든 `"maxEffortLevel":"xhigh"`를 Claude Code가 적용한다(2.1.267부터).
+  `CLAUDE_CODE_EFFORT_LEVEL=max`도 이 상한을 넘지 못한다. 예전 `setup`이 저장한 명령에는 실행할 때
+  엔진이 이 값을 넣는다. `--settings`를 직접 고쳐 쓴다면 `maxEffortLevel`도 함께 적는다.
 
 `exec`의 승인 정책은 `-c approval_policy=...`로 전달한다. 상위 명령의
 `-a on-request`만 붙이면 실제 실행은 `never`로 남아 `cite_round`·`read_cited`를 거절할 수 있다.
@@ -2059,9 +2094,14 @@ osk validate                    # 전 영역 clean
   허용하고 직접 push를 거부한다(2026-12-22 사용자 결정).
 - 개발 브랜치로 가는 커밋에는 `[skip ci]`를 붙이고, 로컬에서 바꾼 곳의 시험 모듈만
   하나씩 별도 프로세스로 돌린다.
-- 릴리스 후보는 **발행 검사**(`release` workflow)를 통과해야 한다. 세 OS(Windows, Ubuntu, macOS)에서 정식
-  회귀와 업그레이드 검사, [적대적 하네스](#적대적-하네스)를 돌린다. 같은 파일은 한 번만 검사한다 — 병합하기
-  전에 개발 브랜치에서 검사하고, 병합한 뒤에는 그 결과로 발행한다(2026-12-26 사용자 결정).
+- 릴리스 후보는 **발행 검사**(`release` workflow)를 통과해야 한다. 정식 회귀와 업그레이드 검사, [적대적
+  하네스](#적대적-하네스)를 Ubuntu에서 전부 돌리고, Windows와 macOS에서는 OS에 따라 달라질 수 있는 것을 모두
+  돌린다(2026-12-26 사용자 결정). 노드와 대장의 판정만 보는 수트와 `ubuntu-latest`에서만 도는 발행 단계의 시험은
+  Ubuntu에서만 돈다. 그 목록이 `tests/regression/suites.py`의 `PORTABLE`이다. 새 수트가 프로세스·잠금·경로·git을
+  시험하면 넣지 않는다. 한 수트에 섞여 있으면 그 시험만 세 OS에서 도는 다른 파일이 돌게 한다. 개발 기기의 로컬 정식
+  회귀는 전부 돈다.
+- 같은 파일은 한 번만 검사한다 — 병합하기 전에 개발 브랜치에서 검사하고, 병합한 뒤에는 그 결과로
+  발행한다(2026-12-26 사용자 결정).
 - 릴리스가 아닌 `main` 대상 PR은 `ci` workflow가 발행 검사와 같은 OS와 묶음으로 검사한다. 한쪽에만 있는
   조건은 다른 쪽을 통과한 뒤에야 깨지기 때문이다. README·기여 안내·GitHub 템플릿만 바뀐 PR은 건너뛴다.
   같은 PR에 새 커밋이 올라오면 이전 실행을 취소한다. 릴리스 PR에서는 돌지 않는다.
@@ -2070,8 +2110,9 @@ osk validate                    # 전 영역 clean
   로그의 "단위별 소요(초)"로 `tests/regression/suites.py`의 무게를 다시 재거나 묶음을 늘린다.
 - 업그레이드 검사에서 새 메이저 첫 정식판은 직전 메이저의 모든 정식판에서 올린다. 마이너·패치는 해당 메이저의 첫 판과
   직전 정식판에서 올리고 두 출발판이 같으면 한 번만 돈다. 첫 판의 vault에는 직전 메이저에서 쓰던 데이터도 이어 온다.
-  각 출발판은 `= Scope`와 `00_Scope` 두 형식으로 검사한다. 임시 vault는 빈 폴더를 해당 형식으로 준비한 뒤
-  출발판의 엔진으로 데이터를 기록한다. 출발판은 정식 태그로 찾으며 후보 자신과 이후 판은 제외한다.
+  각 출발판은 `= Scope`와 `00_Scope` 두 형식으로 검사한다. 마이너·패치의 Windows와 macOS는 네 조합 대신 첫 판은
+  `= Scope`로, 직전 판은 `00_Scope`로 한 번씩만 거친다(2026-12-26 사용자 결정). 임시 vault는 빈 폴더를 해당 형식으로
+  준비한 뒤 출발판의 엔진으로 데이터를 기록한다. 출발판은 정식 태그로 찾으며 후보 자신과 이후 판은 제외한다.
   로컬에서도 `OSK_MATRIX=full`과 `OSK_MATRIX_CANDIDATE=vX.Y.Z=<후보 SHA>`로 같은 검사를 실행할 수 있다.
   병합 후 `main` push로 CI를 반복하지 않는다.
 - CI의 Python은 어느 잡이든 3.11 하나다 — 지원하는 가장 낮은 판이다. 개발 기기는 3.12에서 정식
@@ -2478,21 +2519,21 @@ TerminateProcess), 악의 릴리스와 동시 데몬을 조합해 돌린 뒤 불
 임시 폴더의 저장소만 쓴다.
 
 ```bash
-.venv/bin/python _governance/_engine/tests/test_adversarial.py --trials 12 --seed 7
+.venv/bin/python _governance/_engine/tests/test_adversarial.py --trials 3 --seed 7
 ```
 
-크래시와 악의 릴리스를 번갈아 돌린다. 크래시는 죽이는 시점 셋(파일을 바꾸는 중, 저널에 적는 중,
-확정한 직후)을 차례로 고르고, 두 번에 한 번은 복구하기 전에 데몬을 돌려 본다. 공격은 여섯 가지를
-차례로 쓴다. 기본값인 12회면 모두 한 번씩 거친다.
+정본의 두 판과 첫 편입은 한 번만 만들고, 시행마다 그 인스턴스를 복사해 쓴다. 크래시는 죽이는 시점 셋(파일을
+바꾸는 중, 저널에 적는 중, 확정한 직후)을 차례로 고르고, 복구하기 전에 데몬을 돌려 본다. 기본값인 3회면 모두 한
+번씩 거친다. 더 돌리면 다음 셋은 데몬 없이 복구한다. 악의 릴리스는 한 번이고 여섯 공격을 함께 담는다.
 
 시행마다 제 위험 구간을 때려야 통과한다. 크래시는 정한 시점에 죽은 상태가 남고 그에 맞는 방향으로
-복구돼야 하며, 데몬은 거부하고, 악의 릴리스에서는 공격 하나만 막혀야 한다. 죽일 시점을 놓치면
+복구돼야 하며, 데몬은 거부하고, 악의 릴리스에서는 여섯 공격만 모두 막혀야 한다. 죽일 시점을 놓치면
 그 시행만 새로 하고, 거듭 놓치면 실패다. 첫 편입이나 재승인한 적용이 되지 않은 시행도 실패다.
 보고 끝의 **커버리지** 줄은 구간마다 때린 횟수와 시점을 놓친 횟수(`kill_missed`)다.
 
-정식 회귀에는 들어 있지 않다. 발행 검사와 `main` 대상 PR의 CI가 OS마다 기본값으로 따로 돌린다.
-Windows는 오래 걸려 `--part 1/2`와 `--part 2/2`로 나눈다. seed는 실행마다 다르다. CI에서 실패하면
-보고에 적힌 seed로 이 기기에서 다시 돌려 원인을 찾는다.
+로컬 정식 회귀에는 들어 있지 않다. 발행 검사와 `main` 대상 PR의 CI는 seed(`OSK_ADVERSARIAL_SEED`)를 주어 OS마다
+회귀와 함께 돌린다. seed는 실행마다 다르다. CI에서 실패하면 보고에 적힌 seed로 이 기기에서 다시 돌려 원인을
+찾는다.
 
 신규 설치는 버전 0에서의 첫 갱신이다 — 빈 디렉터리에서 `--apply --adopt`로
 시작하거나, 정본을 clone한 뒤 자기 원격으로 갈아탄다.

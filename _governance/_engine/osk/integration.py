@@ -364,6 +364,53 @@ def _prepare_catchup_state(vault: Vault, s: dict, copies: dict,
     return s, closed
 
 
+def _first_repair(s: dict, tokens) -> str:
+    return min(tokens, key=lambda t: (s["snapshots"][t]["count"], t))
+
+
+def recovery_first_ref(s: dict) -> str | None:
+    """Follow the review's repair order without splitting a snapshot during nomination."""
+    refs, repairs, _ = conversation_state.review_backlog(s)
+    if repairs:
+        refs = repairs[_first_repair(s, repairs)]["refs"]
+    return refs[0] if refs else None
+
+
+def recovery_job(vault: Vault, target: dict, max_rounds: int) -> dict | None:
+    """Revalidate just the nominated conversation under the shared growth lock.
+
+    The ordinary review or a daily batch may have advanced it during preflight.
+    Never substitute another chat or close a different range on that reservation.
+    """
+    harness, sid = target["harness"], target["conversation_id"]
+    p = conversation_state.state_path(vault, harness, sid)
+
+    def current():
+        s = conversation_state.load_state(vault, p, harness, sid)
+        if (s.get("excluded") or s["capture_error"] or s["capture_pending"] or not s.get("session")
+                or recovery_first_ref(s) != target["first"]):
+            return None
+        return s
+
+    s = current()
+    if not s or not (path := conversation_capture.overdue_source(vault, s)):
+        return None
+    # Compression and trailing metadata can change the file after its last Stop.
+    if conversation_capture.capture_due(vault, harness, sid, path):
+        captured = conversation_capture.capture(vault, harness, sid, path, s["session"])
+        if not captured["ok"] or not (s := current()):
+            return None
+    _prepare_catchup_state(vault, s, _copies_by_parent(vault), _reviewed_claude_turns(vault))
+    if not (s := current()) or not conversation_capture.overdue_source(vault, s):
+        return None
+    job = prompt(vault, harness, sid, include_organization=False, max_rounds=max_rounds, offline=True)
+    if (job["capture_error"] or job["capture_pending"] or job["pending_refs"][:1] != [target["first"]]
+            or conversation_capture.capture_due(vault, harness, sid, path)):
+        return None
+    job["prompt"] = job.pop("text")
+    return job
+
+
 def _bundle_room(jobs: list, job: dict, limit: int, bundle: int, scope: str | None, room: int) -> tuple[str | None, int]:
     if bundle and len(jobs) == limit:
         scope = job.get("review_scope")
@@ -419,7 +466,7 @@ def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_sta
 def _select_repair(s: dict, st: dict, max_rounds: int, tokens: list | None = None) -> None:
     """정정으로 다시 열린 검토 가운데 가장 이른 것을 이번 범위로 삼는다."""
     pool = s["repair_pending"] if tokens is None else tokens
-    token = min(pool, key=lambda t: (s["snapshots"][t]["count"], t))
+    token = _first_repair(s, pool)
     repair = s["repair_pending"][token]
     if len(repair["refs"]) > max_rounds:
         # Split the obligation itself, not just its displayed refs. Each

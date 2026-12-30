@@ -55,7 +55,8 @@ host, key = 'codex', 'private-project'
 adapter = harness.get(host)
 snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True}
 def notice(sid, snapshot=None):
-    return start.activation_notice(VAULT, adapter, (host, sid), snapshot, direct=True)
+    block, message, receipt = start.activation_block(VAULT, adapter, (host, sid), snapshot, direct=True)
+    return block.text if block else '', message, receipt
 for sid in ('private-session-a', 'private-session-b'):
     A.prompted(VAULT, host, sid, key, 0, 1, False)
     text, message, receipt = notice(sid)
@@ -520,14 +521,185 @@ for away in (unbound, other):
     assert (seen['session'], seen['space']) == ('harbor', '00_Scope/W1'), seen
 # A chat whose Start never ran is still told, once, wherever it goes next.
 sid = 'no-start'
-assert 'saved memory may not have loaded' in ask(sid, home_dir, 'user 1')
+first = ask(sid, home_dir, 'user 1')
+assert 'saved memory may not have loaded' in first and 'doctor --told' not in first, first
 token, _ = A.warning(VAULT, host, sid=sid)
 answered(sid, home_dir)
 stop(sid, unbound)
 said = ask(sid, unbound, 'user 2')
-assert 'saved memory may not have loaded' in said and A.warning(VAULT, host, sid=sid)[0] == token, said
+assert 'saved memory may not have loaded' not in said and A.warning(VAULT, host, sid=sid)[0] == token, said
 # A Start in another folder loads that folder's memory, so it begins a new record there.
 sid = 'moved-to-other-project'
 fire(sid, claude_session_start, 'SessionStart', other, source='resume')
 assert row(sid)['key'] == 'other-project' and row(sid)['start'] > begun['start'] and 'input' not in row(sid), row(sid)
+''')
+
+    def test_only_side_chats_the_host_never_starts_are_exempt_from_the_start_warning(self):
+        self.check_case(r'''
+import io, types
+from osk import display, scope_memory, write
+from osk.harness import activation as A
+sys.path.insert(0, str(tested_hooks))
+import capture_stop, claude_prompt_submit, claude_session_start
+display.configure(VAULT, language='ko')
+proj = root.parent / 'side-proj'
+proj.mkdir()
+write.bind_session(VAULT, 'side-proj', 'W1')
+scope_memory.replace(VAULT, 'side-proj', 'shared side memory', space='00_Scope/W1')
+
+def fire(host, module, env):
+    adapter = harness.get(host)
+    servers = [{'tokens':[py, str(server), '--harness', host]}]
+    hooks = [{'event':adapter.events[k], 'tokens':[py, str(hooks_dir / script)]} for k,script in harness.SCRIPTS.items()]
+    output = types.SimpleNamespace(buffer=io.BytesIO())
+    with mock.patch.object(adapter, 'registrations', return_value=(servers, hooks, [])), \
+         mock.patch.object(sys, 'stdin', io.StringIO(json.dumps(env))), mock.patch.object(sys, 'stdout', output):
+        module.main()
+    return output.buffer.getvalue().decode()
+
+# 1. Antigravity never calls SessionStart for a side question (its transcript begins at step_index > 0).
+ag_parent = 'ag-parent-0001'
+ag_parent_tx = home / '.gemini' / 'antigravity' / 'brain' / ag_parent / '.system_generated' / 'logs' / 'transcript_full.jsonl'
+rows(ag_parent_tx, {'step_index':0, 'source':'USER_EXPLICIT', 'type':'USER_INPUT', 'status':'DONE', 'content':'hi'})
+fire('antigravity', claude_session_start, {
+    'conversationId':ag_parent, 'workspacePaths':[str(proj)], 'transcriptPath':str(ag_parent_tx)})
+fire('antigravity', claude_prompt_submit, {
+    'conversationId':ag_parent, 'workspacePaths':[str(proj)], 'transcriptPath':str(ag_parent_tx),
+    'invocationNum':0, 'lastUserInput':'hi'})
+fire('antigravity', capture_stop, {
+    'conversationId':ag_parent, 'workspacePaths':[str(proj)], 'transcriptPath':str(ag_parent_tx)})
+
+ag_side = 'ag-side-0001'
+ag_side_tx = home / '.gemini' / 'antigravity' / 'brain' / ag_side / '.system_generated' / 'logs' / 'transcript_full.jsonl'
+rows(ag_side_tx, {'step_index':84, 'source':'USER_EXPLICIT', 'type':'USER_INPUT', 'status':'DONE', 'content':'btw 1'})
+ag_env = {'conversationId':ag_side, 'workspacePaths':[str(proj)], 'transcriptPath':str(ag_side_tx),
+          'invocationNum':0, 'lastUserInput':'btw 1'}
+out1 = fire('antigravity', claude_prompt_submit, ag_env)
+assert 'saved memory may not have loaded' not in out1 and 'OSK warning' not in out1, out1
+fire('antigravity', capture_stop, ag_env)
+out2 = fire('antigravity', claude_prompt_submit, {**ag_env, 'lastUserInput':'btw 2'})
+assert 'saved memory may not have loaded' not in out2 and 'OSK warning' not in out2, out2
+assert runs.evidence(VAULT, 'antigravity')['chats'][ag_side].get('skips_start') is True
+assert A.warning(VAULT, 'antigravity', sid=ag_side) == ('', '')
+assert A._history(runs.evidence(VAULT, 'antigravity'))['missing_start'] == 0
+# Side question must not hide another chat's Start evidence in the app status.
+assert A.evidence(VAULT, 'antigravity', runs.evidence(VAULT, 'antigravity')).get('start')
+# Another chat's Start does not prove this one received memory: a lookup here stays unverified.
+assert A.lookup_notice(VAULT, 'antigravity', None, 0, 'side-proj')['state'] == 'pending'
+# A genuine missing Stop in the side question still warns once (not repeated on the next turn).
+out3 = fire('antigravity', claude_prompt_submit, {**ag_env, 'lastUserInput':'btw 3 no stop'})
+assert 'some replies may not be saved yet' in out3 and 'doctor --told' not in out3, out3
+out4 = fire('antigravity', claude_prompt_submit, {**ag_env, 'lastUserInput':'btw 4 still no stop'})
+assert 'some replies may not be saved yet' not in out4, out4
+# A normal Antigravity chat (step_index == 0) whose Start never ran still warns once.
+ag_broken = 'ag-broken-0001'
+ag_broken_tx = home / '.gemini' / 'antigravity' / 'brain' / ag_broken / '.system_generated' / 'logs' / 'transcript_full.jsonl'
+rows(ag_broken_tx, {'step_index':0, 'source':'USER_EXPLICIT', 'type':'USER_INPUT', 'status':'DONE', 'content':'first'})
+broken_out = fire('antigravity', claude_prompt_submit, {
+    'conversationId':ag_broken, 'workspacePaths':[str(proj)], 'transcriptPath':str(ag_broken_tx),
+    'invocationNum':0, 'lastUserInput':'first'})
+assert 'saved memory may not have loaded' in broken_out, broken_out
+assert A._history(runs.evidence(VAULT, 'antigravity'))['missing_start'] == 1
+
+# 2. Claude Code and Codex call SessionStart(source="fork"), so a fork without it lost its startup memory.
+forks = {
+    'claude': (claude_home / 'projects' / 'p' / 'forked-0001.jsonl', [
+        {'type':'custom-title', 'sessionId':'forked-0001'},
+        {'type':'derived-from', 'v':1, 'sessionId':'forked-0001',
+         'sessions':[{'type':'claude_code_session', 'id':'parent-0001', 'via':'fork'}]}]),
+    'codex': (codex_home / 'sessions' / 'rollout-forked-0001.jsonl', [
+        {'type':'session_meta', 'payload':{'id':'forked-0001', 'forked_from_id':'parent-0001'}}])}
+for host, (tx, lines) in forks.items():
+    rows(tx, *lines)
+    env = {'session_id':'forked-0001', 'transcript_path':str(tx), 'cwd':str(proj)}
+    ask = {**env, 'hook_event_name':'UserPromptSubmit', 'prompt':'side question', 'turn_id':'t1'}
+    assert 'saved memory may not have loaded' in fire(host, claude_prompt_submit, ask), host
+    assert A._history(runs.evidence(VAULT, host))['missing_start'] == 1, host
+    started = fire(host, claude_session_start, {**env, 'hook_event_name':'SessionStart', 'source':'fork'})
+    assert 'shared side memory' in started, (host, started)
+    assert A._history(runs.evidence(VAULT, host))['missing_start'] == 0, host
+''')
+
+    def test_per_chat_activation_warning_is_injected_once_without_doctor_told(self):
+        self.check_case(r'''
+import io, types
+from osk import display, notices
+from osk.harness import activation as A
+sys.path.insert(0, str(tested_hooks))
+import capture_stop, claude_prompt_submit, claude_session_start
+display.configure(VAULT, language='ko')
+proj = root.parent / 'ko-proj'
+proj.mkdir()
+host, sid = 'claude', 'ko-no-start'
+adapter = harness.get(host)
+servers = [{'tokens':[py, str(server), '--harness', host]}]
+hooks = [{'event':adapter.events[k], 'tokens':[py, str(hooks_dir / script)]} for k,script in harness.SCRIPTS.items()]
+
+def fire(module, event, **extra):
+    tx = claude_home / 'projects' / 'p' / f'{sid}.jsonl'
+    env = {'session_id':sid, 'transcript_path':str(tx),
+           'cwd':str(proj), 'hook_event_name':event, **extra}
+    output = types.SimpleNamespace(buffer=io.BytesIO())
+    with mock.patch.object(adapter, 'registrations', return_value=(servers, hooks, [])), \
+         mock.patch.object(sys, 'stdin', io.StringIO(json.dumps(env))), mock.patch.object(sys, 'stdout', output):
+        module.main()
+    return output.buffer.getvalue().decode()
+
+turn_n = [0]
+def stop():
+    turn_n[0] += 1
+    tx = claude_home / 'projects' / 'p' / f'{sid}.jsonl'
+    tx.parent.mkdir(parents=True, exist_ok=True)
+    with tx.open('a', encoding='utf-8') as f:
+        f.write(json.dumps({'type':'assistant', 'sessionId':sid, 'uuid':f'a-{turn_n[0]}'}) + '\n')
+    fire(capture_stop, 'Stop')
+
+# Turn 1 fails to emit: warning is NOT marked shown and retries on Turn 2.
+with mock.patch.object(claude_session_start, 'emit_context', side_effect=[OSError('write failed'), False]):
+    fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 0')
+stop()
+
+# Turn 1 (real emit): injected once in Korean relay format, without requiring doctor --told.
+t1 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 1')
+assert 'Relay once in Korean' in t1 and 'saved memory may not have loaded' in t1, t1
+assert 'doctor --told' not in t1, t1
+stop()
+
+# Turn 2 without calling doctor --told: same warning is NOT re-injected.
+t2 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 2')
+assert 'saved memory may not have loaded' not in t2 and 'OSK warning' not in t2, t2
+
+# Turn 3 skips Stop (waiting == 2): the NEW Stop warning IS injected once.
+t3 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 3')
+assert 'some replies may not be saved yet' in t3 and 'doctor --told' not in t3, t3
+
+# Turn 4 still waiting (waiting == 3): same Stop warning is NOT re-injected.
+t4 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 4')
+assert 'some replies may not be saved yet' not in t4 and 'OSK warning' not in t4, t4
+
+# After Stop recovers, Turn 5 does NOT replay the already-shown Start warning.
+stop()
+t5 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 5')
+assert 'saved memory may not have loaded' not in t5 and 'OSK warning' not in t5, t5
+
+# A Start whose output fails has shown nothing: the same warning is still due at the next Start.
+sid = 'ko-start-output'
+wired = {'known':True, 'events':list(harness.SCRIPTS), 'mcp':False}
+def start(source):
+    with mock.patch.object(A, 'registration', return_value=wired):
+        return fire(claude_session_start, 'SessionStart', source=source)
+emit = claude_session_start.emit_context
+def broken(event, text, *args, **kwargs):
+    if 'access to OSK may be limited' in text:
+        raise OSError('write failed')
+    return emit(event, text, *args, **kwargs)
+with mock.patch.object(claude_session_start, 'emit_context', broken):
+    assert 'access to OSK may be limited' not in start('startup')
+assert 'access to OSK may be limited' in start('resume'), 'an undelivered warning was recorded as shown'
+assert 'access to OSK may be limited' not in start('compact'), 'a delivered warning was repeated'
+
+# Vault-wide notices.render still requires doctor --told by default (confirm=True).
+wide_tok, wide_msg = A.warning(VAULT, host)
+rendered, _, _ = notices.render(VAULT, False, wide_tok, wide_msg)
+assert 'doctor --told' in rendered, rendered
 ''')

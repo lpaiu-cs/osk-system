@@ -7,9 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import fixed_engine  # noqa: F401
+from lock_probe import transcript_opens
 from osk import (contract, conversation_capture, conversation_cite, conversation_review, core, display, distillation, graph, growth,
                  growth_ledger, growth_plan, growth_reviews, integration, person_review, person_setup,
                  person_synthesis, provenance, raw, rechecks, search, update_state, validate, write)
@@ -52,8 +55,8 @@ class Defaults(unittest.TestCase):
     def prepare(self, **plan):
         with core.mutation_lock(self.v):
             plan = plan or {"scope_jobs": [self.job]}
-            person_setup.assign_refs(self.v, plan.get("scope_jobs", []))
-            return person_setup.prepare_locked(self.v, plan)
+            since = person_setup.assign_refs(self.v, plan.get("scope_jobs", []))
+            return person_setup.prepare_locked(self.v, plan, since)
 
     def worker(self, key):
         # Restoring os.environ in place drops empty Git config values on Windows.
@@ -160,6 +163,38 @@ class Defaults(unittest.TestCase):
         self.assertEqual(contract.parse(hub).body.count("[[User Profile-law]]"), 1)
         self.assertIn("## Duties", contract.parse(law).body)
         self.assertEqual(law.read_bytes(), statute)
+
+    def test_worker_start_reads_the_transcript_outside_the_write_lock(self):
+        v = self.v
+        turn, path = str(uuid.uuid4()), v.root / "lunch.jsonl"
+        at = "2026-12-21T10:00:00Z"
+        path.write_text("".join(json.dumps(dict(r, sessionId="lunch", timestamp=at)) + "\n" for r in (
+            dict(type="user", uuid=turn, message=dict(role="user", content="Stew")),
+            dict(type="assistant", uuid=str(uuid.uuid4()), message=dict(
+                role="assistant", id="a", stop_reason="end_turn", content=[dict(type="text", text="OK")])))), "utf8")
+        conversation_capture.capture(v, "claude", "lunch", str(path), "lunch", space=f"{v.scope}/W1")
+        with transcript_opens(v) as opens, mock.patch.object(growth, "_launch", side_effect=InterruptedError) as launch:
+            with self.assertRaises(InterruptedError):
+                growth.run(v, [sys.executable, "-c", "pass"], limit=1, queues=["scope_jobs"], capture=False)
+        env = launch.call_args.args[3]
+        self.assertEqual(json.loads(env[person_review.REFS_ENV]),
+                         {f"native:claude:lunch:{turn}": core.sha256_bytes(b"Stew")})
+        self.assertTrue(opens)
+        self.assertNotIn(True, opens)
+
+    def test_a_restart_while_the_turns_are_chosen_drops_the_profile_review(self):
+        # The turns are chosen before the write lock. A restart in between excludes what was said before it.
+        v = self.v
+        self.assertTrue(self.prepare())
+        law, active = person_review.law_path(v).stem, person_review.EN_DECLARATION
+        since = person_setup.assign_refs(v, [self.job])
+        self.assertTrue(self.job["person_refs"])
+        write.update_node(v, law, old_text=active, new_text="Stopped")
+        write.update_node(v, law, old_text="Stopped", new_text=active)
+        with core.mutation_lock(v):
+            self.assertEqual(person_setup.prepare_locked(v, {"scope_jobs": [self.job]}, since), "")
+            self.assertEqual(person_setup.prepare_locked(v, {"scope_jobs": [self.job]}, person_setup.review_start(v)),
+                             self.job["key"])
 
     def test_corrected_profile_citation_survives_transcript_loss(self):
         v = self.v
@@ -604,11 +639,15 @@ class Synthesis(unittest.TestCase):
     def test_portrait_joins_projects_and_follows_their_corrections(self):
         v, title = self.v, person_review.PORTRAIT
         plan = self.plan(self.job)
-        self.assertIn(title, growth.prompt(v, plan))
+        draft = growth.prompt(v, plan)
+        self.assertIn(title, draft)
         project = write.create_node(v, "Night map", "The user hid distant armies", "They chose late news.",
                                     "gpt-6", space="00_Scope/W1")
         spec = {"key": self.key, "sources": [*self.sources, {"ref": project["id"], "hash": project["new_hash"]}]}
-        args = dict(self.args, title=title, summary="For the user to read", body="You like not knowing yet.")
+        notice = ("> This profile is based on what AI has inferred from your conversations and records. "
+                  "It may be inaccurate.")
+        args = dict(self.args, title=title, summary="For the user to read",
+                    body=f"{notice}\n\nYou like not knowing yet.")
         made = distillation.create_node(v, spec, **args)
         self.assertEqual(made["distillation"]["status"], "complete", made)
         self.assertFalse(self.ack(plan, "preserved", self.key)["errors"])
@@ -618,9 +657,21 @@ class Synthesis(unittest.TestCase):
         self.assertIn(made["id"], str(rechecks.classify(v)))
         self.assertFalse(self.pending())
         job, = growth_plan.pick_rechecks(v, graph.Index(v), 10)
-        self.assertIn(person_synthesis.PORTRAIT_RECHECK.format(title=title), growth.prompt(v, {"recheck_jobs": [job]}))
-        self.assertNotIn(title, growth.prompt(v, {"recheck_jobs": [dict(job, node="First trip")]}))
+        recheck = growth.prompt(v, {"recheck_jobs": [job]})
+        self.assertIn(person_synthesis.PORTRAIT_RECHECK.format(title=title), recheck)
+        for prompt in (draft, recheck):
+            self.assertIn("In English, use the following line exactly.", prompt)
+            self.assertIn('In other languages, translate the text and keep the leading "> " marker.', prompt)
+            self.assertEqual(prompt.count(f"\n{notice}\n\n"), 1)
+            self.assertIn("address the person directly", prompt)
+            self.assertIn("Keep unrelated traits independent.", prompt)
+            self.assertIn("supporting evidence and counterexamples in the relevant individual notes", prompt)
+            self.assertIn("Check each interpretation against contrary cases.", prompt)
+        other = growth.prompt(v, {"recheck_jobs": [dict(job, node="First trip")]})
+        self.assertNotIn(title, other)
+        self.assertNotIn(notice, other)
         write.update_node(v, title, old_text="not knowing yet", new_text="finding out")
+        self.assertIn(f"{notice}\n\nYou like finding out.", contract.parse(v.root / made["path"]).body)
         job, = self.pending()
         self.assertEqual([c["title"] for c in job["changes"]], [title])
 

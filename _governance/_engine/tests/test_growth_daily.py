@@ -304,6 +304,27 @@ class DailyTests(unittest.TestCase):
             assert growth_daily._scope_unit([]) == (growth_daily.SCOPE_UNIT_COST, 0)
         """)
 
+    def test_claude_week_checks_followup_then_retry_before_the_initial_output(self):
+        self.check_case("""
+            def event(used, reset):
+                return {'type':'rate_limit_event', 'rate_limit_info':{'unifiedWindows':{
+                    'seven_day':{'utilization':used, 'resetsAt':reset}}}}
+            row = {'kind':'run', 'provider':'claude', 'output':'job', 'retry':{'output':'job/retry'},
+                   'followup':{'output':'job/followup'}}
+            core.ledger_append(growth_ledger.ledger_path(VAULT), row)
+            future = time.time() + 3600
+            lines(VAULT.root / 'job/stdout.txt', [event(.89, future)])
+            lines(VAULT.root / 'job/retry/stdout.txt', [event(.90, future)])
+            def pause():
+                return worker_usage.pause_reason(VAULT, 'claude', ['claude'], extra=True)[0]
+            assert pause() == 'rest'
+            followup = VAULT.root / 'job/followup/stdout.txt'
+            lines(followup, [event(.91, future), event(.12, future)])
+            assert pause() is None
+            lines(followup, [event(.91, time.time()-1)])
+            assert pause() == 'no_signal'
+        """)
+
     def test_a_provider_rests_at_nine_tenths_and_the_backlog_runs_scope_only(self):
         self.check_case("""
             # #306 D3: provider budgets are gone; a provider whose week reaches 0.9 rests and leaves the

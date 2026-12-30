@@ -39,6 +39,7 @@ def _child(only):
     with tempfile.TemporaryDirectory(prefix="osk-distillation-test-") as folder:
         os.environ["OSK_VAULT_ROOT"] = folder
         sys.path.insert(0, str(ENGINE))
+        import fixed_engine  # noqa: F401
         from osk import core, contract, distillation as D, evidence, placement, raw, validate, write, nodefile
         from osk.vault import Vault
         VAULT = Vault.open()

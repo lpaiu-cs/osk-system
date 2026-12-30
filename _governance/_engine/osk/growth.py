@@ -871,8 +871,10 @@ def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: d
 
 
 def _validate_run_args(invocation: str, scope_job: dict | None, timeout: int, limit: int) -> None:
-    if invocation not in {"unknown", "manual", "user_request", "scheduled", "stop_hook"}:
+    if invocation not in {"unknown", "manual", "user_request", "scheduled", "stop_hook", "recovery"}:
         raise ValueError("unknown growth invocation")
+    if invocation == "recovery" and (not scope_job or limit != 1 or not scope_job.get("first")):
+        raise ValueError("recovery requires one nominated conversation and its first pending turn")
     if invocation == "stop_hook" and scope_job is None:
         raise ValueError("stop_hook requires its own conversation job")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
@@ -936,7 +938,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
     """Scheduler entry: manifest → bounded external process → observed receipts.
     하루 묶음(`growth_daily`)은 채울 큐(`queues`), 작업당 라운드, 포착 여부, 그날 고르지 않을
     작업 key(`exclude`), 계획에 남길 판단 근거(`daily`), 같은 scope의 작은 꼬리를 묶을 턴 수
-    (`scope_bundle`, `integration.catchup`)를 준다."""
+    (`scope_bundle`, `integration.catchup`)를 준다. `recovery`는 대기열에서 지명한 대화 하나만 잠금 안에서 다시 고른다."""
     # Fork preflight already selected the exact source version. Resolving it as
     # a daily worker here would silently substitute a newer sibling.
     _validate_run_args(invocation, scope_job, timeout, limit)
@@ -947,8 +949,10 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 os.environ if worker_env is None else worker_env, str(config_cwd), trusted_only=True)
             command = adapters.codex.review_argv(command, layers.values(), (
                 "OSK_GROWTH_WORKER", person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV))
+            command = adapters.codex.cap_effort_argv(command, layers.values())
         except (OSError, ValueError) as exc:
             return {"ok": False, "state": "invalid_command", "violations": [str(exc)]}
+    command = adapters.claude.cap_effort_argv(command)
     checked = worker_process.check_command(vault, command, follow_desktop_update=scope_job is None)
     if scope_job is None and worker_env is None and checked["ok"]:
         # 구독 로그인만 쓰겠다고 밝힌 명령은 fork와 같은 자격으로만 띄운다 — API 자격 변수를
@@ -972,11 +976,23 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
         try:
             if blocked := _fork_containment_blocked(vault, scope_job, command):
                 return blocked
+            recovering = invocation == "recovery"
+            if recovering:
+                if not checked["ok"]:
+                    return checked
+                if worker_preflight.containment_breach(vault, scope_job["harness"]):
+                    return {"ok": False, "state": "blocked"}
+                scope_job = integration.recovery_job(vault, scope_job, SCOPE_ROUNDS_PER_JOB)
+                if not scope_job:
+                    return {"ok": False, "state": "stale"}
             wanted, exclude = set(growth_ledger.QUEUES if queues is None else queues), set(exclude)
             catchup = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
+            scope_jobs = [dict(job) for job in (catchup["jobs"] if scope_bundle else catchup["jobs"][:limit])]
+            since = person_setup.assign_refs(vault, scope_jobs)     # outside the lock: this searches whole transcripts
             with core.mutation_lock(vault):
                 try:
-                    rechecks.ensure_baseline(vault, carry=True)
+                    if not recovering:
+                        rechecks.ensure_baseline(vault, carry=True)
                 except Exception:      # 격리: 못 적으면 그 근거들이 후보로 남을 뿐이다
                     pass
                 rows = growth_ledger.ledger_records(vault)
@@ -997,11 +1013,11 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 # selection/fallback, and record only the caller's explicit attribution.
                 planned.update(work_context="daily" if scope_job is None else "stop:unbound",
                                invocation=invocation, engine_rev=core.epoch.loaded())
-                if scope_job is not None and scope_job.get("session"):
+                if recovering:
+                    planned["work_context"] = "recovery"
+                elif scope_job is not None and scope_job.get("session"):
                     _fork_scope(vault, scope_job, planned, limit, rows)
-                jobs = catchup["jobs"] if scope_bundle else catchup["jobs"][:limit]
-                planned["scope_jobs"] = [dict(job) for job in jobs]
-                person_setup.assign_refs(vault, planned["scope_jobs"])
+                planned["scope_jobs"] = scope_jobs
                 planned["scope_remaining"] = catchup.get("remaining", 0)
                 # A Stop fork may organize only its own Scope. It reuses this one
                 # worker/deadline; no other conversation or Domain is selected.
@@ -1023,9 +1039,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 attempt = uuid.uuid4().hex
                 for candidate in planned["candidates"]:
                     candidate["distill_key"] = f"growth:{attempt}:{candidate['key']}"
-                person_key = person_setup.prepare_locked(vault, planned)
-                eligible = (person_setup.source_bindings(vault, planned["scope_jobs"][0])
-                            if person_key and planned["scope_jobs"] else None)
+                person_key = person_setup.prepare_locked(vault, planned, since)
                 if planned["recheck_jobs"]:
                     planned["recheck_head"] = rechecks.head(vault)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
@@ -1033,6 +1047,9 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             planned["manifest"] = manifest["rid"]
+            # Outside the lock, as `assign_refs` above: this reads the whole transcript.
+            eligible = (person_setup.source_bindings(vault, planned["scope_jobs"][0])
+                        if person_key and planned["scope_jobs"] else None)
             directory = core.resolve_in_root(vault, Path(".osk/growth/runs") / manifest["rid"])
             if directory is None:
                 raise ValueError("growth output directory leaves the vault")
@@ -1061,7 +1078,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             fork_sid = cleanup_error = None
             try:
                 error, returncode, cleanup_error = _launch(vault, command, text, env, cwd, timeout, directory, *launch[4:])
-                usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None)
+                usage = worker_usage.usage(directory / "stdout.txt", command, cold_first=scope_job is None or recovering)
                 if scope_job is not None and "--fork-session" in command:
                     fork_sid = worker_usage.session(directory / "stdout.txt", command)
                 final_reviews, retry, last, usage, containment, error, limited = _finish_reviews(

@@ -1,37 +1,36 @@
 <p align="center">
-  <a href="README.md">English</a> · <strong>한국어</strong> · <a href="README.zh-CN.md">简体中文</a>
+  <a href="https://github.com/lpaiu-cs/osk-system/blob/main/README.md">English</a> · <strong>한국어</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
-  <img src="public-docs/assets/readme/hero.svg" alt="osk-system — 쌓이는 세션이 지식이 되도록" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero.ko.dark.svg">
+    <img src="assets/readme/hero.ko.light.svg" alt="osk-system — 쌓이는 세션이 지식이 되도록." width="100%">
+  </picture>
 </p>
 
 <p align="center">
-  <strong>쌓이는 세션이 지식이 되도록.</strong><br>
-  에이전트와의 대화가 출처와 연결을 갖춘 지식으로 자라고, 다음 작업에서 다시 쓰이는 로컬 Markdown 기억
+  에이전트를 바꿔도 지난 결정과 그 이유가 이어집니다.<br>
+  근거가 바뀌면 다시 살펴볼 결정을 알려 줍니다. 기억은 내 기기의 Markdown 파일로 남습니다.
 </p>
 
 <p align="center">
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-18232d?style=for-the-badge&amp;logo=python&amp;logoColor=efc875" alt="Python"></a>
-  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-18232d?style=for-the-badge&amp;logo=modelcontextprotocol&amp;logoColor=ffffff" alt="Model Context Protocol"></a>
-  <a href="https://daringfireball.net/projects/markdown/"><img src="https://img.shields.io/badge/Markdown-18232d?style=for-the-badge&amp;logo=markdown&amp;logoColor=ffffff" alt="Markdown"></a>
-  <a href="https://obsidian.md/"><img src="https://img.shields.io/badge/Obsidian-18232d?style=for-the-badge&amp;logo=obsidian&amp;logoColor=b6a0ef" alt="Obsidian"></a>
-  <a href="https://git-scm.com/"><img src="https://img.shields.io/badge/Git-18232d?style=for-the-badge&amp;logo=git&amp;logoColor=f08d75" alt="Git"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-2b2452?style=for-the-badge&amp;logo=python&amp;logoColor=ffcb45" alt="Python"></a>
+  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-2b2452?style=for-the-badge&amp;logo=modelcontextprotocol&amp;logoColor=ffffff" alt="Model Context Protocol"></a>
+  <a href="https://obsidian.md/"><img src="https://img.shields.io/badge/Obsidian-2b2452?style=for-the-badge&amp;logo=obsidian&amp;logoColor=b6a0ef" alt="Obsidian"></a>
+  <a href="https://git-scm.com/"><img src="https://img.shields.io/badge/Git-2b2452?style=for-the-badge&amp;logo=git&amp;logoColor=f08d75" alt="Git"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/lpaiu-cs/osk-system/releases"><img src="https://img.shields.io/github/v/release/lpaiu-cs/osk-system?style=flat-square&amp;color=9bd8c4&amp;labelColor=18232d" alt="최신 릴리스"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e8c47c?style=flat-square&amp;labelColor=18232d" alt="MIT 라이선스"></a>
-  <img src="https://img.shields.io/badge/data-local%20files-9bd8c4?style=flat-square&amp;labelColor=18232d" alt="로컬 파일에 저장">
+  <a href="https://github.com/lpaiu-cs/osk-system/releases"><img src="https://img.shields.io/github/v/release/lpaiu-cs/osk-system?style=flat-square&amp;color=7fe3c4&amp;labelColor=2b2452" alt="최신 릴리스"></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-ffcb45?style=flat-square&amp;labelColor=2b2452" alt="MIT 라이선스"></a>
 </p>
 
 <p align="center">
   <a href="#시작하기">시작하기</a> ·
-  <a href="#실제-저장되는-모습">저장 구조</a> ·
   <a href="#어떻게-자라나">동작 방식</a> ·
-  <a href="#벤치마크와-실측-근거">벤치마크</a> ·
   <a href="#지원-하네스와-기술-스택">지원 하네스</a> ·
-  <a href="#통치와-문서-지도">통치와 문서</a>
+  <a href="#통치와-문서-지도">문서</a>
 </p>
 
 ---
@@ -51,9 +50,9 @@
 https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/public-docs/INSTALL-AGENT.md 를 읽고 이 기기에 osk-system을 설치해 줘. Git 설정은 해당 폴더에서만 바꾸고 동기화는 내가 요청할 때만 켜 줘.
 ```
 
-직접 설치하려면 [공식 v7.2.1 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.1/osk-system-v7.2.1.zip)을 받아 [1단계](public-docs/GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
+직접 설치하려면 [공식 v7.2.2 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.2/osk-system-v7.2.2.zip)을 받아 [1단계](GETTING-STARTED.ko.md#1단계-vault-만들기)를 따르세요. GitHub의 **Code → Download ZIP**은 개발용 소스 묶음입니다.
 
-**3. 첫 작업 폴더를 여세요.** 새 대화에 **osk 활성화 확인**을 첫 메시지로 보내세요. 답변이 끝나면 **“OSK 지금 잘 돼?”**라고 물어보세요. 에이전트가 [연결을 확인](public-docs/INSTALL-AGENT.md#8-check-the-connection)합니다. [30초 자가 점검](public-docs/GETTING-STARTED.ko.md#30초-자가-점검)
+**3. 첫 작업 폴더를 여세요.** 새 대화에 **osk 활성화 확인**을 첫 메시지로 보내세요. 답변이 끝나면 **“OSK 지금 잘 돼?”**라고 물어보세요. 에이전트가 [연결을 확인](INSTALL-AGENT.md#8-check-the-connection)합니다. [30초 자가 점검](GETTING-STARTED.ko.md#30초-자가-점검)
 
 ## 왜 만들었나
 
@@ -67,14 +66,14 @@ https://raw.githubusercontent.com/lpaiu-cs/osk-system/main/public-docs/INSTALL-A
 > 이후의 이해·판단·감사·작업에 다시 작동시키는 system이다.
 
 <p align="center">
-  <a href="public-docs/assets/readme/obsidian-graph.png"><img src="public-docs/assets/readme/obsidian-graph.png" alt="실제 osk-system 보관함의 Obsidian 전체 그래프: 초록색과 보라색 지식 노드들이 군집을 이루며 연결된 모습" width="680"></a>
+  <a href="assets/readme/obsidian-graph.png"><img src="assets/readme/obsidian-graph.png" alt="실제 osk-system 보관함의 Obsidian 전체 그래프: 초록색과 보라색 지식 노드들이 군집을 이루며 연결된 모습" width="680"></a>
   <br>
   <sub>지식이 자란 실제 보관함의 Obsidian 그래프 예시 이미지.</sub>
 </p>
 
 ## 시작하기
 
-설치와 [연결 점검](public-docs/INSTALL-AGENT.md#8-check-the-connection)을 마치면 평소처럼 에이전트와 일하면 된다.
+설치와 [연결 점검](INSTALL-AGENT.md#8-check-the-connection)을 마치면 평소처럼 에이전트와 일하면 된다.
 
 **“OSK 사용 현황 보여 줘”**라고 물으면 이 기기에서 사용하는 앱별 연결 상태와 남은 작업을 한 번에 볼 수 있다. `fork 연결 안 됨`은 대화를 추적하지만 백그라운드 자동 정리가 준비되지 않았다는 뜻이다.
 
@@ -128,7 +127,7 @@ derived-from: "[[주문 데이터 백업 시간]]"
 
 `derived-from`은 결정과 근거를 잇는다. 백업이 새벽 1시 반에 끝나도록 바뀌어 `주문 데이터 백업 시간` 노트를 고치면, OSK는 `매출 집계 시작 시각`을 재검토 목록에 올린다. 기존 결정은 그대로 남는다.
 
-[![Obsidian에서 노트와 그 노트에 연결된 문서를 나란히 열어 본 모습](public-docs/assets/readme/obsidian-note-local-graph.png)](public-docs/assets/readme/obsidian-note-local-graph.png)
+[![Obsidian에서 노트와 그 노트에 연결된 문서를 나란히 열어 본 모습](assets/readme/obsidian-note-local-graph.png)](assets/readme/obsidian-note-local-graph.png)
 
 *실제 보관함에서 노트와 주변 문서를 함께 읽는 모습이다. 파일은 일반 텍스트 편집기로도 열 수 있다.*
 
@@ -140,7 +139,7 @@ derived-from: "[[주문 데이터 백업 시간]]"
 | **Domain** · `00_Domain/` | 여러 프로젝트에 적용할 수 있는 장애 진단법과 재발 방지 원칙 |
 | **Person** · `00_Person/` | 사용자의 기록과 선호, 에이전트에게 맡긴 일과 그 조건 |
 
-**v7부터** 대화 검토는 한 번 겪은 일도 기억할 수 있고, 주기 검토는 여러 경험을 연결해 사용자가 무엇을 원하는지 추론합니다. 이 글도 보관함과 함께 동기화됩니다. “나에 대해 뭘 기억해? 근거도 보여 줘”라고 물어보세요. [잘못된 기억을 고치거나 사용자상 검토를 멈추는 방법](public-docs/UPGRADING.ko.md)
+**v7부터** 대화 검토는 한 번 겪은 일도 기억할 수 있고, 주기 검토는 여러 경험을 연결해 사용자가 무엇을 원하는지 추론합니다. 이 글도 보관함과 함께 동기화됩니다. “나에 대해 뭘 기억해? 근거도 보여 줘”라고 물어보세요. [잘못된 기억을 고치거나 사용자상 검토를 멈추는 방법](UPGRADING.ko.md)
 
 ## Governance
 
@@ -155,14 +154,14 @@ derived-from: "[[주문 데이터 백업 시간]]"
 
 | 문서 | 무엇을 정하나 |
 |---|---|
-| [헌법](_governance/Constitution.md) | 기억의 소유권, 지식의 구조, 위임과 승인, 규칙을 고치는 절차 |
-| [시행령](_governance/Bylaws.md) | 노트와 근거를 쓰고 연결하는 법, 주제를 나누고 다시 검토하는 기준 |
-| [엔진 명세](_governance/Mechanism.md) | 파일 형식, 출처와 승인 이력, 에이전트 도구와 대화 검토 절차 |
-| [Workbench 계약](_governance/Workbench-Contract.md) | 운영 기록과 정리 중인 자료를 보관하고 처리하는 규칙 |
+| [헌법](../_governance/Constitution.md) | 기억의 소유권, 지식의 구조, 위임과 승인, 규칙을 고치는 절차 |
+| [시행령](../_governance/Bylaws.md) | 노트와 근거를 쓰고 연결하는 법, 주제를 나누고 다시 검토하는 기준 |
+| [엔진 명세](../_governance/Mechanism.md) | 파일 형식, 출처와 승인 이력, 에이전트 도구와 대화 검토 절차 |
+| [Workbench 계약](../_governance/Workbench-Contract.md) | 운영 기록과 정리 중인 자료를 보관하고 처리하는 규칙 |
 
 정식 릴리스는 `release.json`에 파일별 해시를 기록한다. 사용자가 갱신을 요청하면 먼저 변경 내역을 보여 주고, 다시 확인받은 뒤에 적용한다.
 
-[시작 안내서](public-docs/GETTING-STARTED.ko.md) · [설치와 설정](public-docs/SETUP.md) · [에이전트로 점검하기](public-docs/OPERATE-AGENT.md) · [판 올리기](public-docs/UPGRADING.ko.md) · [파일 형식](public-docs/FORMAT.md)
+[시작 안내서](GETTING-STARTED.ko.md) · [설치와 설정](SETUP.md) · [에이전트로 점검하기](OPERATE-AGENT.md) · [판 올리기](UPGRADING.ko.md) · [파일 형식](FORMAT.md)
 
 ## 지원 하네스와 기술 스택
 
@@ -183,15 +182,15 @@ Claude Code, 대화형 Codex CLI, Antigravity에서 백그라운드 실행 조�
 
 ## 사용 전에 알아둘 점
 
-> **공개 베타** — 관리자가 Windows 11에서 매일 쓰고 있습니다. 정식 릴리스는 Windows·Linux·macOS에서 모두 CI를 통과해야 합니다. [macOS 검증 범위와 결과](public-docs/OPERATING.md#macos-verification)도 확인할 수 있습니다.
+> **공개 베타** — 관리자가 Windows 11에서 매일 쓰고 있습니다. 정식 릴리스는 Windows·Linux·macOS에서 모두 CI를 통과해야 합니다. [macOS 검증 범위와 결과](OPERATING.md#macos-verification)도 확인할 수 있습니다.
 
-- **백업** — 기기를 잃으면 보관함과 그 안의 Git 이력도 함께 잃을 수 있다. 갱신 전에 다른 곳에 사본을 보관한다. [Git 동기화](public-docs/GETTING-STARTED.ko.md#선택-git으로-vault-동기화하기)는 선택 사항이며 여러 기기에서 쓰려면 개인 비공개 원격 저장소가 필요하다.
-- **대화 검토** — 자동 포착에는 훅이 필요하고 백그라운드 검토에는 구독 사용량이 든다. 에이전트가 다시 쓸 만한 내용을 찾았을 때만 기록한다. [검토 방식과 실행 조건](public-docs/response-growth.md)
+- **백업** — 기기를 잃으면 보관함과 그 안의 Git 이력도 함께 잃을 수 있다. 갱신 전에 다른 곳에 사본을 보관한다. [Git 동기화](GETTING-STARTED.ko.md#선택-git으로-vault-동기화하기)는 선택 사항이며 여러 기기에서 쓰려면 개인 비공개 원격 저장소가 필요하다.
+- **대화 검토** — 자동 포착에는 훅이 필요하고 백그라운드 검토에는 구독 사용량이 든다. 에이전트가 다시 쓸 만한 내용을 찾았을 때만 기록한다. [검토 방식과 실행 조건](response-growth.md)
 - **재검토 범위** — OSK는 근거로 연결한 노트의 변경을 추적한다. 실제 서버 설정이 바뀌었는지는 별도로 확인해야 한다.
 - **동기화** — 인용한 대화도 동기화될 수 있다. 노트에 비밀값을 적지 말고 본인의 비공개 Git 저장소를 사용한다.
 
 ## 벤치마크와 실측 근거
 
-[자체 실험과 재현 방법](benchmarks/README.md) · [검색 속도 측정](public-docs/performance-index.md)
+[자체 실험과 재현 방법](https://github.com/lpaiu-cs/osk-system/blob/main/benchmarks/README.md) · [검색 속도 측정](performance-index.md)
 
-[로드맵](public-docs/v6-roadmap.md) · [릴리스](https://github.com/lpaiu-cs/osk-system/releases) · [MIT 라이선스](LICENSE)
+[로드맵](v6-roadmap.md) · [릴리스](https://github.com/lpaiu-cs/osk-system/releases) · [MIT 라이선스](../LICENSE)

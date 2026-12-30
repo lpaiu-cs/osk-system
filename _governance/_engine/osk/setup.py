@@ -371,7 +371,7 @@ def _synced(vault: Vault, path: Path) -> bool:
     return r.returncode == 1          # 0 무시된다 · 1 무시되지 않는다 · 128 저장소가 아니다
 
 
-def _fork_entry(adapter, current: dict, uninstall: bool, enabled: bool | None) -> dict | None:
+def _fork_entry(adapter, current: dict, uninstall: bool, enabled: bool | None, *, apps: list[str]) -> dict | None:
     present = adapter.name in current
     have = current.get(adapter.name)
     if uninstall:
@@ -385,11 +385,15 @@ def _fork_entry(adapter, current: dict, uninstall: bool, enabled: bool | None) -
         return {"action": "keep" if unset else change, "path": None}
     if (enabled is None and unset) or (isinstance(have, str) and Path(have).is_file()):
         return {"action": "keep", "path": have}
+    # Codex Desktop and a separate PATH install can ship different versions.
+    # Keep explicit paths and opt-outs above, and leave CLI-only installs alone.
+    if bundled := adapter.bundled_review_cli(apps):
+        return {"action": change, "path": str(bundled)}
     cli = _native_cli(adapter)
     return {"action": change, "path": cli} if cli else {"action": "manual"}
 
 
-def _fork(vault: Vault, targets: list, uninstall: bool, enabled: bool | None = None) -> dict:
+def _fork(vault: Vault, targets: list, uninstall: bool, enabled: bool | None = None, *, apps: list[str] | None = None) -> dict:
     """백그라운드 검토 CLI를 계획한다. 이미 설정한 유효한 경로는 유지한다."""
     path = response_growth.config_path(vault)
     out: dict = {"file": str(path), "entries": {}, "enabled": enabled}
@@ -397,8 +401,9 @@ def _fork(vault: Vault, targets: list, uninstall: bool, enabled: bool | None = N
         current = _read_json(path)
     except (OSError, ValueError, SetupError) as e:
         return {**out, "error": f"{type(e).__name__}: {e}"}
+    out["apps"] = apps or []
     out["entries"] = {a.name: entry for a in targets if a.fork
-                      if (entry := _fork_entry(a, current, uninstall, enabled)) is not None}
+                      if (entry := _fork_entry(a, current, uninstall, enabled, apps=out["apps"])) is not None}
     if not uninstall and out["entries"] and _synced(vault, path):
         out["notes"] = [f"{path} is not ignored by Git — this device's CLI path will carry over to other "
                         "devices. Add `.osk/` to `.gitignore`"]
@@ -473,7 +478,8 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
     out["task"] = services.plan(vault, manager, "growth", services.job(vault, "growth", command_files=files, at=at), False)
     if out["task"].get("action") == "add" and growth_ledger.daily_status(vault)["ran"]:
         notes.append("A scheduled run occurred within the last 3 days — if it is registered on another "
-                     "device, keep it in one place (results are shared across all devices via the ledger)")
+                     "device, keep it in one place. Results are shared, but pending chats need review "
+                     "on the device where they were recorded.")
     if out["command"]["action"] == "add" and _synced(vault, file):
         notes.append(f"{file} is not ignored by Git — add `.osk/` to `.gitignore`")
     if notes:
@@ -748,7 +754,7 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
             # Both Codex apps use the same registration and review settings.
             fork_hosts = {app_selection.host(app) for app in only}
             pool = [a for a in pool if a.name in fork_hosts]
-        extras["fork"] = _fork(vault, pool, uninstall, fork)
+        extras["fork"] = _fork(vault, pool, uninstall, fork, apps=after)
     system = not only and everything
     manager = services.backend(vault) if schedule is not None or sync or system else None
     if schedule is not None or system:
@@ -1000,7 +1006,8 @@ def _write_fork(vault: Vault, approved: dict, uninstall: bool, stamp: str) -> di
     path = Path(approved["file"])
     step = {"step": "fork CLI", "file": str(path)}
     with core.device_lock(vault):
-        now = _fork(vault, [adapters.get(n) for n in approved["entries"]], uninstall, approved["enabled"])
+        now = _fork(vault, [adapters.get(n) for n in approved["entries"]], uninstall, approved["enabled"],
+                    apps=approved.get("apps"))
         if now.get("error") or now["entries"] != approved["entries"]:
             return {**step, "ok": False, "error": (
                 "The fork configuration changed after confirmation — no changes were written. Re-plan setup "

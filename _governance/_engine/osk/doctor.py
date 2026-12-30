@@ -278,11 +278,12 @@ def _hook(vault: Vault, adapter, event: str, hooks: list[dict], run: dict | None
             return _item("warn", f"Hook {name}", f"{where} · This registration is disabled.", adapter.reload)
         if shared:
             return _item("warn", f"Hook {name}", f"{where} · {ran}" if run else where, _ONE)
-        if adapter.name == "codex" and missing:
+        if missing:
             detail = ("Side chats and forks skip this hook" if missing == ["fork"] else
                       f"SessionStart skips {'|'.join(missing)}")
             return _item("warn", f"Hook {name}", f"{where} · {detail}",
-                         "Review `setup.py --harness codex` for missing registrations. Check new entries in /hooks.")
+                         f"Review `setup.py --harness {adapter.name}` for missing registrations. "
+                         "Check new entries in /hooks.")
         for entry in mine:
             limit = entry.get("timeout")
             if type(limit) in (int, float) and limit < base.HOOK_TIMEOUT:
@@ -426,8 +427,9 @@ def _fork(vault: Vault, adapter) -> dict:
     except (OSError, ValueError) as exc:
         return dict(_item("warn", "fork", f"Could not evaluate the configuration — {exc}"), issue="unknown")
     if verdict["mode"] == "background":
-        return _item("ok", "fork", "Background fork review is ready to use your subscription — reviews run "
-                                   "after every 9 Stop events for successful final answers")
+        return _item("ok", "fork", "Subscription CLI check passed. Review is scheduled after every 9 Stop "
+                     "events for successful final answers. Check a specific chat with "
+                     f"`fork doctor --harness {adapter.name} --session ID`")
     return dict(_item("warn", "fork", f"Using in-session review — {verdict.get('reason')}",
                       f"Run `fork doctor --harness {adapter.name}` to see the evidence"), issue=issue)
 

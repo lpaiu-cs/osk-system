@@ -24,6 +24,18 @@ SCRIPTS = {"start": "claude_session_start.py", "input": "claude_prompt_submit.py
 # 설치가 쓰는 osk 훅의 제한(초). 이보다 짧게 등록된 훅은 부하에서 끝나기 전에 끊긴다 — 손으로
 # 등록한 기기의 입력 훅이 10초였다(#192). `doctor`가 알린다.
 HOOK_TIMEOUT = 30
+# 추론 강도는 물려받되 xhigh를 넘는 값만 상한(xhigh)으로 내린다(low·medium·high·xhigh는 그대로 둔다).
+EFFORT_CAP = "xhigh"
+_ABOVE_EFFORT_CAP = frozenset({"max", "ultra", "persistent"})
+
+
+def cap_effort(level: str | None) -> str | None:
+    """Return `EFFORT_CAP` when `level` exceeds `xhigh`, otherwise return `level` unchanged."""
+    if isinstance(level, str) and level.strip().lower() in _ABOVE_EFFORT_CAP:
+        return EFFORT_CAP
+    return level
+
+
 # 하네스가 사용자 차례에 끼워 넣는 알림 — 사용자의 글이 아니다
 INJECTED = re.compile(r"<(system-reminder|task-notification|local-command-stdout|local-command-stderr|"
                       r"local-command-caveat|in-app-browser-context|ci-monitor-event|recent-project-folders|"
@@ -280,8 +292,9 @@ class Adapter:
     reload = ""      # 등록했는데 이 기기에서 돌지 않았을 때 사용자가 할 일
     events = {"start": "SessionStart", "input": "UserPromptSubmit", "stop": "Stop"}
     # matcher가 고르는 원인 — SessionStart는 시작 원인마다 맞는 묶음만 돈다. 나머지 사건은
-    # matcher 없이 늘 모든 등록이 돈다.
-    sources = {"start": ("startup", "resume", "clear", "compact")}
+    # matcher 없이 늘 모든 등록이 돈다. 갈라진 대화(Claude Code의 fork, Codex Desktop의 사이드 챗)도
+    # 제 대화 ID로 SessionStart(source="fork")를 받는다.
+    sources = {"start": ("startup", "resume", "clear", "compact", "fork")}
     # 설치(`osk.setup`)가 훅 설정 파일에 넣는 묶음의 호스트별 필드 — 모든 원인에 한 묶음.
     matchers = {event: "|".join(causes) for event, causes in sources.items()}
     status: dict[str, str] = {}     # 사건 → 훅이 도는 동안 호스트 화면의 문구(지원 호스트만)
@@ -425,6 +438,10 @@ class Adapter:
         `turn`은 훅 입력의 `turn_id`다. 확인하지 못하면 거짓이다."""
         return False
 
+    def skips_start(self, path: str | None) -> bool:
+        """호스트가 SessionStart를 부르지 않는 대화인가. 부모 대화가 시작됐다는 증거는 아니다."""
+        return False
+
     def transcript_version(self, path: str) -> str | None:
         """전사에 적힌 호스트 판본."""
         return None
@@ -491,6 +508,10 @@ class Adapter:
         if table:
             content["hooks"] = table
         return content
+
+    def bundled_review_cli(self, apps: list[str]) -> Path | None:
+        """선택한 앱에 포함된 대화 검토 CLI. 없으면 기존 CLI 탐색을 따른다."""
+        return None
 
     def cli_candidates(self) -> list[Path]:
         """PATH 밖에서 이 호스트의 네이티브 CLI가 놓이는 자리 — 데스크톱 앱이 둔 CLI."""

@@ -71,7 +71,9 @@ interpreter you installed in every command below (`py -3.12` on Windows,
   URL only if the user chooses remote storage.
 - **Review.** Keep the default background review settings. For optional
   features the user requests, follow [Turn a feature on or off](OPERATE-AGENT.md#turn-a-feature-on-or-off).
-  Leave periodic runs off by default.
+  Leave periodic runs off by default. Explain that short or older conversations
+  can remain pending on the device where they were recorded. A scheduled run
+  elsewhere shares its results but cannot review those local conversations.
 
 ## 3. Download the selected release archive
 
@@ -150,6 +152,11 @@ Use the vault root and the Python from step 1. Replace `HOST` with the
 selected app. Background review is on by default for Claude Code, interactive
 Codex CLI, Codex Desktop and Antigravity (`agy` CLI). Keep the same options throughout,
 including `--no-fork` if the user chose in-session review.
+
+For Claude Code and Codex, explain that background reviews can also use the
+subscription for one overdue chat on this device every 24 hours per vault,
+up to nine turns. Choosing `--no-fork` disables that extra review. Periodic
+runs have their own setting.
 
 For an optional preview, run the command without `--apply`.
 

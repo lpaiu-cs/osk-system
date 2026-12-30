@@ -32,7 +32,7 @@ Please redact real tokens, private vault notes, or raw session transcripts from 
 
 ### Out of Scope
 
-See [README.md](README.md#known-limitations) for full details on these documented design boundaries:
+See [README.md](../README.md#things-to-know) for full details on these documented design boundaries:
 
 - **Protected regions** are designed to surface and revert honest mistakes, not to act as a security boundary against arbitrary write access to the vault directory.
 - **Node bodies** are not secret-filtered by design (the filter covers cited records, Scope memory, and writes distilled from cited records).

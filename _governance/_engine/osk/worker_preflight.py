@@ -57,7 +57,7 @@ FORK_DENY = json.dumps({'hookSpecificOutput': {
 FORK_HOOK = {'type': 'command', 'command': f"echo '{FORK_DENY}'"}
 
 
-CLAUDE_FORK_SETTINGS = json.dumps({'forceLoginMethod': 'claudeai', 'hooks': {'PreToolUse': [
+CLAUDE_FORK_SETTINGS = json.dumps({**adapters.claude.WORKER_SETTINGS, 'hooks': {'PreToolUse': [
     {'matcher': FORK_TOOLS, 'hooks': [FORK_HOOK]}]}})
 
 
@@ -200,9 +200,17 @@ def codex_overrides(source: dict) -> list[str]:
     # -c replaces only the top-level key (e.g. a local bridge); preflight refuses a
     # profile/provider base_url, which native config resolution would prefer.
     settings = {'forced_login_method': 'chatgpt', 'model_provider': 'openai',
-                'openai_base_url': OPENAI_ENDPOINT, 'model_reasoning_effort': source['effort'], 'approval_policy': approval,
+                'openai_base_url': OPENAI_ENDPOINT, 'model_reasoning_effort': base.cap_effort(source['effort']),
+                'approval_policy': approval,
                 'approvals_reviewer': reviewer, 'sandbox_mode': 'read-only'}
     return [part for key, value in settings.items() for part in ('-c', key + '=' + _toml_value(value))] + _codex_hook_args()
+
+
+def codex_recovery_args(source: dict, python: str, server: str, root: str) -> list[str]:
+    """A standalone, read-only review with only the original device's vault MCP."""
+    config = {adapters.MCP_NAME: {'command': python, 'args': [server], 'env': {'OSK_VAULT_ROOT': root},
+                                  'default_tools_approval_mode': 'approve'}}
+    return [*codex_overrides(source), '-c', 'mcp_servers=' + _toml_value(config)]
 
 
 def _codex_hook_args() -> list[str]:
@@ -786,15 +794,20 @@ def _preflight_antigravity(source: dict, executable: str, cwd: str, env: dict,
     return executable
 
 
+class VersionCheckFailed(ValueError):
+    """The CLI did not demonstrate compatibility with the source session."""
+
+
 def _check_version(harness: str, executable: str, expected: str | None, cwd: str, env: dict,
                    require_version: bool, timeout: float, *, check_verified: bool = True) -> None:
     version = cli_query(executable, ['--version'], cwd, env, timeout)
     if harness == 'antigravity':
         _check_antigravity_version(version, check_verified)
         return
-    if (version.returncode or require_version and not expected or
-            expected and not re.search(r'(?<![\w.])' + re.escape(expected) + r'(?![\w.])', version.stdout)):
-        raise ValueError('configured CLI version differs from the source harness; fork was not started')
+    if version.returncode or require_version and not expected:
+        raise VersionCheckFailed('CLI or source version unavailable; fork was not started')
+    if expected and not re.search(r'(?<![\w.])' + re.escape(expected) + r'(?![\w.])', version.stdout):
+        raise VersionCheckFailed('configured CLI version differs from the source harness; fork was not started')
     # Claude Code has no fork upper version bound. It ships almost daily, so a pinned `verified`
     # turned every fork off within a day of each bump (2.1.281 pinned 09-26, gated 11-30, 2.1.335
     # by 12-06). Containment is the PreToolUse deny in `CLAUDE_FORK_SETTINGS`, and

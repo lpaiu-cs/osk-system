@@ -12,7 +12,7 @@ import json
 
 from . import (core, epoch, organization, provenance, rechecks, evictions, distillation, harness, response_growth,
                conversation_capture, conversation_state, growth_ledger, growth_plan, raw, update_state,
-               worker_metrics)
+               worker_metrics, review_recovery)
 from .vault import Vault
 
 
@@ -83,7 +83,7 @@ def _integration(vault: Vault, states: list[dict]) -> dict:
 
 def _invocation(plan: dict) -> str:
     declared = plan.get('invocation')
-    if declared in {'manual', 'user_request', 'scheduled', 'stop_hook', 'unknown'}:
+    if declared in {'manual', 'user_request', 'scheduled', 'stop_hook', 'recovery', 'unknown'}:
         return declared
     if str(plan.get('work_context', '')).startswith('stop:'):
         return 'legacy_stop_context'
@@ -254,6 +254,7 @@ def report(vault: Vault, *, since: str | None = None, until: str | None = None, 
         saved.extend(conversation_states(vault))
         return _integration(vault, saved)
     states = section('integration', integration_inventory)
+    section('recovery', lambda: review_recovery.status(vault))
     def review_history():
         reviews = _window([{**r, 'harness': s['harness'], 'conversation_id': s['conversation_id']}
                            for s in saved for r in s['reviews']], begin, end)

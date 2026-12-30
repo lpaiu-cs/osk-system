@@ -15,6 +15,7 @@ def ledger_path(vault: Vault) -> Path:
     return vault.ledger / "growth.jsonl"
 
 
+LOCAL_DAYS = Path(".osk/growth/days.jsonl")  # Device-local, unlike the shared growth ledger.
 SHARED_QUEUES = ("candidates", "scope_jobs", "organization_jobs", "eviction_jobs", "recheck_claim_jobs", "recheck_jobs")
 QUEUES = SHARED_QUEUES + ("person_jobs",)
 

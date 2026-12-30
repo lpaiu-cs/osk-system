@@ -55,10 +55,11 @@ def cite(vault: Vault, conversation: str, quote: str | None = None, turn: str | 
     copies the user's words from the harness transcript and keeps the agent's reply as
     location and hash; the caller names the turn and never resends its text."""
     harness, sid = _conversation(vault, conversation)
-    # 착지 확인·기록·고정을 이 대화의 잠금 하나 안에서 한다 — 같은 대화의 첫 인용 둘이 서로 다른
-    # scope로 갈리지 않는다. 잠금 순서는 검토 ACK와 같다(대화 잠금 → 변경 잠금).
+    # 큰 원본을 읽는 동안 이 대화의 훅이 기다리지 않게 커서만 잠그고 읽는다. 인용은 커서를 바꾸지 않고,
+    # 같은 턴을 두 번 적지 않는 일은 변경 잠금 안의 `raw.append_rounds`가 맡는다.
     with conversation_state.state_lock(vault, harness, sid) as p:
-        return _cite(vault, p, conversation_state.load_state(vault, p, harness, sid), harness, sid, quote, turn, note, session, space, user)
+        s = conversation_state.load_state(vault, p, harness, sid)
+    return _cite(vault, s, harness, sid, quote, turn, note, session, space, user)
 
 
 def _load_cite_turns(source: str, harness: str, sid: str, s: dict) -> list[dict]:
@@ -193,7 +194,7 @@ def _observation_line(out: dict, fallback_date: str | None = None) -> str:
     return f"- {day} · `{out['coordinate']}` — <what the turn showed>"
 
 
-def _cite(vault: Vault, p: Path, s: dict, harness: str, sid: str, quote, turn, note, session, space, user) -> dict:
+def _cite(vault: Vault, s: dict, harness: str, sid: str, quote, turn, note, session, space, user) -> dict:
     session = session or s["session"]
     # 인용 기록은 루트 `_cited/` 한 자리다(헌법 4조 3항) — 인용에 착지도 결속도 필요 없다. 훅이나
     # `integration capture`가 아직 세션을 적지 못한 대화도 원본 전사가 있거나 호출자가 `user=`로

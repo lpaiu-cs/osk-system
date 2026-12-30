@@ -532,7 +532,7 @@ def status(vault: Vault, key: str) -> dict:
 
 def claude_user_hashes(vault: Vault, sid: str, want_uuids: set[str]) -> dict[str, str]:
     """읽기 전용으로 Claude 대화의 원본 전사에서 각 턴 UUID의 유효 `user_sha256`을 계산한다(#442).
-    `mutation_lock` 안에서 불리므로 `state_lock`은 잡지 않으며, 전사가 없으면 빈 딕셔너리를 돌려준다."""
+    전사가 없으면 빈 딕셔너리를 돌려준다. 큰 전사는 읽는 데 몇 초가 걸리므로 `mutation_lock` 밖에서 부른다."""
     try:
         p = conversation_state.state_path(vault, "claude", sid)
         s = conversation_state.load_state(vault, p, "claude", sid)
@@ -556,42 +556,43 @@ def claude_user_hashes(vault: Vault, sid: str, want_uuids: set[str]) -> dict[str
     return out
 
 
-def _fork_wanted_natives(vault: Vault, missing: list[tuple[str, str]]) -> dict[str, set[str]]:
-    """미인용 Claude UUID 턴 중 다른 기록에 같은 `(UUID, user_sha256)`으로 인용된 `native → {user_sha256}`(#442)."""
-    cand = raw.find_cited_claude_turns(vault, {uid for _, uid in missing})
-    if not cand:
-        return {}
-    by_conv: dict[str, set[str]] = {}
-    for sid, uid in missing:
-        if uid in cand:
-            by_conv.setdefault(sid, set()).add(uid)
+def _fork_wanted_natives(vault: Vault, copies: dict[str, dict[str, list]]) -> dict[str, set[str]]:
+    """`copies`(`_cited_turns`) 가운데 발화까지 같은 `(UUID, user_sha256)`인 `native → {user_sha256}`(#442)."""
     fork_wanted: dict[str, set[str]] = {}
-    for sid, uids in by_conv.items():
-        actual = claude_user_hashes(vault, sid, uids)
-        for uid, expected_sha in actual.items():
-            for other_native, usha in cand.get(uid, ()):
+    for sid, cited in copies.items():
+        for uid, expected_sha in claude_user_hashes(vault, sid, set(cited)).items():
+            for other_native, usha in cited[uid]:
                 if usha == expected_sha:
                     fork_wanted.setdefault(other_native, set()).add(expected_sha)
     return fork_wanted
 
 
-def _discover_wanted(vault: Vault, raw_refs: list[str], idx) -> tuple[set[str], dict[str, set[str]]]:
-    """`discover`가 대조할 인용 완료 출처 집합 — Claude 포크 재사용은 `user_sha256`까지 일치할 때만 묶는다(#442)."""
+def _cited_turns(vault: Vault, raw_refs: list[str]) -> tuple[set[str], dict[str, dict[str, list]]]:
+    """원본 턴 가운데 제 기록에 인용된 것과, 아직 아니지만 다른 기록이 같은 UUID로 인용한 Claude 턴
+    (`대화 → {UUID: [(native, user_sha256), …]}`). 포크 재사용은 발화까지 같아야 하므로(#442) 뒤의 것은
+    `_fork_wanted_natives`가 원본과 견준다."""
     native = [ref for ref in raw_refs if raw.is_native(ref)]
     cited = set()
     for record in {conversation_state.record_name(*ref.split(":", 3)[1:3]) for ref in native}:
         path = raw.locate_record(vault, record)
         text = raw.read_exact(path) if path else ""
         cited |= {raw.cited_native(text[a:b]) for a, b in raw.round_spans(text).values()}
-    wanted = {ref for ref in native if ref in cited}
     missing = [(parts[2], parts[3]) for ref in native if ref not in cited
                and ref.startswith("native:claude:") and len(parts := ref.split(":", 3)) == 4
                and raw.UUID_RE.fullmatch(parts[3])]
-    fork_wanted = _fork_wanted_natives(vault, missing) if missing else {}
-    wanted |= {_source(vault, ref, idx)["ref"] for ref in raw_refs if not raw.is_native(ref)}
-    if any("#" not in ref for ref in wanted if not raw.is_native(ref)):
+    elsewhere = raw.find_cited_claude_turns(vault, {uid for _, uid in missing})
+    copies: dict[str, dict[str, list]] = {}
+    for sid, uid in missing:
+        if uid in elsewhere:
+            copies.setdefault(sid, {})[uid] = elsewhere[uid]
+    return {ref for ref in native if ref in cited}, copies
+
+
+def _stored_refs(vault: Vault, raw_refs: list[str], idx) -> set[str]:
+    stored = {_source(vault, ref, idx)["ref"] for ref in raw_refs if not raw.is_native(ref)}
+    if any("#" not in ref for ref in stored):
         raise write.WriteError("proof discovery accepts exact raw round references only")
-    return wanted, fork_wanted
+    return stored
 
 
 def _read_prov_rows_safe(vault: Vault) -> list[dict] | None:
@@ -619,9 +620,15 @@ def discover(vault: Vault, raw_refs: list[str], limit: int = 8, scan_limit: int 
             or not 1 <= limit <= 32 or not 1 <= scan_limit <= 1024):
         raise write.WriteError("bounded raw references and discovery limits required")
     with mutation_lock(vault):
+        wanted, copies = _cited_turns(vault, raw_refs)
+    # These two read the transcript, which takes seconds when it is large. Citations are append-only,
+    # so what the first lock found still holds under the second.
+    fork_wanted = _fork_wanted_natives(vault, copies)
+    at = since() if since and (wanted or fork_wanted or not all(map(raw.is_native, raw_refs))) else None
+    with mutation_lock(vault):
         idx = graph.Index(vault)
         nodefile.require_complete(idx)
-        wanted, fork_wanted = _discover_wanted(vault, raw_refs, idx)
+        wanted |= _stored_refs(vault, raw_refs, idx)
         if not wanted and not fork_wanted:
             return {"proofs": [], "errors": [], "scanned": 0, "truncated": False}
         # Preserve local_lock_path's vault-specific fallback suffix; in a shared
@@ -634,7 +641,6 @@ def discover(vault: Vault, raw_refs: list[str], limit: int = 8, scan_limit: int 
         # turns: a long receipt history alone no longer reads "incomplete" (#227). A day absorbs
         # clock skew between the transcript and the file system. With no known time the newest
         # scan_limit receipts are all it reads, and it says so.
-        at = since() if since else None
         if at is not None:
             paths = [path for path in paths if path.stat().st_mtime >= at - 86400]
         records, prov_rows = raw.Records(vault), _read_prov_rows_safe(vault)

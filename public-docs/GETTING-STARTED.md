@@ -182,7 +182,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v7.2.1 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v7.2.2 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -245,7 +245,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## Step 1: Create your vault
 
-Use the [official v7.2.1 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.1/osk-system-v7.2.1.zip).
+Use the [official v7.2.2 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.2/osk-system-v7.2.2.zip).
 GitHub’s **Code → Download ZIP** and **Source code** links contain the
 development tree. You can use a newer `osk-system-<tag>.zip` from
 [Releases](https://github.com/lpaiu-cs/osk-system/releases) if you use the
@@ -277,7 +277,7 @@ same tag in Step 2.
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v7.2.1"
+   git commit -m "Initialize osk-system v7.2.2"
    git log -1 --oneline
    ```
 
@@ -348,19 +348,19 @@ Now record the release baseline. A fresh clone has no record of which release
 its files came from. Recording it lets future updates tell release files apart
 from local edits. The updater downloads the release from GitHub to compare.
 Check that this vault's `release.json` names the version you chose to install.
-Replace the example `v7.2.1` with that version. Omit `--apply` to review the
+Replace the example `v7.2.2` with that version. Omit `--apply` to review the
 changes, including the rules and engine in `_governance`.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v7.2.1 --apply
+.venv/bin/python -m osk.update --to v7.2.2 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v7.2.1 --apply
+.venv\Scripts\python.exe -m osk.update --to v7.2.2 --apply
 ```
 
 On a fresh copy, matching files appear under `rebaseline`. The updater records
@@ -401,7 +401,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v7.2.1` in this example). On Windows, use
+`current` (`v7.2.2` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 
@@ -437,7 +437,7 @@ beside them instead of replacing them. On Windows, change `.venv/bin/python` to
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|resume|clear|compact",
+        "matcher": "startup|resume|clear|compact|fork",
         "hooks": [
           {
             "type": "command",
@@ -476,6 +476,10 @@ beside them instead of replacing them. On Windows, change `.venv/bin/python` to
 The same scripts serve Claude Code and Codex. The `claude_` prefix in two of the
 file names is historical.
 
+Claude Code also uses `fork` for forked chats. If an older `SessionStart` registration
+omits `fork` from its `matcher`, forked chats start without their saved memory. Review
+the plan from `setup.py --harness claude`, then apply it.
+
 **Check:** first, run the session-start hook by hand from one of your project
 repositories. It prints what a new session there would receive. On Windows, run
 it in Git Bash with `.venv/Scripts/python.exe`. PowerShell can add a byte-order
@@ -511,7 +515,7 @@ codex mcp add osk-system -- <vault>/.venv/Scripts/python.exe <vault>/_governance
 ```
 
 This adds an `[mcp_servers.osk-system]` table with `command` and `args` to
-`~/.codex/config.toml`. Codex reads TOML, so do not paste `.mcp.json.example`
+`~/.codex/config.toml`. Codex reads TOML, so do not paste `public-docs/mcp.json.example`
 into it.
 
 **Check:** `codex mcp list` shows `osk-system` with status `enabled`.
@@ -1047,6 +1051,15 @@ that have not been reviewed yet, and writes knowledge through MCP. It runs on
 your **subscription** login. If the CLI is unavailable, signed out or fails the
 version or containment checks, reviews fall back to the session with a warning.
 Kiro and OpenCode also review inside the session.
+
+With background reviews enabled, Codex and Claude Code can use your subscription
+for **one more chat every 24 hours per vault on this device**. After a successful
+review, a fresh session can review up to nine turns from another chat in the
+same harness whose first pending request is at least 12 hours old. If no chat
+review has finished here in 24 hours, a successful answer in a short chat can
+also trigger this check. OSK skips this step when it cannot confirm available
+quota. See `growth status` for the result. Choosing `--no-fork` also disables
+these extra reviews.
 
 Setup does item 1 by default for Claude Code, Codex CLI, Codex Desktop and Antigravity.
 Specify the app with `--harness`. For example, to keep reviews in the session

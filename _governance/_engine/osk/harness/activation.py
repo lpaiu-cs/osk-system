@@ -42,6 +42,7 @@ def _chats(state: dict) -> dict:
             and isinstance(c.get("wiring", {}), dict)
             and isinstance(c.get("wiring", {}).get("events", []), list)
             and all(isinstance(k, str) for k in c.get("wiring", {}).get("events", []))
+            and isinstance(c.get("skips_start", False), bool)
             and all(type(c.get(k, 0)) in (int, float) for k in stamps)}
 
 
@@ -126,6 +127,7 @@ def entered(vault: Vault, host: str, sid: str, key: str, started_at: float, snap
         row.pop("start_completed", None)
         row.pop("start_input", None)
         row.pop("start_memory", None)
+        row.pop("skips_start", None)
         row.pop("resolved_start_warning", None)
         row.pop("nonce", None)
     _event(vault, host, sid, key, record, start=True)
@@ -191,10 +193,13 @@ def prompted(vault: Vault, host: str, sid: str, key: str, count: int, turns: int
     # 같은 턴의 추가 입력은 새 턴이 아니고(`conversation_capture.tick`) 첫 턴 확인을 무효화하지 않는다.
     turn = turn_id.strip() if isinstance(turn_id, str) else ""
     aborted = _aborted_predecessor(vault, host, sid, turn, transcript_path, last_turn) if turn else None
+    startless = harness.get(host).skips_start(transcript_path)
     early = None
 
     def record(row, now):
         nonlocal early
+        if startless and not row.get("start") and not row.get("start_entered"):
+            row["skips_start"] = True
         if row.get("start_entered") and not row.get("start_completed"):
             # Codex는 같은 대화를 재개하거나 압축한 뒤에도 SessionStart를 다시 부른다.
             if not row.get("start_input") and (host == "codex" or (turns == 1 and count == 0)):
@@ -285,9 +290,11 @@ def _captured(vault: Vault, name: str, sid: str, row: dict) -> bool:
 def evidence(vault: Vault, name: str, state: dict) -> dict:
     """확인용 호출이 있었으면 해당 대화를 택한다. 가장 최근의 미완료 확인도 옛 성공보다 우선한다."""
     chats = _chats(state)
-    if not chats:
+    primary = {sid: row for sid, row in chats.items() if not row.get("skips_start")}
+    pool = primary or chats
+    if not pool:
         return {}
-    sid, row = _latest(chats)
+    sid, row = _latest(pool)
     return {**row, "capture": _captured(vault, name, sid, row)}
 
 
@@ -421,7 +428,7 @@ def _gaps(state: dict, since: float = 0) -> tuple[dict, dict]:
             continue
         if c.get("start_input") and c.get("start_entered"):
             missing_start[sid] = c["start_input"]
-        elif c.get("input") and not c.get("start") and not c.get("start_entered"):
+        elif c.get("input") and not c.get("start") and not c.get("start_entered") and not c.get("skips_start"):
             missing_start[sid] = c["input"]
         if not c.get("waiting"):
             continue
@@ -528,7 +535,7 @@ def _assess(vault: Vault, adapter, servers: list, hooks: list, trust: dict, stat
             row = {"start": None if unfinished else start, "wiring": latest.get("wiring", {})}
     registered = _registered(adapter, hooks)
     issues = {issue for h in hooks if (issue := base.hook_issue(h, trust))}
-    if name == "codex" and "start" in registered:
+    if "start" in registered:
         missing, duplicate = adapter.hook_coverage("start", hooks)
         if missing or duplicate:
             issues.add("coverage")

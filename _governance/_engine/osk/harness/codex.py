@@ -5,13 +5,15 @@ from collections.abc import Iterable
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from .. import native_cli
 from ..native_io import open_native, rollouts
-from .base import MCP_NAME, Adapter, fold
+from .base import EFFORT_CAP, MCP_NAME, Adapter, cap_effort, fold
 
 APPS = ("codex-cli", "codex-desktop")
+_MAC_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 _SEMVER = r"\d+\.\d+\.\d+(?:-[\w.]+)?"
 # `codex exec`의 인자 가운데 `codex exec resume`(0.130 도움말)에 그대로 옮기는 것 — 값을 받는 것과 받지 않는 것.
 _RESUME_VALUED = {"-c", "--config", "-m", "--model", "--enable", "--disable"}
@@ -30,6 +32,15 @@ def review_cwd(argv: list[str], cwd: Path) -> Path:
         if match := re.fullmatch(r"(?:-C=?|--cd=)(.+)", arg):
             return (cwd / match[1]).resolve()
     return cwd
+
+
+def _codex_tail_index(argv: list[str]) -> int:
+    end = len(argv)
+    if argv[-1] == "-":
+        end -= 2 if argv[1:3] == ["exec", "fork"] and len(argv) >= 5 else 1
+    if "--" in argv[2:end]:
+        end = argv.index("--", 2, end)
+    return end
 
 
 def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...]) -> list[str]:
@@ -60,10 +71,29 @@ def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...])
         raise ValueError(f"{prefix}.env_vars must be a list of environment variable names")
     forward = list(dict.fromkeys([*allowed, *names]))
     # Keep the fork's positional pair (parent thread, stdin) together for resume_argv.
-    end = len(argv)
-    if argv[-1] == "-":
-        end -= 2 if argv[1:3] == ["exec", "fork"] and len(argv) >= 5 else 1
+    end = _codex_tail_index(argv)
     return [*argv[:end], "-c", prefix + ".env_vars=" + json.dumps(forward), *argv[end:]]
+
+
+def cap_effort_argv(argv: list[str], layers: Iterable[dict]) -> list[str]:
+    """Append a capped effort when the inherited or given one exceeds it. Codex uses the last `-c` value."""
+    effort = None
+    for layer in layers:
+        effort = layer.get("model_reasoning_effort", effort)
+    for flag, arg in zip(argv, argv[1:]):
+        if flag in ("-c", "--config"):
+            value = arg
+        elif arg.startswith("--config="):
+            value = arg.partition("=")[2]
+        else:
+            continue
+        key, _, raw = value.partition("=")
+        if key.strip() == "model_reasoning_effort":
+            effort = raw.strip().strip("\"'")
+    if cap_effort(effort) == effort:
+        return argv
+    end = _codex_tail_index(argv)
+    return [*argv[:end], "-c", f'model_reasoning_effort="{EFFORT_CAP}"', *argv[end:]]
 
 
 def app_from_meta(meta: dict) -> str | None:
@@ -123,9 +153,6 @@ class Codex(Adapter):
     name = "codex"
     title = "Codex"
     cli = "codex"
-    # Desktop의 사이드 챗도 독립된 대화 ID로 SessionStart(source="fork")를 받는다.
-    sources = {"start": (*Adapter.sources["start"], "fork")}
-    matchers = {"start": "|".join(sources["start"])}
     fork = True
     turns_recover = True    # 옛 판독기는 입력 봉투 몇 가지를 읽지 못했다
     guide = "4b"
@@ -242,6 +269,12 @@ class Codex(Adapter):
         if sandbox and any(a in ("-c", "--config") and v.lstrip().startswith("sandbox_mode") for a, v in zip(out, out[1:])):
             return None
         return [*out, *sandbox, session, "-"]
+
+    def bundled_review_cli(self, apps):
+        if (sys.platform == "darwin" and "codex-desktop" in apps and "codex-cli" not in apps
+                and _MAC_CODEX.is_file() and os.access(_MAC_CODEX, os.X_OK)):
+            return _MAC_CODEX
+        return None
 
     def cli_candidates(self):
         # Windows 데스크톱 앱이 둔 CLI — 옛 `bin/<해시>/`와 Store(MSIX) `WindowsApps/OpenAI.Codex_*/app/resources/`.

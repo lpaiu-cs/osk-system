@@ -6,7 +6,8 @@
 
 Claude·Codex의 기준은 파서를 상태 클래스로 다시 쓰기 전의 엔진(77bcb5e7)이 낸 결과다. v6.4.1은 마지막 완료 턴의
 시각(`last_turn_at`)을 뺀 결과가 기존 기준과 같은지 확인한 뒤 시각을 포함해 해시를 갱신했다.
-마지막 메시지와 고른 답(`last_reply`·`picked`, #534)도 같은 방법으로 더했다.
+마지막 메시지와 고른 답(`last_reply`·`picked`, #534)도 같은 방법으로 더했다. `rounds`가 dialogue-v1의 꼴만 싣게 된
+때에는 앞선 엔진의 `dialogue_v1`을 `rounds`에 놓은 결과와 같은지 모든 조합에서 확인하고 해시를 갱신했다.
 두 하네스의 고정 입력은 파서의 줄을 덮도록 골랐고, 원문과 같은 길(`osk/transcripts.py`에서 실행된 줄의 차례)을 밟는 것만
 넣었다. Claude 전사는 턴 규칙의 조합(`rules`) 아홉 가지로 읽는다. Codex 전사의 기록 쪽(`history_base`)은 원래
 놓였던 폴더의 꼴대로 임시 `CODEX_HOME`에 놓고, 압축본이던 것은 압축해 놓는다.
@@ -99,8 +100,8 @@ def mirrors() -> list[str]:
         return {"type": "event_msg", "payload": {"type": "item_completed", "thread_id": "s", "turn_id": "t",
                                                  "item": item}}
 
-    def users(*inputs) -> tuple:
-        """그 입력으로 연 턴의 사용자 글 — 원래의 꼴과 dialogue-v1의 꼴."""
+    def users(*inputs) -> str:
+        """그 입력으로 연 턴의 사용자 글."""
         answer = {"type": "message", "role": "assistant", "phase": "final_answer",
                   "content": [{"type": "output_text", "text": "a"}]}
         rows = [{"type": "session_meta", "payload": {"id": "s"}},
@@ -112,11 +113,11 @@ def mirrors() -> list[str]:
             path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
             result = transcripts.read(str(path), "codex", "s")
         [found] = result["rounds"]
-        return found["user"], result["dialogue_v1"]["t"]["user"]
+        return found["user"]
 
-    def apart(*each) -> tuple:
+    def apart(*each) -> str:
         """짝짓지 않은 입력들이 차례대로 남은 꼴."""
-        return tuple("\n\n".join(parts) for parts in zip(*each))
+        return "\n\n".join(each)
 
     plain = users(legacy())
     cases = {

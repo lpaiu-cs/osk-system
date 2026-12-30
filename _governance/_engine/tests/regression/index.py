@@ -777,8 +777,9 @@ def test_engine_epoch_fence():
     from osk import epoch, raw as raw_mod, scope_memory as sm_mod
 
     check("적재판을 잡았다", epoch.loaded() != epoch.UNKNOWN, epoch.loaded())
-    check("정상 상태에서는 낡지 않았다", not epoch.stale())
-    check("판은 되풀이해도 같다", epoch.on_disk() == epoch.on_disk())
+    disk = epoch.measure_at(epoch.ENGINE_ROOT)
+    check("정상 상태에서는 낡지 않았다", disk == epoch.loaded() and not epoch.stale())
+    check("판은 되풀이해도 같다", epoch.measure_at(epoch.ENGINE_ROOT) == disk)
 
     # 판의 재료·범위는 **엔진 사본** 위에서 시험한다 — 살아 있는 엔진에 쓰면
     # 같은 기기의 다른 서버 전부가 그 창 동안 쓰기를 거부한다

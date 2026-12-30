@@ -38,6 +38,7 @@ _TMP = Path(tempfile.mkdtemp(prefix="osk-prb-"))
 atexit.register(lambda: shutil.rmtree(_TMP, ignore_errors=True))
 os.environ["OSK_VAULT_ROOT"] = str(_TMP)
 
+import fixed_engine  # noqa: E402,F401
 from osk import (approval_acts, approvals, contract, core, distillation, distillation_store,  # noqa: E402
                  graph, hub_wiring, node_moves, rechecks, region_tree, validate, write)
 from osk.errors import WriteError  # noqa: E402

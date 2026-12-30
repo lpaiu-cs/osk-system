@@ -93,6 +93,22 @@ class RuntimeCases:
                     self.assertEqual(checked['verdict']['mode'], 'background')
                     self.assertNotIn('login_command', checked)
 
+    def test_codex_app_check_uses_ambient_version_only_with_a_thread(self):
+        version = subprocess.CompletedProcess([], 0, 'codex-cli 0.175.0', '')
+        auth = subprocess.CompletedProcess([], 0, 'Logged in using ChatGPT', '')
+        with patch.object(rg, 'settings', return_value={'codex': sys.executable}), \
+                patch.object(rg, 'containment_breach', return_value=None), \
+                patch.object(worker_preflight, 'git_worktree', return_value=True), \
+                patch.object(worker_preflight, 'cli_query', side_effect=[version, version, auth, version, auth]):
+            runtime = {'CODEX_THREAD_ID': 'own', 'CODEX_VERSION': '0.180.0-alpha.5.1'}
+            def check(sid=None):
+                return rg.check(VAULT, 'codex', sid, None, str(Path.home()))
+            with patch.dict(os.environ, runtime):
+                self.assertEqual(check()['warning'], 'cli_version')
+                self.assertEqual(check('another')['mode'], 'background')
+                del os.environ['CODEX_THREAD_ID']
+                self.assertEqual(check()['mode'], 'background')
+
     def test_resumed_codex_uses_only_its_own_runtime_version(self):
         with tempfile.TemporaryDirectory() as folder:
             source = {'harness':'codex','conversation_id':'own','cwd':folder,
@@ -239,7 +255,7 @@ class RuntimeCases:
             self.assertEqual(native_cli.resolve(gone), str(same))
             with patch.object(rg.subprocess, 'run', side_effect=inspect):
                 self.assertEqual(worker_preflight.preflight(VAULT, fresh, gone, env, require_version=False), str(same))
-                with self.assertRaisesRegex(ValueError, 'version differs'):
+                with self.assertRaisesRegex(worker_preflight.VersionCheckFailed, 'version unavailable'):
                     rg.command(VAULT, fresh, gone, env)
 
     def test_claude_desktop_hash_directory_keeps_version_and_installation_boundary(self):
@@ -675,9 +691,16 @@ class RuntimeCases:
             self.assertNotIn('--ephemeral', command)
             self.assertEqual(command[1:3], ['exec', 'fork'])
             self.assertEqual(command[-2:], ['own', '-'])
-            self.assertIn('model_reasoning_effort="max"', command)
+            self.assertIn('model_reasoning_effort="xhigh"', command)
+            self.assertNotIn('model_reasoning_effort="max"', command)
             self.assertIn('sandbox_mode="read-only"', command)
             self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', command)
+            for given, expected in (('low', 'low'), ('high', 'high'), ('xhigh', 'xhigh'),
+                                    ('ultra', 'xhigh'), ('persistent', 'xhigh')):
+                source['effort'] = given
+                with patch.object(rg.subprocess, 'run', side_effect=[completed('codex-cli 0.155.0'), completed('Logged in using ChatGPT'), completed('true')]):
+                    routed = rg.command(VAULT, source, str(exe), env)
+                self.assertIn(f'model_reasoning_effort="{expected}"', routed, (given, routed))
             with patch.object(rg.subprocess, 'run', side_effect=[completed('codex-cli 0.155.0'), completed('Logged in using an API key')]):
                 with self.assertRaisesRegex(ValueError, 'ChatGPT subscription login'):
                     worker_preflight.preflight(VAULT, source, str(exe), env)
