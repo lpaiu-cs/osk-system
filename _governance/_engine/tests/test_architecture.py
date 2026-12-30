@@ -33,7 +33,7 @@ LAYERS = {
     KERNEL: ["osk", "osk._portalock", "osk.epoch", "osk.env_boot", "osk.layout", "osk.vault", "osk.core", "osk.errors"],
     MODEL: ["osk.contract", "osk.naming", "osk.prose", "osk.secrets", "osk.raw_view", "osk.turn_replay"],
     STORE: ["osk.placement", "osk.case_state", "osk.migration_ledger", "osk.graph", "osk.topology", "osk.search_vectors", "osk.search_lexical", "osk.nodefile", "osk.cluster_gate", "osk.raw", "osk.evidence", "osk.old_formats", "osk.roots", "osk.workspaces", "osk.signatures", "osk.routing",
-            "osk.region_tree", "osk.approvals", "osk.approval_acts", "osk.organization_store", "osk.scope_memory", "osk.evictions", "osk.rechecks", "osk.transcripts",
+            "osk.region_tree", "osk.approvals", "osk.approval_acts", "osk.scope_memory", "osk.evictions", "osk.rechecks", "osk.transcripts",
             "osk.distillation_store", "osk.provenance", "osk.person_review",
             "osk.conversation_state", "osk.growth_ledger", "osk.containment", "osk.notices", "osk.worker_process", "osk.worker_preflight",
             "osk.codex_review", "osk.worker_usage", "osk.worker_metrics", "osk.display", "osk.developer",

@@ -8,7 +8,7 @@ import contextlib, hashlib, json, os, re, unicodedata, uuid
 from pathlib import Path
 from .core import (posix_rel, atomic_write, fsync_dir, mkdirs_durable, resolve_in_root, ledger_append,
                    causal_maxima, ledger_read, mutation_lock, rid_key, canon_rel, local_lock_path, sha256_bytes, timed)
-from . import (approvals, contract, distillation_store, graph, nodefile, organization_store, placement, prose, provenance, raw, rechecks,
+from . import (approvals, contract, distillation_store, graph, nodefile, placement, prose, provenance, raw, rechecks,
                region_tree, signatures)
 from .vault import Vault
 
@@ -535,7 +535,6 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
         # 삭제 순회가 보기 전에 원위치로 나가고, 밖으로 간 노드는 승인본 내용
         # 쓰기가 덮기 전에 제자리로 돌아온다(순서가 뒤면 밖의 내용이 승인본을
         # 덮거나 이동 노드가 삭제된다).
-        discarded_ids = _region_node_ids(vault, d)
         revert_ctx = _apply_revert_files(vault, d, table, unmoves, staged, reg, base, plan)
         # 복원 완료 최종 확인 — 작업본 tree가 실제로 승인본과 일치할 때만 기록한다.
         # 삭제·쓰기가 부분 실패해 작업본이 여전히 pending인데도 '복원을 마친 뒤에만
@@ -557,16 +556,6 @@ def revert(vault: Vault, region: str, base: str, expect_work: str, reason: str =
                 "Restored state does not match the approved snapshot — revert was not recorded (fail-closed)")
         row = _record_revert(vault, reg, base, record_base, discarded, reason, plan)
         _post_revert_renames(vault, reg, revert_ctx)
-        # Restoration may have returned a moved node to a different region.
-        # A local receipt failure must not undo or obscure an already recorded revert.
-        try:
-            if discarded_ids and organization_store.state_path(vault).exists():
-                idx = graph.Index(vault)
-                if idx.scan_errors or idx.broken:
-                    raise ValueError("incomplete node inventory")
-                organization_store.forget(vault, discarded_ids.difference(idx.by_id))
-        except (OSError, ValueError) as exc:
-            row = dict(row, organization_warning=f"Reverted, but could not retire local tracking: {exc}")
         return row
 
 

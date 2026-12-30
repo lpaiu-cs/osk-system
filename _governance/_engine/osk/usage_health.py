@@ -8,7 +8,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from . import conversation_capture, daemon_control, env_boot, growth_ledger, organization, placement, sync_status, transcripts
+from . import conversation_capture, daemon_control, env_boot, growth_ledger, placement, sync_status, transcripts
 from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
@@ -156,8 +156,6 @@ def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: 
     for name, read in (("growth", lambda: _growth(vault, now, queue)),
                        ("backup", lambda: _backup(vault, now, previous.get("backup") or {})),
                        ("environment", lambda: _environment(vault)),
-                       ("organization", lambda: {"state": "observed", "missing": {scope: len(ids)
-                                                             for scope, ids in organization.missing(vault).items()}}),
                        ("conflicts", lambda: _sidecars(vault))):
         try:
             out[name] = read()
@@ -167,8 +165,6 @@ def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: 
     def flag(label, count, priority="attention"):
         if count:
             alerts[label] = {"count": count, "priority": priority}
-    for scope, count in out["organization"].get("missing", {}).items():
-        flag(f"Missing organization nodes in {scope}", count)
     env = out["environment"]
     flag("Missing vault environment", int(env["state"] == "missing_venv"), "urgent")
     flag("Missing dependencies", len(env.get("missing", [])), "urgent")
@@ -186,7 +182,7 @@ def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: 
     flag("Update files to reconcile", out["conflicts"].get("files"))
     flag("Pending migrations", out["migrations"]["pending"])
     flag("Unread migration plans", len(unread))
-    for section in ("growth", "backup", "environment", "conflicts", "organization"):
+    for section in ("growth", "backup", "environment", "conflicts"):
         if out[section]["state"] == "unknown":
             flag(f"Could not check {section}", 1)
     out["alerts"] = alerts

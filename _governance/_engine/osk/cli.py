@@ -353,10 +353,9 @@ def _organization_cmd(vault: Vault, a) -> None:
                 raise ValueError("organization review needs a JSON object")
             result = organization.review(vault, **data)
         else:
-            result = organization.plan(vault, a.scope, record=not a.preview, ticket=a.ticket)
-            if result.get("ticket") and not a.preview:   # 훅은 규칙의 요지만 싣는다 — 전문은 작업 직전 여기서 읽는다
-                result["guidance"] = organization.guidance()
-                result["binding_review"] = [b for b in organization.bindings_audit(vault) if a.scope in b["scopes"]]
+            result = organization.plan(vault, a.scope, record=not a.preview)
+            if result.get("key"):   # 훅은 규칙의 요지만 싣는다 — 전문은 작업 직전 여기서 읽는다
+                result = {**result, "guidance": organization.guidance()}
         _emit(result)
     except (write.WriteError, StaleEngineError, ValueError, KeyError, TypeError, OSError) as exc:
         _refuse([str(exc)])
@@ -399,27 +398,20 @@ def _routing_cmd(vault: Vault, a) -> None:
     from .core import mutation_lock
     try:
         if a.routing_cmd == "show":
-            _emit({"project": a.project, **write.bindings(vault, a.project, with_ids=True)} if a.project
+            _emit({"project": a.project, **write.bindings(vault, a.project)} if a.project
                   else {"audit": organization.bindings_audit(vault)})
             return
         if a.routing_cmd == "primary":
             # 사용자 전속 — 대화형 단말의 확인을 거친다(헌법 10조 1~2항). 검토의 결정 묶음은 이 길이
             # 아니라 `integration review`·`organization review`의 실행기가 적용한다.
             _confirm(f"Set `{a.scope}` as the primary scope for `{a.project}`? [y/N] ")
-        if a.routing_cmd in ("keep", "unbind"):
-            rid = a.bind_rid
-            if not rid:
-                rid = write.bindings(vault, a.project, with_ids=True)["bind_rids"].get(a.scope)
-                if not rid:
-                    raise ValueError("No such binding")
-                _confirm(f"{a.routing_cmd} {a.project} → {a.scope} ({rid})? [y/N] ")
+        if a.routing_cmd == "keep":
+            # 조직 검토 작업이 없는 프로젝트의 유지 판정이 닿는 길이다. 조직 검토가 신호가 있는 scope만
+            # 고르므로, 결속만 검토할 프로젝트에는 판정을 실을 작업이 없다.
             with mutation_lock(vault):
-                result, = organization.apply_binding_decisions(vault, [
-                    dict(project=a.project, scope=a.scope, action=a.routing_cmd, bind_rid=rid,
-                         reason=a.reason or "Binding removed via CLI")])
-            if "skipped" in result:
-                raise ValueError(f"{result['skipped']}. Check routing show and review again.")
-            _emit({"ok": True, "project": a.project, **write.bindings(vault, a.project, with_ids=True)})
+                organization.apply_binding_decisions(
+                    vault, [{"project": a.project, "action": "keep", "reason": a.reason}])
+            _emit({"ok": True, "project": a.project, **write.bindings(vault, a.project)})
             return
         with mutation_lock(vault):
             current = write.bindings(vault, a.project)
@@ -432,6 +424,11 @@ def _routing_cmd(vault: Vault, a) -> None:
                                            [f"`{a.scope}` is not a scope. Valid values for space: "
                                             f"{placement.space_list(vault)}"])
                 row = write.bind_session(vault, a.project, a.scope, a.reason or "Binding added via CLI", primary=False)
+            elif a.routing_cmd == "unbind":
+                if a.scope not in current["scopes"]:
+                    raise write.WriteError("This scope is not in the binding — nothing removed",
+                                           [f"Binding for `{a.project}`: {current['scopes']}"])
+                row = write.unbind_session(vault, a.project, a.scope, a.reason or "Binding removed via CLI")
             else:
                 row = write.set_primary(vault, a.project, a.scope, a.reason or "Set by the user")
         _emit({"ok": True, "rid": row.get("rid"), "project": a.project, **write.bindings(vault, a.project)})

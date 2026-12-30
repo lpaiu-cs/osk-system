@@ -481,16 +481,23 @@ assert conversation_capture.status(VAULT, 'claude', 'c1')['prompt_count'] == cou
 hook('claude_prompt_submit.py', {**payload, 'hook_event_name': 'UserPromptSubmit',
                                  'prompt': '<system-reminder>s</system-reminder>' + chr(10) + 'q2'})
 assert conversation_capture.status(VAULT, 'claude', 'c1')['prompt_count'] == counted + 1, 'words beside a reminder are the user’s'
-# The organization notice never registers an assignment or tracks impressions.
+# An organization job this conversation already got whole comes back as one line; the hub tree the
+# conversation block carries is not repeated (#275).
 sys.path.insert(0, str(tested_hooks))
 import claude_session_start as start
 job = {'scope': 'W1', 'key': 'k1', 'snapshot': 's1', 'coverage': {'remaining': 3, 'total': 5},
        'hub_tree': '- = Scope/W1 · 직속 노드 1',
        'review_units': [{'unit': 'u1', 'id': 'i1', 'name': 'n', 'view': '0:9', 'chars': 9, 'expect_view_hash': 'v'}]}
-whole = start._organization(VAULT, [job], 60)
-assert 'organization plan --scope W1' in whole.text and job['hub_tree'] not in whole.text, whole.text
-assert 'review_units' not in whole.text and not whole.on_shown
-assert start._organization(VAULT, [job], 60).text == whole.text
+whole = start._organization(VAULT, [job], 60, ('claude', 'c1'), shown_tree=job['hub_tree'])
+assert '[osk reference and organization review —' in whole.text and job['hub_tree'] not in whole.text, whole.text
+whole.on_shown()
+again = start._organization(VAULT, [job], 60, ('claude', 'c1'))
+assert 'The full text is unchanged' in again.text and 'review_units' not in again.text, again.text
+assert 'The full text is unchanged' not in start._organization(VAULT, [{**job, 'snapshot': 's2'}], 60, ('claude', 'c1')).text
+# the scope's snapshot stays, but a target outside it went away: the new reference error comes whole
+dangling = [{'id': 'i1', 'relation': 'Link', 'ref': 'gone', 'resolution': 'dangling'}]
+assert 'The full text is unchanged' not in start._organization(VAULT, [{**job, 'references': dangling}], 60, ('claude', 'c1')).text
+assert 'The full text is unchanged' not in start._organization(VAULT, [job], 60, ('claude', 'c1'), startup=True).text
 out = hook('capture_stop.py', {**payload, 'hook_event_name': 'Stop'})
 assert out is None or set(out) == {'systemMessage'}, out
 rollout = rows(root.parent / 'rollout-x1.jsonl', {'type': 'session_meta', 'payload': {'id': 'x1'}})
