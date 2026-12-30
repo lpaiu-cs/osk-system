@@ -97,7 +97,7 @@ def canonical_session(vault: Vault, session: str | None,
     return cur
 
 
-def bindings(vault: Vault, session: str | None, recs: list[dict] | None = None) -> dict:
+def bindings(vault: Vault, session: str | None, recs: list[dict] | None = None, *, with_ids=False) -> dict:
     """프로젝트 키의 결속 집합 — `{"scopes": [...], "primary": str | None, "undetermined": bool}`
     (Mechanism §6-2 6항 · 시행령 §3 10항).
 
@@ -110,6 +110,8 @@ def bindings(vault: Vault, session: str | None, recs: list[dict] | None = None) 
     적는다(집합에만 더하는 쓰기는 False). 인과 극대가 갈리고 그 주된 scope가 다르면
     미확정이다 — 착지를 명시하게 한다. 일회성 작업 폴더의 키는 결속하지 않는다."""
     out = {"scopes": [], "primary": None, "undetermined": False}
+    if with_ids:
+        out["bind_rids"] = {}
     if not session or workspaces.is_one_off(vault, session):
         return out
     if recs is None:
@@ -127,11 +129,17 @@ def bindings(vault: Vault, session: str | None, recs: list[dict] | None = None) 
         if r["kind"] == "bind":
             if "primary" not in r:              # v5.2 이전 기록 — 재결속은 교체였다
                 scopes = []
+                if with_ids:
+                    out["bind_rids"].clear()
+            if with_ids and "repo" not in r:
+                out["bind_rids"][sc] = r["rid"]
             if sc not in scopes:
                 scopes.append(sc)
             if r.get("primary", True):
                 primary = sc
         else:
+            if with_ids:
+                out["bind_rids"].pop(sc, None)
             if sc in scopes:
                 scopes.remove(sc)
             if primary == sc:
@@ -161,7 +169,7 @@ def bound_scopes(vault: Vault, session: str | None) -> list[str]:
 
 
 def bind_session(vault: Vault, session: str, scope: str, reason: str = "", *,
-                 primary: bool = True) -> dict:
+                 primary: bool = True, expect=None) -> dict:
     """프로젝트→scope 결속 기록. `primary=True`(기본)는 주된 scope의 지정(표시 기록)이고,
     `primary=False`는 집합에만 더하는 결속이다 — 쓰기 경로는 언제나 후자다. 쓰기는 주된
     scope를 정하지 않는다(Mechanism §6-2 6항). 별칭은 정본 키로 접어 기록하므로 구 이름으로
@@ -174,17 +182,17 @@ def bind_session(vault: Vault, session: str, scope: str, reason: str = "", *,
         raise WriteError("No project selected", ["Open one dedicated project folder before binding a scope."])
     return ledger_append(vault.routing, {
         "kind": "bind", "session": canonical_session(vault, session) or session,
-        "scope": scope, "primary": bool(primary), "reason": reason or "Binding confirmed during the first operation"})
+        "scope": scope, "primary": bool(primary), "reason": reason or "Binding confirmed during the first operation"}, expect=expect)
 
 
-def unbind_session(vault: Vault, session: str, scope: str, reason: str = "") -> dict:
+def unbind_session(vault: Vault, session: str, scope: str, reason: str = "", *, expect=None) -> dict:
     """결속 해제 기록 — 집합에서 뺀다. 주된 scope였으면 주된 scope도 비운다."""
     session = (session or "").strip()
     if workspaces.unbound(session):
         raise WriteError("No project selected", ["This conversation has no binding to remove."])
     return ledger_append(vault.routing, {
         "kind": "unbind", "session": canonical_session(vault, session) or session,
-        "scope": scope, "reason": reason or "Binding removed"})
+        "scope": scope, "reason": reason or "Binding removed"}, expect=expect)
 
 
 def set_primary(vault: Vault, session: str, scope: str, reason: str = "") -> dict:

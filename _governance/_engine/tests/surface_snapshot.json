@@ -937,7 +937,14 @@
          "--scope"
         ],
         "action": "_StoreAction",
-        "required": true
+        "required": false
+       },
+       {
+        "flags": [
+         "--ticket"
+        ],
+        "action": "_StoreAction",
+        "required": false
        },
        {
         "flags": [
@@ -949,7 +956,16 @@
         "default": false
        }
       ],
-      "commands": {}
+      "commands": {},
+      "exclusive": [
+       {
+        "required": true,
+        "dests": [
+         "scope",
+         "ticket"
+        ]
+       }
+      ]
      },
      "review": {
       "options": [],
@@ -1175,6 +1191,20 @@
       "options": [
        {
         "flags": [
+         "--scope"
+        ],
+        "action": "_StoreAction",
+        "required": true
+       },
+       {
+        "flags": [
+         "--bind-rid"
+        ],
+        "action": "_StoreAction",
+        "required": false
+       },
+       {
+        "flags": [
          "--project"
         ],
         "action": "_StoreAction",
@@ -1261,6 +1291,13 @@
         "action": "_StoreAction",
         "required": false,
         "default": ""
+       },
+       {
+        "flags": [
+         "--bind-rid"
+        ],
+        "action": "_StoreAction",
+        "required": false
        }
       ],
       "commands": {}

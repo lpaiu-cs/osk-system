@@ -153,7 +153,7 @@ class PacketCases:
             assert not result['ok'], result
             assert growth_plan.plan(VAULT)['candidates']
             worker = worker.replace("'deferred'", "'no_value'")
-            worker += "; from osk import organization; [organization.review(VAULT, j['key'],j['scope'],'complete','The fixture group remains coherent.',after=organization.snapshot(VAULT, j['scope'])['snapshot'],checked=[{'unit':u['unit'],'reason':'Known fixture claim'} for u in j['review_units']]) for j in plans[-1]['organization_jobs']]"
+            worker += "; from osk import organization; [organization.review(VAULT, organization.auto_ticket(plans[-1]['rid'],j['key']),checked=[{'unit':u['unit'],'reason':'Known fixture claim'} for u in j['review_units']]) for j in plans[-1]['organization_jobs']]"
             result = growth.run(VAULT, [sys.executable, '-c', worker])
             assert result['ok'], result
             assert set(result['outcomes'].values()) == {'no_value'}
@@ -225,7 +225,7 @@ class PacketCases:
             assert result['ok'], result
             next_candidate = growth_plan.plan(VAULT, 1)['candidates'][0]
             assert next_candidate['previous_distillations'][0]['key'] == candidate['distill_key']
-            worker = "import sys; from osk import core,growth,organization, growth_ledger, growth_plan, growth_reviews, worker_process; from osk.vault import Vault; VAULT = Vault.open(); sys.stdin.read(); p=[r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='plan'][-1]; [growth_reviews.review(VAULT, c['key'],'preserved',target='Retained rule',reason='Existing saved result still covers A and B.',manifest=p['rid']) for c in p['candidates']]; [organization.review(VAULT, j['key'],j['scope'],'complete','Sources and local hub read; one coherent group.',after=organization.snapshot(VAULT, j['scope'])['snapshot'],checked=[{'unit':u['unit'],'reason':'Known fixture claim'} for u in j['review_units']]) for j in p['organization_jobs']]"
+            worker = "import sys; from osk import core,growth,organization, growth_ledger, growth_plan, growth_reviews, worker_process; from osk.vault import Vault; VAULT = Vault.open(); sys.stdin.read(); p=[r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='plan'][-1]; [growth_reviews.review(VAULT, c['key'],'preserved',target='Retained rule',reason='Existing saved result still covers A and B.',manifest=p['rid']) for c in p['candidates']]; [organization.review(VAULT, organization.auto_ticket(p['rid'],j['key']),checked=[{'unit':u['unit'],'reason':'Known fixture claim'} for u in j['review_units']]) for j in p['organization_jobs']]"
             outcome = growth.run(VAULT, [sys.executable,'-c',worker],limit=2)
             assert outcome['ok'], outcome
             assert len([1 for p,k in graph.Index(VAULT).nodes.values() if k[0]=='domain' and not placement.is_hub(p)]) == 1
@@ -242,27 +242,26 @@ class PacketCases:
             change = ("from osk import write; assert write.update_node(VAULT, 'W1',old_text='Section 1 marker.',"
                       "new_text='Section 1 corrected.')['ok']")
             stale = growth.run(VAULT, [sys.executable,'-c',packet_worker(change)],limit=3)
-            assert any('changed review unit' in e for e in stale['final_reviews']['errors']), stale
-            assert {s['status'] for s in stale['organization_outcomes'].values()} != {'complete'}, stale
-            fresh = growth.run(VAULT, [sys.executable,'-c',packet_worker()],limit=3)
-            assert fresh['ok'], fresh
-            assert {s['status'] for s in fresh['organization_outcomes'].values()} == {'complete'}, fresh
+            assert any('range boundary changed' in n for n in stale['final_reviews']['notes']),stale
+            assert {s['status'] for s in stale['organization_outcomes'].values()} == {'handoff'},stale
+            assert stale['ok'] and not stale['progress']['none'],stale
         """)
 
-    def test_organization_packet_is_held_to_the_snapshot_in_its_plan(self):
+    def test_organization_packet_survives_unrelated_edge_changes(self):
         self.check_case("""
             node('A')
             node('B')
             long_hub()
-            # Another session swaps A's evidence after the plan. Unit keys cover bodies only,
-            # so the planned snapshot is what tells the reviewed state from the current one.
+            # A different edge does not invalidate any of the original ranges.
             change = "from osk import write, cluster_gate, node_checks, node_moves, nodefile; assert write.update_node(VAULT, 'A',add_edges={'derived-from':'B'})['ok']"
             stale = growth.run(VAULT, [sys.executable,'-c',packet_worker(change)],limit=3)
-            assert any('changed after inspection' in e for e in stale['final_reviews']['errors']), stale
-            assert {s['status'] for s in stale['organization_outcomes'].values()} != {'complete'}, stale
-            fresh = growth.run(VAULT, [sys.executable,'-c',packet_worker()],limit=3)
-            assert fresh['ok'], fresh
-            assert {s['status'] for s in fresh['organization_outcomes'].values()} == {'complete'}, fresh
+            assert not stale['final_reviews']['errors'],stale
+            assert all(s['progress'] for s in stale['organization_outcomes'].values()),stale
+            # The Domain candidate changed. Its separate judgment is still due.
+            assert not stale['ok'] and len(stale['progress']['none'])==1,stale
+            assert growth.run(VAULT,[sys.executable,'-c',packet_worker()],limit=3)['ok']
+            assert {s['status'] for s in stale['organization_outcomes'].values()} == {'complete'},stale
+            assert not organization.load_state(VAULT)['handoff']
         """)
 
     def test_organization_packet_keeps_units_read_before_its_own_edit(self):
@@ -276,7 +275,7 @@ class PacketCases:
             # and nothing was kept).
             change = ("from osk import write; assert write.update_node(VAULT, 'W1',old_text='Section 1 marker.',"
                       "new_text='Section 1 corrected.')['ok']")
-            worker = packet_worker(change, org='deferred', read="u['view'].startswith('0:')")
+            worker = packet_worker(change, read="u['view'].startswith('0:')")
             result = growth.run(VAULT, [sys.executable,'-c',worker], limit=3)
             errors = result['final_reviews']['errors']
             assert not [e for e in errors if e.startswith('Organization')], errors
@@ -294,10 +293,10 @@ class PacketCases:
             # so only the other range is kept; the corrected one is named back and handed on.
             change = ("from osk import write; assert write.update_node(VAULT, 'W1',old_text='Section 1 marker.',"
                       "new_text='Section 1 corrected.')['ok']")
-            result = growth.run(VAULT, [sys.executable,'-c',packet_worker(change, org='deferred')], limit=3)
+            result = growth.run(VAULT, [sys.executable,'-c',packet_worker(change)], limit=3)
             errors = result['final_reviews']['errors']
             assert not [e for e in errors if e.startswith('Organization')], errors
-            assert any('changed after reading' in n for n in result['final_reviews']['notes']), result
+            assert any('range boundary changed' in n for n in result['final_reviews']['notes']), result
             # Two ranges before and two after, yet both assigned ones were handled and reported (#571).
             assert result['state'] == 'complete' and not result['progress']['none'], result
             from osk import organization
@@ -312,7 +311,7 @@ class PacketCases:
             def correct(old, new, reported):
                 change = ("from osk import write; assert write.update_node(VAULT, 'W1',old_text='" + old +
                           "',new_text='" + new + "')['ok']")
-                worker = packet_worker(change, org='deferred', read="u['view'].startswith('0:')")
+                worker = packet_worker(change, read="u['view'].startswith('0:')")
                 if not reported:
                     worker = worker.replace('print(json.dumps(q))', "q['osk_reviews']['organization']=[]; print(json.dumps(q))")
                 result = growth.run(VAULT, [sys.executable,'-c',worker], limit=3)
@@ -559,20 +558,20 @@ class PacketCases:
                 "import json, sys; "
                 "text = sys.stdin.read(); "
                 "assert 'Identify every review entry across all review queues solely by its selected job key' in text; "
-                "assert 'intentional=[{id,relation:Link,ref,reason}]' in text; "
-                "assert json.dumps({'id':'<node id>','relation':'Link','ref':'<ref>','reason':'<why kept>'}, separators=(',', ':')) in text; "
+                "assert 'intentional=[{id,relation:Link,ref,resolution,reason}]' in text; "
+                "assert json.dumps({'id':'<node id>','relation':'Link','ref':'<ref>','resolution':'<as seen>','reason':'<why kept>'}, separators=(',', ':')) in text; "
                 "assert 'organization review의 JSON stdin' not in text; "
                 "assert '실행 명령 접두부:' not in text; "
                 "plan = json.loads(text.rsplit('Finish once every selected candidate has a disposition.' + chr(10), 1)[1]); "
                 "assert all(plan[q] for q in ('candidates', 'scope_jobs', 'organization_jobs', 'eviction_jobs', 'recheck_jobs')), plan; "
-                "kept = lambda j: [{'id': r['id'], 'relation': 'Link', 'ref': r['ref'], 'reason': 'Open exploratory question.'} "
+                "kept = lambda j: [{'id': r['id'], 'relation': 'Link', 'ref': r['ref'], 'resolution': r['resolution'], 'reason': 'Open exploratory question.'} "
                 "                  for r in j.get('references', []) if r.get('relation') == 'Link']; "
                 "assert all(kept(j) for j in plan['organization_jobs']), plan['organization_jobs']; "
                 "pkt = {'osk_reviews': {"
                 "'manifest': plan['manifest'], "
                 "'domain': [{'key': c['key'], 'outcome': 'no_value', 'reason': 'No reusable Domain synthesis.'} for c in plan['candidates']], "
                 "'scope': [{'key': j['key'], 'outcome': 'no_value', 'reason': 'One-off fixture dialogue.'} for j in plan['scope_jobs']], "
-                "'organization': [{'key': j['key'], 'outcome': 'complete', 'reason': 'Coherent fixture group.', "
+                "'organization': [{'key': j['key'], "
                 "'intentional': kept(j), "
                 "'checked': [{'unit': u['unit'], 'reason': 'Checked fixture range.'} for u in j['review_units']]} for j in plan['organization_jobs']], "
                 "'eviction': [{'key': j['key'], 'outcome': 'discarded', 'reason': 'Temporary note already obsolete.'} for j in plan['eviction_jobs']], "
@@ -592,8 +591,8 @@ class PacketCases:
             assert set(final['recheck']) == {j['key'] for j in plan['recheck_jobs']}, final
             assert set(final['scope']) == set(result['scope_outcomes']), (final['scope'], result['scope_outcomes'])
             assert set(final['eviction']) == set(result['eviction_outcomes']), (final['eviction'], result['eviction_outcomes'])
-            org_row = organization.load_state(VAULT)['reviews']['W1']
-            assert org_row['outcome'] == 'complete' and [i['ref'] for i in org_row['intentional']] == ['open question'], org_row
+            org_row = organization.load_state(VAULT)
+            assert org_row['plans']['W1']['closed'] and [i['ref'] for i in org_row['intentional']]==['open question']
             # Persisted eviction_review ledger row keeps FORMAT.md §4.9 fields (uses 'of', never adds 'key').
             ev_rows = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'eviction_review']
             assert len(ev_rows) == 1 and ev_rows[0]['of'] == ev['rid'] and 'key' not in ev_rows[0], ev_rows

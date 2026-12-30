@@ -322,23 +322,10 @@ def _targets(entry: dict, notes: list, queue: str, ident) -> dict:
 
 
 def _check_organization(entry, planned: dict, notes: list, ident) -> dict:
-    jobs = _org_jobs(planned)
-    _fields("organization", entry, {"key", "outcome", "reason"}, {"after", "intentional", "checked"})
-    if ident not in jobs:
+    _fields("organization", entry, {"key"}, {"checked", "intentional", "memo", "outcome", "after", "reason"})
+    if ident not in _org_jobs(planned):
         raise ValueError("unselected organization review")
-    if entry["outcome"] not in {"complete", "deferred"}:
-        raise ValueError("invalid organization outcome")
-    checked = entry.get("checked", [])
-    if not isinstance(checked, list) or any(not isinstance(i, dict) or not isinstance(i.get("unit"), str)
-                                            for i in checked):
-        raise ValueError("organization checked units must be objects with a unit")
-    units = {u["unit"] for u in jobs[ident].get("review_units", [])
-             if isinstance(u, dict) and isinstance(u.get("unit"), str)}
-    kept = [i for i in checked if i["unit"] in units]
-    if len(kept) != len(checked):
-        notes.append(f"organization review {ident}: {len(checked) - len(kept)} checked unit(s) outside "
-                     "this manifest were dropped")
-    return {**entry, "checked": kept} if "checked" in entry else dict(entry)
+    return entry
 
 
 def _check_eviction(entry, planned: dict, notes: list, ident) -> dict:
@@ -394,9 +381,17 @@ def _check_entry(queue: str, entry, planned: dict, notes: list) -> dict:
     return _ENTRY_CHECKS[queue](entry, planned, notes, _entry_id(entry))
 
 
-def apply_final_reviews(vault: Vault, output: Path, planned: dict) -> dict:
+def apply_final_reviews(vault: Vault, output: Path, planned: dict, *, late=False) -> dict:
     try:
-        reviews = _validate_packet(_final_packet(output), planned)
+        packet = _final_packet(output)
+        if late:
+            # Other queues are settled. Only a readable organization receipt is still useful.
+            data = packet.get("osk_reviews")
+            if not isinstance(data, dict) or data.get("manifest") != planned["manifest"] or not data.get("organization"):
+                return {"state": "not_needed", "errors": []}
+            packet = {"osk_reviews": dict(manifest=data["manifest"], domain=[], scope=[],
+                                          organization=data["organization"])}
+        reviews = _validate_packet(packet, planned)
     except UnreadablePacket as exc:
         return {"state": "rejected", "errors": [str(exc)], "unreadable": True}
     except (ValueError, OSError, TypeError, RecursionError) as exc:
@@ -504,25 +499,14 @@ def _apply_scope(vault: Vault, entries: list[dict], planned: dict, result: dict)
 
 
 def _apply_organization(vault: Vault, entries: list[dict], planned: dict, result: dict) -> None:
-    selected = _org_jobs(planned)
     for entry in entries:
         key = entry["key"]
         try:
-            job = selected[key]
-            with core.mutation_lock(vault):
-                done = organization.status(vault, job)
-                # A worker without the CLI cannot read a fresh snapshot, so it is held to the
-                # one its plan gave it. Unit keys cover bodies, not references: any change in the
-                # scope since the plan — another session's edges or the worker's own writes —
-                # keeps the job from completing what was not reviewed. Units it checked that
-                # are still unchanged stay as deferred progress, and the units its own writes
-                # changed go to another reviewer (organization.review).
-                payload = {"after": job["snapshot"], **entry, "scope": job["scope"]}
-            if done["status"] != "complete":
-                row = organization.review(vault, **payload)
-                if row.get("skipped"):
-                    result["notes"].append(f"Organization {key}: {len(row['skipped'])} checked unit(s) "
-                                           "changed after reading and were not recorded")
+            ticket = organization.auto_ticket(planned["manifest"], key)
+            row = organization.review(vault, ticket, **{k: v for k, v in entry.items() if k != "key"})
+            result["notes"].extend(row.get("notes", []))
+            for item in row["skipped"]:
+                result["notes"].append(f"Organization {key}: {item}")
             result["organization"][key] = "recorded"
         except (ValueError, KeyError, OSError) as exc:
             _failed(result, f"Organization {key}", exc)
@@ -638,7 +622,7 @@ def needs_review(vault: Vault, planned: dict, rows: list[dict], idx: graph.Index
                 for j in _jobs(planned, "scope_jobs"))
             or any(person_synthesis.status(rows, j["key"])["status"] != "complete"
                    for j in _jobs(planned, "person_jobs"))
-            or any(organization.status(vault, j, idx)["status"] != "complete"
+            or any(organization.status(vault, j, idx, manifest=planned.get("manifest"))["outstanding"]
                    for j in _jobs(planned, "organization_jobs"))
             or any(growth_plan.eviction_status(vault, j, idx)["status"] != "complete"
                    for j in _jobs(planned, "eviction_jobs"))

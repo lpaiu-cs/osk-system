@@ -839,12 +839,10 @@ fallback 사유를, 실행 결과의 `cache`에서 자식 사용량을
   해시가 바뀌면 다시 전문을 싣는다. 주된 scope 밖의 결속 scope 기억도 뒤따라 싣고, 그 해시
   줄은 scope마다 따로 접는다. 세션 시작(압축 뒤 포함)과 scope 복구 대기 중에는
   늘 전문이다 — 복구는 현재 엔트리를 정리하는 일이라 앵커를 베낄 전문이 필요하다.
-- 조직 검토는 훅에 착수·완료 조건과 판정이 결속되는 값(key·snapshot·coverage·
-  review_units, previous_deferral, 채워진 references·issues)만 싣는다. review_units의 각
-  구간은 `expect_view_hash`(`'view:'`+그 노드의 파일 해시)를 싣는다. `read_node`가 돌려준
-  `view_hash`가 그 값과 다르면 선택 뒤 본문이 바뀐 것이니 새 plan으로 범위를 다시 확인한다.
-  unit 문자열 속 sha256은 구간 내용 키라 비교 대상이 아니다. 전체 규칙과
-  군집·노드 목록은 CLI `organization plan`의 `guidance`와 본문이 준다. 별도 실행기가
+- 조직 검토는 훅에 후보 범위·남은 양·분실 수와 시작 명령을 한 줄로 싣는다.
+  실제 배정은 `organization plan --scope <scope>` 또는 자동 실행의 최종 선택에서 이뤄진다.
+  `read_node`의 `view_hash`가 `expect_view_hash`와 다르면 `organization plan --preview --ticket <ticket>`으로
+  원래 구간을 다시 확인한다. 제출과 재개는 [조직 검토 안내](GROWTH-INTEGRITY.md)를 따른다. 별도 실행기가
   없는 경로에서는 포착 대기와 따로, 세션 시작에도 싣는다. 정기 실행이 최근 3일 안에 재검토를 맡았으면
   조직 검토는 그쪽이 맡으므로 이 경로에서도 싣지 않는다.
 - 계수·검토 대기는 **기기 로컬**이다(vault 루트·하네스·실제 대화 ID 단위).

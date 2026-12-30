@@ -174,7 +174,7 @@ class QueueCases:
             # and the session start said the daily run had not run at all. A pass that shrank what
             # is left did its share, so the run is complete; one that shrank nothing is incomplete.
             command_file = VAULT.root/'command.json'
-            command_file.write_text(json.dumps([sys.executable,'-c',packet_worker(org='deferred', read=READ_UNITS)]),
+            command_file.write_text(json.dumps([sys.executable,'-c',packet_worker(read=READ_UNITS)]),
                                     encoding='utf-8')
             proc = subprocess.run([sys.executable,'-B','-m','osk.cli','growth','run',
                                    '--command-file',str(command_file),'--limit','3'],
@@ -475,7 +475,7 @@ class QueueCases:
             long_hub()
             text = growth.prompt(VAULT, growth_plan.plan(VAULT, 3))
             assert organization.guidance(cli=False) in text and 'expect_view_hash' in organization.guidance()
-            assert 'intentional=[{id,relation:Link,ref,reason}]' in text, text[:600]
+            assert 'intentional=[{id,relation:Link,ref,resolution,reason}]' in text, text[:600]
             assert 'organization review의 JSON stdin' not in text, text[:600]
             units = [u for j in json.loads(text.rsplit(chr(10), 1)[1])['organization_jobs'] for u in j['review_units']]
             assert units
@@ -700,7 +700,7 @@ class QueueCases:
             path.write_text(''.join(json.dumps(r)+'\\n' for r in rows),encoding='utf-8')
             assert conversation_capture.capture(VAULT, 'claude','waiting',str(path),'waiting',space='00_Scope/W1')['ok']
             legacy('waiting', path)
-            worker = "import sys; from osk import core,growth,organization, growth_ledger, growth_plan, growth_reviews, worker_process; from osk.vault import Vault; VAULT = Vault.open(); sys.stdin.read(); p=[r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='plan'][-1]; [organization.review(VAULT, j['key'],j['scope'],'deferred','Needs a later targeted review.') for j in p['organization_jobs']]"
+            worker = "import sys; from osk import core,growth,organization, growth_ledger, growth_plan, growth_reviews, worker_process; from osk.vault import Vault; VAULT = Vault.open(); sys.stdin.read(); p=[r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='plan'][-1]; [organization.review(VAULT, organization.auto_ticket(p['rid'],j['key']),memo='Needs a later targeted review.') for j in p['organization_jobs']]"
             visited = []
             for i in range(8):
                 before = organization.load_state(VAULT)['plans']
@@ -716,10 +716,10 @@ class QueueCases:
                 selected = jobs[0]
                 visited.append(selected['scope'])
                 after = organization.load_state(VAULT)['plans']
-                assert after[selected['key']]['last_attempt'] == f'2026-09-20T12:00:{i:02d}+09:00'
-                assert {k:v for k,v in after.items() if v['scope'] != selected['scope']} == {
-                    k:v for k,v in before.items() if v['scope'] != selected['scope']}, (before, after)
-                assert organization.load_state(VAULT)['reviews'][selected['scope']]['outcome'] == 'deferred'
+                assert after[selected['scope']]['last_attempt'] == f'2026-09-20T12:00:{i:02d}+09:00'
+                assert {k:v for k,v in after.items() if k != selected['scope']} == {
+                    k:v for k,v in before.items() if k != selected['scope']}, (before, after)
+                assert after[selected['scope']]['memos'] == ['Needs a later targeted review.']
             assert visited == ['W1','W2','W3','W1','W2','W3','W1','W2'], visited
             assert conversation_capture.status(VAULT, 'claude','waiting')['reviewed_rounds'] == 0
         """)

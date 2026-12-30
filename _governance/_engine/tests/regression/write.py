@@ -742,7 +742,7 @@ def test_project_bindings():
           P in audit and {"over_limit", "no_primary"} <= set(audit[P]["flags"]), audit.get(P))
     check("옛 결속만 있는 프로젝트는 검토 대상이 아니다", "repo/regr-legacy" not in audit, sorted(audit))
     applied = organization.apply_binding_decisions(VAULT,
-        [{"project": P, "action": "primary", "scope": "WBindB", "reason": "자체 활동"}])
+        [{"project": P, "action": "primary", "scope": "WBindB", "bind_rid": audit[P]["bind_rids"]["WBindB"], "reason": "자체 활동"}])
     check("검토 판정이 주된 scope를 지정한다", bool(applied) and write.resolve_session(VAULT, P) == "WBindB", applied)
     check("지정 뒤에는 주된 scope 없음 표지가 사라진다",
           "no_primary" not in {f for a in organization.bindings_audit(VAULT, P) for f in a["flags"]})
@@ -754,7 +754,8 @@ def test_project_bindings():
     check("없는 scope 결속은 검토에 오른다",
           "missing_scope" in {f for a in organization.bindings_audit(VAULT, M) for f in a["flags"]},
           organization.bindings_audit(VAULT, M))
-    gone = [{"project": M, "action": "unbind", "scope": "WBindGone", "reason": "개명된 scope"}]
+    gone = [{"project": M, "action": "unbind", "scope": "WBindGone",
+             "bind_rid": write.bindings(VAULT, M, with_ids=True)["bind_rids"]["WBindGone"], "reason": "개명된 scope"}]
     organization.apply_binding_decisions(VAULT, gone)
     check("없는 scope도 해제한다", write.bindings(VAULT, M)["scopes"] == ["WBindC"]
           and not organization.bindings_audit(VAULT, M), write.bindings(VAULT, M))
@@ -767,15 +768,13 @@ def test_project_bindings():
     check("다른 scope를 말해도 같은 기록에 잇는다", rr2.get("indices") == [2], rr2)
     check("인용은 결속을 바꾸지 않는다",
           write.bindings(VAULT, P)["scopes"] == ["WBindB", "WBindC", "WBindD", "WBindE"], write.bindings(VAULT, P))
-    # ⑧ 잘못된 판정 묶음은 통째로 거부된다 — 앞의 판정도 적용되지 않는다(#191 리뷰 P2)
-    before = write.bindings(VAULT, P)
-    try:
-        organization.apply_binding_decisions(VAULT,
-            [{"project": P, "action": "unbind", "scope": "WBindC", "reason": "x"},
-             {"project": P, "action": "primary", "scope": "NoSuchScope", "reason": "x"}])
-        check("잘못된 판정 묶음은 통째로 거부된다", False, "거부하지 않았다")
-    except ValueError:
-        check("잘못된 판정 묶음은 통째로 거부된다", write.bindings(VAULT, P) == before, write.bindings(VAULT, P))
+    # ⑧ 같은 프로젝트의 상충하는 판정만 보류한다.
+    before = write.bindings(VAULT, P, with_ids=True)
+    conflict = [dict(project=P, scope="WBindC", action=a, reason="x", bind_rid=before["bind_rids"]["WBindC"])
+                for a in ("keep", "unbind")]
+    skipped = organization.apply_binding_decisions(VAULT, conflict)
+    check("상충하는 설정을 쓰지 않는다", "skipped" in skipped[0] and
+          write.bindings(VAULT, P, with_ids=True) == before, skipped)
     # ⑧-2 중간에 실패한 묶음은 같은 묶음의 재시도가 남은 판정부터 잇는다(#191 리뷰 3차)
     real_unbind, calls = routing.unbind_session, []
 
@@ -784,7 +783,7 @@ def test_project_bindings():
         if len(calls) == 2:
             raise OSError("disk")
         return real_unbind(*a, **kw)
-    batch = [{"project": P, "action": "unbind", "scope": s, "reason": "x"} for s in ("WBindD", "WBindE")]
+    batch = [{"project": P, "action": "unbind", "scope": s, "reason": "x", "bind_rid": before["bind_rids"][s]} for s in ("WBindD", "WBindE")]
     with mock.patch.object(routing, "unbind_session", flaky):
         try:
             organization.apply_binding_decisions(VAULT, batch)
