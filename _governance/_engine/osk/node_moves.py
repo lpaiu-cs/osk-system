@@ -11,7 +11,7 @@ from pathlib import Path
 from .core import (ID_RE, canon_rel, local_lock_path, now_kst, posix_rel, resolve_in_root,
                    sha256_bytes, sha256_file)
 from . import (approvals, cluster_gate, contract, distillation, distillation_store, evidence, graph,
-               hub_wiring, node_checks, nodefile, organization, organization_store, provenance, rechecks, scope_memory, placement)
+               hub_wiring, node_checks, nodefile, organization, provenance, rechecks, scope_memory, placement)
 from .errors import WriteError
 from .naming import Listing, name_collision, nfc, portable_name_key, title_errors
 from .vault import Vault
@@ -755,9 +755,9 @@ def delete_node(vault: Vault, name: str, expect_hash: str, *, _seen: dict | None
         try:
             # 옮기기가 맨 뒤다. 옮긴 뒤에 적을 것이 남으면, 그 사이에 프로세스가 죽었을 때 되풀이된 증류 요청이 노드를
             # 다시 만들고 정돈 검토는 없는 노드를 계속 찾는다. 옮기지 못하면 저널의 표시는 뜻이 없고
-            # (`distillation._deleted`) 검토 계획은 `removing`가 되돌린다.
+            # (`distillation._deleted`) 검토 계획은 `forget_node`가 되돌린다.
             distillation_store.close_target(vault, n.id)
-            with organization_store.removing(vault, n.id):
+            with organization.forget_node(vault, n.id):
                 trash = _to_trash(vault, path)
         except Exception:
             if hub is not None:
@@ -816,8 +816,7 @@ def discard_transit(vault: Vault, title: str, confirm: str | None = None) -> dic
         # 앞 사본을 덮는다(#138 리뷰 P1).
         copy = local_lock_path(f"osk-discarded-{plan['hash'].removeprefix('sha256:')}.md", vault.root)
         nodefile.write_file(copy, path.read_bytes())
-        with organization_store.removing(vault, nid):
-            path.unlink()
+        path.unlink()
         return {"ok": True, "discarded": plan, "copy": str(copy)}
 
 

@@ -561,17 +561,14 @@ def test_scope_memory_cli():
           and write.resolve_session(VAULT, S) == "WWmCli", out)
     # 결속 검토의 유지 판정 — 조직 검토 작업이 없는 프로젝트는 이 길로 적는다
     from osk import organization
-    rid = write.bindings(VAULT, S, with_ids=True)["bind_rids"]["WWmCli"]
-    args = ["--scope", "WWmCli", "--reason", "지금 결속이 맞다"]
-    out, _ = run(["routing", "keep", "--project", S, *args], stdin="")
-    check("비대화형 유지 판정에는 연결 ID가 필요하다", str(out.get("exit", "")).startswith("Aborted"), out)
-    args += ["--bind-rid", rid]
-    out, _ = run(["routing", "keep", "--project", S, *args])
-    seen = organization.load_state(VAULT)["reviewed_bindings"]
-    check("유지한 연결의 ID를 검토한 것으로 적는다", out.get("ok") is True and seen[S] == [rid], (out, seen))
+    out, _ = run(["routing", "keep", "--project", S, "--reason", "지금 결속이 맞다"])
+    seen = organization.load_state(VAULT).get("bindings_seen", {})
+    check("routing keep이 지금 결속 수를 지난 검토로 적는다",
+          out.get("ok") is True and seen.get(S) == len(write.bindings(VAULT, S)["scopes"]) > 0, (out, seen))
+    # 별칭으로 준 판정도 정본 키에 적힌다 — 검토 대상을 고르는 쪽이 정본 키로 본다(#393 리뷰)
     write.alias_session(VAULT, S + "-old", S, "개명")
-    out, _ = run(["routing", "keep", "--project", S+"-old", *args])
-    seen = organization.load_state(VAULT)["reviewed_bindings"]
+    out, _ = run(["routing", "keep", "--project", S + "-old", "--reason", "옛 이름으로 준 판정"])
+    seen = organization.load_state(VAULT).get("bindings_seen", {})
     check("별칭으로 준 유지 판정은 정본 키에 적힌다",
           out.get("ok") is True and S + "-old" not in seen and S in seen, (out, sorted(seen)))
 

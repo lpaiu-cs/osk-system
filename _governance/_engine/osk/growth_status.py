@@ -172,18 +172,15 @@ def _recheck_history(rows: list[dict], since: datetime | None, until: datetime) 
 
 
 def _organization(vault: Vault, idx) -> dict:
-    state = organization.load_state(vault)
-    lost = organization.missing(vault, idx, state)
+    scopes = organization.review_scopes(vault, idx, organization.load_state(vault))
     items = []
-    for scope in sorted(organization.review_scopes(vault, idx, state)):
-        job = organization.candidate(vault, scope, idx, state, lost.get(scope, []))
-        if job["status"] == "pending":
+    for scope in sorted(scopes):
+        for job in organization.pending(vault, [scope], limit=1, idx=idx, record=False):
             items.append({'scope': scope, **job['coverage'],
                           'wiring_issues': len(job['issues']),
                           'reference_issues': len(job['references']),
                           'pending_moves': len(job['pending_moves'])})
-    return {'missing': {s: len(ids) for s, ids in lost.items()},
-            'pending_scopes': len(items), 'remaining_units': sum(i['remaining'] for i in items),
+    return {'pending_scopes': len(items), 'remaining_units': sum(i['remaining'] for i in items),
             'units_in_pending_scopes': sum(i['total'] for i in items), 'items': items,
             'basis': 'current body ranges and structural receipts; not semantic verification'}
 

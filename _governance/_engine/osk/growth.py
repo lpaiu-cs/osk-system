@@ -36,9 +36,6 @@ def _ledger_plan(planned: dict) -> dict:
     jobs = [{k: v for k, v in job.items() if k not in _LEDGER_OMIT_SCOPE}
             for job in planned.get("scope_jobs", [])]
     out = {**planned, "scope_jobs": jobs}
-    if "organization_jobs" in planned:
-        out["organization_jobs"] = [{k: v for k, v in j.items() if k not in {"memos", "base_units"}}
-                                    for j in planned["organization_jobs"]]
     if planned.get("person_jobs"):
         out["person_jobs"] = [{"key": j["key"], "snapshot": j["snapshot"]} for j in planned["person_jobs"]]
     if "recheck_claim_jobs" in planned:
@@ -97,7 +94,8 @@ _ORGANIZATION = (
     "Do not move organization to the end. "
     "For organization_jobs, read the selected units with read_node(name=id, view=view) and "
     "report the decision in the final packet using the job's key (without scope or after). "
-    "Report unchanged segments even after editing a node. Omit segments whose text you cannot verify. "
+    "The runner holds that decision to the snapshot in your plan: if this run writes any "
+    "node in that scope, report the job as deferred without checked units. "
     "Do not extend this batch to newly distilled sources.\n"
 )
 _EVICTION = (
@@ -284,10 +282,13 @@ _SCOPE_PACKET = (
     'for saved scope_brief excerpts in scope_memory. Omit targets for no_value/deferred. '
 )
 _ORGANIZATION_PACKET = (
-    'Add organization:[{"key":"<organization job key>","memo":"<next question>",'
-    '"checked":[{"unit":"<unit>","reason":"<claim/conditions>"}],"intentional":[]}] '
-    'inside osk_reviews for selected organization_jobs. For each exploratory Link kept, include '
-    '{"id":"<node id>","relation":"Link","ref":"<ref>","resolution":"<as seen>","reason":"<why kept>"}. '
+    "Add organization:[{\"key\":\"<organization job key>\",\"outcome\":\"complete|deferred\","
+    "\"reason\":\"<assessment>\",\"checked\":[{\"unit\":\"<unit>\",\"reason\":\"<claim/conditions>\"}],"
+    "\"intentional\":[]}] inside osk_reviews for selected organization_jobs "
+    "(list any kept exploratory Link in intentional as "
+    "{\"id\":\"<node id>\",\"relation\":\"Link\",\"ref\":\"<ref>\",\"reason\":\"<why kept>\"}); "
+    "the runner checks them against the snapshot in your plan, so a scope changed since then is "
+    "not completed, while the units you checked and left unchanged are kept as deferred progress. "
 )
 _EVICTION_PACKET = (
     "Add eviction:[{\"key\":\"<eviction job key>\",\"outcome\":\"node|merged|discarded|deferred\","
@@ -447,21 +448,29 @@ def _drafter(command: list[str]) -> str | None:
     return None
 
 
+def _organized(job: dict, outcome: dict) -> bool:
+    """정리 검토가 이 실행에서 제 몫을 했는가 — 끝냈거나, 맡은 구간을 확인하거나 고쳐 결과를 냈거나, 계획
+    때보다 남은 구간을 줄였다. 정리는 프로젝트 하나를 여러 실행에 나눠 끝내므로, 다 끝내야만 몫을 한 것으로 보면
+    정리가 붙은 실행이 거의 모두 '끝나지 않음'으로 적힌다. 남은 수만 보면 긴 글을 나눈 실행이 빠진다 —
+    새 글의 구간이 다음 검토자의 몫으로 더해져 수가 그대로일 수 있다(#571)."""
+    return (outcome["status"] == "complete" or outcome["settled_units"] > 0
+            or outcome["remaining_units"] < (job.get("coverage") or {}).get("remaining", 0))
+
+
 def _progress(planned: dict, outcomes: dict, scope: dict, organization: dict, eviction: dict,
               recheck_claim: dict, recheck: dict, person: dict | None = None) -> dict:
-    """작업마다 진척했는가 — 닫았거나(보존·무가치·완료·올림) 접수한 조직 검토에서 맡긴 일을 해결했다. 보류는
+    """작업마다 진척했는가 — 닫았거나(보존·무가치·완료·올림) 정돈이 제 몫을 했다(`_organized`). 보류는
     진척이 아니다. 하루 묶음은 진척 없는 묶음에서 멈추고, 진척 없던 작업을 그날 다시 고르지
     않는다(#175)."""
     made = ([c["key"] for c in planned["candidates"] if outcomes[c["key"]] in ("preserved", "no_value")]
             + [key for key, state in (person or {}).items() if state["status"] == "complete"]
             + [j["key"] for j in planned["scope_jobs"] if scope[j["key"]]["status"] == "complete"]
-            + [j["key"] for j in planned["organization_jobs"] if organization[j["key"]]["progress"]]
+            + [j["key"] for j in planned["organization_jobs"] if _organized(j, organization[j["key"]])]
             + [j["key"] for j in planned["eviction_jobs"] if eviction[j["key"]]["status"] == "complete"]
             + [j["key"] for j in planned.get("recheck_claim_jobs", []) if recheck_claim[j["key"]]["status"] == "complete"]
             + [j["key"] for j in planned["recheck_jobs"] if recheck[j["key"]]["status"] == "complete"])
     keys = [j["key"] for key in growth_ledger.QUEUES for j in planned.get(key, [])]
-    return {"made": made, "none": [k for k in keys if k not in made
-                                    and (k not in organization or organization[k]["outstanding"])]}
+    return {"made": made, "none": [k for k in keys if k not in made]}
 
 
 def _caught_up(vault: Vault, scope_job: dict | None, wanted: set, limit: int, scope_rounds: int, capture: bool,
@@ -810,10 +819,6 @@ def _finish_reviews(vault: Vault, planned: dict, directory: Path, launch: tuple,
             vault, planned, directory, launch, returncode == 0 and error is None, usage)
         if retry and "containment" in retry and not retry["containment"]["ok"]:
             return final_reviews, retry, last, usage, retry["containment"], retry["error"], False
-    elif planned.get("organization_jobs") and returncode == 0 and error is None:
-        late = growth_reviews.apply_final_reviews(vault, output, planned, late=True)
-        if late.get("organization") or late.get("faults"):
-            final_reviews = late
     # 작업자가 끝내지 못했고 그 까닭이 한도 거절이면 실패가 아니라 대기다(#173). Codex는 다시
     # 조회하므로 변경 잠금 밖에서 잰다.
     limited = (returncode != 0 or error is not None or final_reviews["state"] in {
@@ -836,7 +841,7 @@ def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
     scope_outcomes = {job["key"]: conversation_review.review_status_locked(vault,
         job["harness"], job["conversation_id"], job["through"])
         for job in planned["scope_jobs"]}
-    organization_outcomes = {job["key"]: organization.status(vault, job, idx, manifest=manifest["rid"])
+    organization_outcomes = {job["key"]: organization.status(vault, job, idx)
                              for job in planned["organization_jobs"]}
     eviction_outcomes = {job["key"]: growth_plan.eviction_status(vault, job, idx, growth_rows=rows, growth_par=par)
                          for job in planned["eviction_jobs"]}
@@ -852,7 +857,7 @@ def _observe(vault: Vault, planned: dict, manifest: dict) -> tuple:
 
 def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: dict, queue_outcomes: tuple) -> bool:
     """이 실행이 고른 것을 다 닫았는가. `queue_outcomes`는 큐마다의 작업 상태다(scope, 조직, 퇴출, 논지 판정, 재검토).
-    조직 검토는 맡긴 일에 진척이 있어도 새 구간을 넘겨야 한다."""
+    조직 검토는 다 닫지 않아도 제 몫을 했으면 된다(`_organized`)."""
     scope, organization_outcomes, eviction, recheck_claim, recheck, person = queue_outcomes
     # Catch-up includes unrelated conversations. Their failures remain visible
     # in capture; only selected conversations can block this bounded run.
@@ -860,8 +865,7 @@ def _complete(returncode, error, planned: dict, final_reviews: dict, receipts: d
             and all(conversation_state.review_sources_ready(j) for j in planned["scope_jobs"])
             and not final_reviews["errors"]
             and all(receipts.values())
-            and all(not o["unhanded"] and (o["progress"] or not o["outstanding"])
-                    for o in organization_outcomes.values())
+            and all(_organized(j, organization_outcomes[j["key"]]) for j in planned["organization_jobs"])
             and all(s["status"] == "complete" for outcomes in (scope, eviction, recheck_claim, recheck, person)
                     for s in outcomes.values()))
 
@@ -1039,7 +1043,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 if planned["recheck_jobs"]:
                     planned["recheck_head"] = rechecks.head(vault)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
-                organization.record_attempts(vault, planned["organization_jobs"], manifest["rid"])
+                organization.record_attempts(vault, planned["organization_jobs"])
             if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             planned["manifest"] = manifest["rid"]
