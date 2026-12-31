@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -514,12 +515,22 @@ def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int,
 
 
 @contextmanager
+def _scratch(prefix: str):
+    """A private folder whose files always go. A worker may hold the folder itself a little longer. Some
+    Python 3.11 builds then recurse in TemporaryDirectory until it fails, even with ignore_cleanup_errors."""
+    folder = Path(tempfile.mkdtemp(prefix=prefix))
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@contextmanager
 def _launch_cwd(vault: Vault, command: list[str], cwd: Path | None):
     if not worker_preflight.antigravity_fork_command(command):
         yield vault.root if cwd is None else cwd
         return
-    with tempfile.TemporaryDirectory(prefix="osk-agy-sandbox-", ignore_cleanup_errors=True) as tmp:
-        sandbox = Path(tmp)
+    with _scratch("osk-agy-sandbox-") as sandbox:
         hooks_dir = sandbox / ".agents"
         hooks_dir.mkdir()
         gate = worker_preflight.agy_gate_command()
@@ -945,8 +956,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
     budget_pause = False
     usage = window = error = code = cleanup = abandoned = None
     can_rotate = True
-    with tempfile.TemporaryDirectory(prefix="osk-hub-", ignore_cleanup_errors=True) as tmp:
-        directory = Path(tmp)
+    with _scratch("osk-hub-") as directory:
         output = directory / "stdout.txt"
         try:
             if job:
