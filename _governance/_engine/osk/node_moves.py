@@ -724,6 +724,10 @@ def _references_to(vault: Vault, path: Path, idx) -> tuple[list[Path], list[str]
     return sorted(inbound, key=lambda p: p.stem), memory
 
 
+def archive_target(vault, nid, path):
+    return vault.root / TRASH / nid / path.name
+
+
 def review_archive(idx, path: Path, parent: Path) -> Path:
     """Only a pure table of contents whose last listing is being removed may be archived."""
     vault, nid = idx.vault, idx.node(path).id
@@ -736,7 +740,7 @@ def review_archive(idx, path: Path, parent: Path) -> Path:
     if (any(p != parent for p in inbound) or parent_edge or memory
             or any(e["status"] == "active" for e in provenance.index_events(provenance.read_rows(vault)).get(nid, []))):
         raise WriteError("Retain the referenced hub as an ordinary note")
-    target = vault.root / TRASH / nid / path.name
+    target = archive_target(vault, nid, path)
     if canon_rel(vault.root, posix_rel(target, vault.root)) is None or target.exists():
         raise WriteError("Cannot reserve a recoverable archive location")
     return target

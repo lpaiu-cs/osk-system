@@ -451,6 +451,14 @@ def review_scopes(vault: Vault, idx, state: dict) -> set[str]:
     return names
 
 
+def _applying_structure(state, current):
+    """Do not repair a temporary gap between a listing edit and its corresponding move."""
+    pending = state.get("pending_structure", {})
+    applying = {job["cluster_id"] for job in state.get("review_queue", [])
+                if "edits" in pending.get(job["key"], {})}
+    return bool(applying) and any(n["id"] in applying for n in current["nodes"])
+
+
 def pending(vault: Vault, scopes=None, limit: int = 3, *, idx=None, record: bool = False) -> list[dict]:
     """Caller holds the vault lock. Pending references survive missing local state."""
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
@@ -468,6 +476,8 @@ def pending(vault: Vault, scopes=None, limit: int = 3, *, idx=None, record: bool
         reviewed = state["reviews"].get(scope, {})
         unfinished = prior and not (reviewed.get("key") == prior["key"] and reviewed.get("outcome") == "complete")
         current = snapshot(vault, scope, idx)
+        if _applying_structure(state, current):
+            continue
         missing_ids = sorted({n["id"] for n in prior["nodes"]} - {n["id"] for n in current["nodes"]}) if prior else []
         if missing_ids:
             current["missing_ids"] = missing_ids
@@ -529,7 +539,10 @@ def plan(vault: Vault, scope: str, *, record: bool = True) -> dict:
             return jobs[0]
         # 남은 구간이 모두 넘김 중이라 고르지 않은 것은 완료가 아니다 — 다음 검토자의 차례다
         state = load_state(vault)
-        waiting = [u for u in _remaining(snapshot(vault, scope), state) if u["unit"] in _cooling(state, scope)]
+        current = snapshot(vault, scope)
+        if _applying_structure(state, current):
+            return {"scope": scope, "status": "pending", "reason": "Finish the interrupted hub move before repair"}
+        waiting = [u for u in _remaining(current, state) if u["unit"] in _cooling(state, scope)]
         if waiting:
             return {"scope": scope, "status": "handoff", "handoff": len(waiting),
                     "reason": "remaining ranges were corrected by their last reviewer; "

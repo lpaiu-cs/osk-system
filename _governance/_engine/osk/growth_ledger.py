@@ -98,7 +98,7 @@ def daily_status(vault: Vault, days: int = 3, rows: list[dict] | None = None) ->
         queued = any(len(p.get("recheck_jobs") or []) + ((p.get("queued_not_selected") or {}).get("recheck_jobs") or 0)
                      for p in judged)
         picked = [p for p in judged if p.get("recheck_jobs")]
-        healthy = lambda r: bool(r) and (r.get("ok") is True or not run_failed(r))
+        healthy = lambda r: bool(r) and (r.get("ok") is True or local_incomplete(r) or not run_failed(r))
         active = (ran and bool(judged) and all(healthy(runs.get(p["rid"])) for p in judged) and (picked or not queued)
                   and all(_rechecks_done(p, runs.get(p["rid"]), rows) for p in picked))
         return {"ran": ran, "active": bool(active),
@@ -128,6 +128,11 @@ def _rechecks_done(plan: dict, result: dict | None, rows: list[dict]) -> bool:
 def daily_active(vault: Vault, days: int = 3, rows: list[dict] | None = None) -> bool:
     """최신 정기 실행일이 최근 `days`일 안에 재검토를 맡았는가(`daily_status`)."""
     return daily_status(vault, days, rows)["active"]
+
+
+def local_incomplete(result: dict) -> bool:
+    """A private assignment can stay open without failing the rest of the daily queue."""
+    return bool(result.get("review_role")) and result.get("state") == "incomplete"
 
 
 def run_failed(result: dict) -> bool:

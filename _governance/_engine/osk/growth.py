@@ -440,12 +440,8 @@ def _drafter(command: list[str]) -> str | None:
     """The run's model as drafter (Mechanism §2 4항). A Codex worker is not told its exact model
     and guessed (gpt-5, gpt-6.1, ...) on all 88 nodes of the 2026-10-05 batch. A Claude fork
     already names itself in the vault's form (opus-5.5), which the API id (claude-…) is not."""
-    for flag in ("--model", "-m"):
-        if flag in command[1:-1]:
-            model = command[command.index(flag, 1) + 1]
-            ok = re.fullmatch(core.DRAFTER_RE, model) and not model.startswith("claude-")
-            return model if ok else None
-    return None
+    model = worker_usage.command_model(command)
+    return model if model and re.fullmatch(core.DRAFTER_RE, model) and not model.startswith("claude-") else None
 
 
 def _organized(job: dict, outcome: dict) -> bool:
@@ -986,14 +982,19 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
             error = "Invalid or stale review result"
         except OSError:
             status = "fault"
-            error = "Could not persist a hub review"
         # A denial before any answer is free. A follow-up already used this assignment.
         if (status == "incomplete" and not attempted and output.exists()
                 and worker_usage.limited(vault, output, command)):
             status = "limited"
         unfinished = status not in ("complete", "limited")
-        if job and unfinished:
-            hub_review.postpone(vault, job)
+        # A storage fault stops this queue. Do not write the failed state file again to rotate it.
+        if job and unfinished and status != "fault":
+            try:
+                hub_review.postpone(vault, job)
+            except OSError:
+                status = "fault"
+        if status == "fault":
+            error = "Could not persist a hub review"
     complete = status == "complete"
     record = {"kind": "run", "manifest": manifest["rid"], "review_role": "meta" if meta else "organization",
               "ok": complete, "state": status,

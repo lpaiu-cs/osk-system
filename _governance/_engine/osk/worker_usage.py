@@ -171,10 +171,14 @@ def review_model(output: Path, command: list[str]) -> str:
             model = row["message"].get("model")
             if isinstance(model, str) and model:
                 return model
+    return command_model(command) or "unknown"
+
+
+def command_model(command: list[str]) -> str | None:
     for flag in ("--model", "-m"):
         if flag in command[1:-1]:
             return command[command.index(flag, 1) + 1]
-    return "unknown"
+    return None
 
 
 def session(output: Path, command: list[str]) -> str | None:

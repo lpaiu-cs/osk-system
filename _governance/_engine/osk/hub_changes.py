@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 
-from . import (contract, core, distillation, hub_wiring, node_checks, node_moves, nodefile,
-               person_review, placement, write)
+from . import (contract, core, distillation, hub_wiring, layout, node_checks, node_moves, nodefile,
+               person_review, placement, scope_memory, write)
 from .naming import name_collision, nfc, portable_name_key, title_errors
 
 
@@ -44,14 +45,20 @@ def _check_references(idx, moves, patches):
     """ID and title links survive moves. Decline path links that would become dangling."""
     moved = {idx.vault.root / m["from"] for m in moves}
     folders = {p.parent for p in moved if placement.is_hub(p)}
-    for path, _ in idx.nodes.values():
-        node = idx.node(path)
-        if patch := patches.get(node.id):
-            node = contract.Node(path, node.meta, patch["body"])
+
+    def check(node):
         for _, ref in node.references():
             if "/" in ref and (hit := idx.locate(ref.split("#", 1)[0].strip())):
                 if hit[0] in moved or not folders.isdisjoint(hit[0].parents):
                     raise Correction("A path link would break. Leave this move out or defer it.")
+
+    for path, _ in idx.nodes.values():
+        node = idx.node(path)
+        if patch := patches.get(node.id):
+            node = contract.Node(path, node.meta, patch["body"])
+        check(node)
+    for path in scope_memory.sm_dir(idx.vault).glob("*.md"):
+        check(contract.Node(path, {}, path.read_text(encoding="utf-8")))
 
 
 def _link_paths(idx, paths):
@@ -68,33 +75,43 @@ def _listing(idx, hub, drop, add):
     """Edit plain listings only. Never erase a prose reference to force a move."""
     body = _strip(idx, hub, drop)
     node = contract.Node(hub.path, hub.meta, body)
-    retained = _links(idx, node)
-    # A link to a new branch can already exist, even though the index cannot resolve it yet.
-    planned = _link_paths(idx, (p for p in add if not p.exists()))
-    if planned:
-        for ref in node.wikilinks():
+    # Count both live links and links to the future path under one destination.
+    planned = _link_paths(idx, add.values())
+    retained = Counter()
+    for ref in node.wikilinks():
+        if hit := idx.locate(ref):
+            if hit[0] in drop:
+                raise Correction("An annotated listing cannot be removed automatically. Leave it in place.")
+            if hit[0] in add:
+                retained[add[hit[0]]] += 1
+        else:
             stem = nodefile.match_old_path(idx.vault, ref, planned) if "/" in ref else nfc(ref)
             if stem in planned:
-                retained.append(planned[stem][0])
-    if set(drop).intersection(retained):
-        raise Correction("An annotated listing cannot be removed automatically. Leave it in place.")
-    _require(all(retained.count(p) <= 1 for p in add), "Duplicate destination listing")
-    return write.add_hub_links(body, [p.stem for p in add if p not in retained])
+                retained[planned[stem][0]] += 1
+    if any(count > 1 for count in retained.values()):
+        raise Correction("A destination would list a member twice. Choose another destination or defer.")
+    return write.add_hub_links(body, [p.stem for p in add.values() if p not in retained])
 
 
 def _new_branch(idx, source, branch, event, seen):
     _require(isinstance(branch, dict) and set(branch) == {"title", "summary", "reason", "moved_ids"}
              and all(_text(branch[k]) for k in ("title", "summary", "reason")), "Invalid split branch")
     title = nfc(branch["title"])
-    _require(not title_errors(title) and portable_name_key(title) not in seen
-             and not name_collision(source.parent, title, suffix=None), "Invalid or occupied hub title")
+    if title_errors(title) or portable_name_key(title) in seen:
+        raise Correction(f"Choose a unique title without slashes or colons for branch {len(event['results']) + 1}.")
+    folder = source.parent / title
+    if existing := name_collision(source.parent, title, suffix=None, unique=True):
+        # A previous merge can leave only file-manager metadata in this directory.
+        if (existing != title or placement.note_directory(idx.vault, folder) != folder
+                or any(layout.is_data(p) for p in folder.iterdir())):
+            raise Correction("This branch title is already in use. Choose another title.")
     if placement.space_of(idx.vault, source)[0] == "person":
         _require(not title.endswith("-law") and title not in (person_review.PORTRAIT, person_review.PORTRAIT_MARKED),
                  "Reserved profile title")
     seen.add(portable_name_key(title))
     new = dict(branch, title=title, hub_id=core.new_node_id())
     event["results"].append(new)
-    return new, source.parent / title
+    return new, folder
 
 
 def _drafter(model):
@@ -171,7 +188,7 @@ def plan(idx, job, before, tree, change, model):
     moved = set()
     for dest_id, folder, spec in targets:
         ids = spec["moved_ids"]
-        _require(isinstance(ids, list) and ids and all(_text(n) for n in ids)
+        _require(isinstance(ids, list) and (ids or kind == "merge") and all(_text(n) for n in ids)
                  and len(ids) == len(set(ids)) and set(ids) <= direct - moved,
                  "Duplicate, missing or misplaced member")
         moved.update(ids)
@@ -197,10 +214,10 @@ def plan(idx, job, before, tree, change, model):
             edit(change["target_id"], add=[hid])
         else:
             _require(change["retire"] == "archive", "Specify note or archive")
-            _require(_strip(idx, idx.node(source), children).strip() in ("", "# " + source.stem)
-                     and not any(idx.node(source).edges(k) for k in contract.PREDICATES),
-                     "Hub contains information to preserve")
-            dest = node_moves.review_archive(idx, source, parent)
+            if (_strip(idx, idx.node(source), children).strip() not in ("", "# " + source.stem)
+                    or any(idx.node(source).edges(k) for k in contract.PREDICATES)):
+                raise Correction("This hub contains information to preserve. Retain the entrance as a note.")
+            dest = node_moves.archive_target(vault, hid, source)
             event["archive"] = core.posix_rel(dest, vault.root)
             edit(parent_id, drop=[hid])
         move(hid, dest)
@@ -231,7 +248,8 @@ def prepare(idx, pending, tree):
         # A note may have arrived since an interrupted merge. Never leave it without a hub.
         accounted = {p.parent if placement.is_hub(p) else p for p in paths.values() if p != source}
         if source.parent.exists():
-            _require(set(source.parent.iterdir()) <= accounted | {source}, "Unaccounted files in retiring cluster")
+            contents = {p for p in source.parent.iterdir() if layout.is_data(p)}
+            _require(contents <= accounted | {source}, "Unaccounted files in retiring cluster")
     creates = []
     for branch in branches:
         bid, title = branch["hub_id"], branch["title"]
@@ -248,10 +266,11 @@ def prepare(idx, pending, tree):
         creates.append(args)
 
     owners = {n: folders[hid] for hid, ids in pending["expected"].items() for n in ids}
-    remaining = []
+    remaining, arrivals = [], {}
     for item in pending["moves"]:
         nid = item["id"]
         src, target = paths[nid], vault.root / item["to"]
+        arrivals[nid] = target
         archive = item["to"] == event.get("archive")
         if not archive:
             folder = target.parent.parent if placement.is_hub(target) else target.parent
@@ -263,8 +282,11 @@ def prepare(idx, pending, tree):
         _require(_path(idx, nid) == src, "Unconfirmed move has a different origin")
         if archive:
             _require(core.sha256_file(src) == pending["archive_hash"], "Retiring index changed")
-            _require(node_moves.review_archive(idx, src, placement.hub_file(src.parent.parent)) == target,
-                     "Archive changed")
+            try:
+                checked = node_moves.review_archive(idx, src, placement.hub_file(src.parent.parent))
+            except write.WriteError as exc:
+                raise Correction("This entrance cannot be archived. Retain it as a note or defer.") from exc
+            _require(checked == target, "Archive changed")
         remaining.append(item)
 
     patches = {}
@@ -273,13 +295,15 @@ def prepare(idx, pending, tree):
         raw = path.read_bytes()
         node = contract.parse_bytes(path, raw)
         _require(node.id == nid, "Hub changed during review")
-        body = _listing(idx, node, [paths[i] for i in action["drop"]], [paths[i] for i in action["add"]])
+        add = {paths[i]: arrivals.get(i, paths[i]) for i in action["add"]}
+        body = _listing(idx, node, {paths[i] for i in action["drop"]}, add)
         if body != node.body:
             _, errors = node_checks.validate_render(vault, path, node.meta, body, idx, node.body)
             if errors:
-                raise write.WriteError("Cannot update the existing hub", errors)
+                raise Correction("An existing hub cannot be edited safely. Leave it unchanged or defer.")
             patches[nid] = {"before": core.sha256_bytes(raw), "body": body}
-    _check_references(idx, remaining, patches)
+    if remaining:
+        _check_references(idx, remaining, patches)
     return creates, patches, remaining
 
 
@@ -292,40 +316,44 @@ def execute(idx, pending, creates, patches, remaining):
         write.update_node_locked(vault, _path(idx, nid).stem, body=patch["body"], expect_hash=patch["before"], _idx=idx)
     for item in remaining:
         src, target = vault.root / item["from"], vault.root / item["to"]
-        original = core.sha256_file(src)
         if item["to"] == event.get("archive"):
             node_moves.archive_hub_locked(vault, src, target)
         else:
             node_moves.review_move_locked(idx, src, target)
-        _require(core.sha256_file(target) == original, "Moved content changed")
     if event["kind"] == "merge":
         old_dir = (vault.root / pending["moves"][-1]["from"]).parent
-        if old_dir.exists():
+        # Preserve file-manager metadata in place. The absence of the hub closes the cluster.
+        if old_dir.exists() and not any(old_dir.iterdir()):
             old_dir.rmdir()
 
 
-def verify(idx, pending, tree):
-    """After arrival, verify structural identity. Later edits to live notes are legitimate."""
+def matches(idx, pending, tree) -> bool:
+    """Compare the decision with live membership and navigation, independent of prose edits."""
     event = pending["event"]
     source = event["hub_id"]
     actual = {h["hub_id"]: {i["id"] for i in h["items"]} for h in tree}
     branches = event.get("results", [])
     moved = {n for part in branches or [event] for n in part["moved_ids"]}
+    if not moved <= idx.by_id.keys():
+        return False
     changed = moved | {r["hub_id"] for r in branches}
     if event["kind"] == "merge":
-        _require(source not in actual, "Retired entrance still present")
+        if source in actual:
+            return False
         if "archive" in event:
             target = idx.vault.root / event["archive"]
-            _require(source not in idx.by_id and target.is_file()
-                     and core.sha256_file(target) == pending["archive_hash"], "Archive not verified")
+            if source in idx.by_id or not target.is_file() or core.sha256_file(target) != pending["archive_hash"]:
+                return False
         else:
             changed.add(source)
     for hid, expected in pending["expected"].items():
         # Untouched siblings can be added or deleted. A move of a surviving sibling is unexpected.
         required = changed.intersection(expected)
-        _require(hid in actual and required <= actual[hid] and set(expected).intersection(idx.by_id) <= actual[hid],
-                 "Unexpected membership change")
-        links = _links(idx, idx.node(_path(idx, hid)))
-        _require(all(links.count(_path(idx, n)) == 1 for n in required), "Missing or duplicate entrance")
-        if hid == source:
-            _require(not any(_path(idx, n) in links for n in moved), "Stale departure link")
+        if hid not in actual or not (required | set(expected).intersection(idx.by_id)) <= actual[hid]:
+            return False
+        links = Counter(_links(idx, idx.node(_path(idx, hid))))
+        if any(links[_path(idx, n)] != 1 for n in required):
+            return False
+        if hid == source and any(_path(idx, n) in links for n in moved):
+            return False
+    return True

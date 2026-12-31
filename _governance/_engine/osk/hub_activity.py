@@ -155,12 +155,12 @@ def _candidates(state, roots, through):
             if hid in roots and roots[hid] not in queued and (value := _total_score(days, through)) >= THRESHOLD]
 
 
-def _observe(vault, idx, state, record):
+def _observe(vault, idx, state):
     day = today()
     previous = state.get("last_node_locations")
     old_hubs = set(state.get("activity", {}))
     roots = _reconcile(state, idx, day.isoformat())
-    if record and (previous != state["last_node_locations"] or old_hubs != state["activity"].keys()):
+    if previous != state["last_node_locations"] or old_hubs != state["activity"].keys():
         organization.save_state(vault, state)
     return roots, day - timedelta(days=1)
 
@@ -168,7 +168,7 @@ def _observe(vault, idx, state, record):
 def refresh_locked(vault: Vault, idx: graph.Index) -> list[dict]:
     """Persist changes and offer only live, eligible roots in queue order."""
     state = organization.load_state(vault)
-    roots, _ = _observe(vault, idx, state, True)
+    roots, _ = _observe(vault, idx, state)
     return [job for job in state.get("review_queue", [])
             if roots.get(job["cluster_id"]) == job["cluster_id"]]
 
@@ -194,13 +194,6 @@ def initialize(vault: Vault) -> None:
         initialize_locked(vault, graph.Index(vault))
 
 
-def scan(vault: Vault, *, record=False) -> list[dict]:
-    with core.mutation_lock(vault):
-        state = organization.load_state(vault)
-        roots, through = _observe(vault, graph.Index(vault), state, record)
-        return _candidates(state, roots, through)
-
-
 def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
     """Private input for meta selection. Never put these rows in the daily worker plan."""
     with core.mutation_lock(vault):
@@ -211,7 +204,7 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
         if not any(_total_score(days, through) >= THRESHOLD for days in state.get("activity", {}).values()):
             return {}
         idx = graph.Index(vault)
-        roots, through = _observe(vault, idx, state, True)
+        roots, through = _observe(vault, idx, state)
         rows = _candidates(state, roots, through)
         if not rows:
             return {}

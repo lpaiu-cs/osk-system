@@ -1057,7 +1057,9 @@ def state():
 def totals(hub=root):
     return {k: n['created']+n['deleted'] for k,n in state().get('activity', {}).get(hub, {}).items()}
 def observe():
-    return activity.scan(VAULT, record=True)
+    with core.mutation_lock(VAULT):
+        activity.refresh_locked(VAULT,graph.Index(VAULT))
+    return activity.meta_input(VAULT).get('candidates',[])
 def external(path, nid=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     nid = nid or core.new_node_id(datetime(2026, 8, 1, tzinfo=core.KST))
@@ -1100,7 +1102,6 @@ class HubActivityTests(OrganizationCase):
                 external(home/f'remote {n}.md')
             from osk import growth_plan, growth_status
             growth_plan.plan(VAULT)
-            activity.scan(VAULT)
             growth_status._organization(VAULT, growth_plan.node_index(VAULT))
             assert state() == before
             day(2)
@@ -1549,6 +1550,7 @@ class HubActivityTests(OrganizationCase):
             node('one')
             for name in ('Science','Tools'):
                 external(d/name/(name+' data.md'))
+                wire(name,name+' data')
             observe()
             day(8)
             activity.select(VAULT,observe(),enqueue=[root,second,third],skip=[])
@@ -1575,6 +1577,74 @@ class HubActivityTests(OrganizationCase):
             excluded,done,_ = growth_daily._spent_today(growth_ledger.ledger_records(VAULT),'2026-09-08')
             assert excluded=={a['key'],b['key'],c['key']} and done['light']==3
         """)
+
+    def test_fair_turn_for_repairs(self):
+        self.case("""
+            from osk import growth, growth_ledger, growth_daily, hub_review
+            from unittest.mock import patch
+            domain = VAULT.root/VAULT.domain
+            names = ('Science','Tools','Methods')
+            roots = [external(domain/name/(name+'.md')) for name in names]
+            external(VAULT.root/VAULT.scope/'FixMe'/'FixMe.md')
+            wire('FixMe','MissingDoc')
+            observe()
+            for name in names:
+                external(domain/name/(name+' data.md'))
+                wire(name,name+' data')
+            observe()
+            day(8)
+            activity.select(VAULT,observe(),enqueue=roots,skip=[])
+            assert organization.pending(VAULT)[0]['references']
+            # Three of the six daily slots go to conversation review. All three clusters defer.
+            def batch(vault,command,kind,size,*,until,**args):
+                if kind=='scope':
+                    return {'kind':'run','ok':True,'state':'complete','selected':1,'manifest':'scope',
+                            'returncode':0,'progress':{'made':['scope'],'none':[]}}
+                if kind=='recheck':
+                    return {'state':'skipped'}
+                return growth.run(vault,command,queues=growth_daily.LIGHT,limit=size,**args)
+            picked=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                if hub_review.ENV in env:
+                    picked.append(json.loads(text.splitlines()[-1])['hub_id'])
+                    answer=json.dumps({'osk_organization':{'defer':True}})
+                else:
+                    plan=[p for p in growth_ledger.ledger_records(VAULT) if p['kind']=='plan'][-1]
+                    fix,=plan['organization_jobs']
+                    picked.append(fix['scope'])
+                    write.update_node(VAULT,'FixMe',old_text='- [[MissingDoc]]',new_text='')
+                    organization.review(VAULT,fix['key'],'FixMe','complete','removed broken link',
+                                        after=organization.snapshot(VAULT,'FixMe')['snapshot'],checked=[])
+                    answer=''
+                (directory/'stdout.txt').write_text(answer)
+                return None,0,None
+            with (patch.object(growth_daily,'_batch',batch),patch.object(growth,'_launch',launch),
+                  patch.object(growth_daily,'_week_limit',return_value=({'at':'now','limit':6},False)),
+                  patch.object(growth_daily,'_capture_first',return_value=({'captures':[]},[]))):
+                result=growth_daily._run_day(VAULT,[[sys.executable,'-c','pass']],invocation='unknown',backlog=False)
+            assert result['done']['light']==3 and picked==[roots[0],'FixMe',roots[1]],picked
+            assert not organization.pending(VAULT)
+            assert [j['cluster_id'] for j in state()['review_queue']]==[roots[2],roots[0],roots[1]]
+        """)
+
+    def test_daily_status_accounts_for_local_refusals(self):
+        self.case("""
+            from osk import growth_ledger,growth_daily
+            from datetime import timezone
+            now=datetime.now(timezone.utc).isoformat()
+            daily={'day':now[:10],'kind':'light'}
+            local={'kind':'run','manifest':'local','ok':False,'state':'incomplete','review_role':'organization',
+                   'returncode':0,'error':'Invalid or stale review result','selected':1,'at':now,
+                   'progress':{'none':['k'],'made':[]}}
+            rows=[{'rid':'normal','kind':'plan','daily':daily,'at':now},
+                  {'kind':'run','manifest':'normal','ok':True,'returncode':0,'state':'complete','at':now},
+                  {'rid':'local','kind':'plan','daily':daily,'at':now},local]
+            assert growth_daily._after_batch('light',local,{'light':0},set(),{},[]) is None
+            assert growth_ledger.daily_active(VAULT,rows=rows)
+            local['state']='fault'
+            assert not growth_ledger.daily_active(VAULT,rows=rows)
+        """)
+
 
 CHANGES = """
 from osk import hub_review
@@ -2025,6 +2095,9 @@ class HubChangeTests(OrganizationCase):
             with patch.object(growth,'_launch',launch), patch.object(node_moves,'review_move_locked',
                                                                     side_effect=OSError('disk full')):
                 assert run()=='worker_fault'
+            # The half-written table of contents belongs to recovery, not ordinary repair.
+            assert not organization.pending(VAULT,['W1'])
+            assert organization.plan(VAULT,'W1')['status']!='complete'
             target=home/'Build'/'Build.md'
             target.rename(home/'replacement.md')
             external(target)
@@ -2196,6 +2269,7 @@ class HubChangeTests(OrganizationCase):
             other=external(folder/'Other.md')
             observe()
             external(folder/'Topic.md')
+            wire('Other','Topic')
             observe()
             day(15)
             captured=[]
@@ -2428,6 +2502,194 @@ class HubChangeTests(OrganizationCase):
             confirm(second)
             assert len(history())==2 and job['key'] not in str(history())
         """)
+
+    def test_future_member_path(self):
+        self.case("""
+            one=submit(brief(),change=split(root,branch('Build',a)))
+            x=one['pending']['results'][0]['hub_id']
+            dst=home/'Build'/'Beta.md'
+            ref=core.posix_rel(dst,VAULT.root)
+            wire('Build',ref)
+            two=confirm(one,change=transfer('reassign',root,x,b))
+            assert lookup(b)==dst and links(x)==['Alpha',ref],links(x)
+            wire('Build','Gamma')
+            wire('Build',core.posix_rel(home/'Build'/'Gamma.md',VAULT.root))
+            original=files()
+            rejected(lambda: confirm(two,change=transfer('reassign',root,x,c)))
+            assert files()==original and len(history())==2 and not state().get('pending_structure')
+        """)
+
+    def test_incompatible_confirmation_cannot_spend_days_without_a_reviewer(self):
+        self.case("""
+            from osk import growth
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            node_moves.move_node(VAULT,'Delta',core.posix_rel(home/'Build',VAULT.root))
+            rejected(lambda: confirm(one))
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                assert 'pending' not in data and data['unconfirmed']==one['pending']['id']
+                assert any(item['id']==d for item in data['tree'][1]['items'])
+                answer={'keep':[{'hub_id':root,'reason':'Current layout includes Delta'}]}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':answer}))
+                return None,0,None
+            day(9)
+            with patch.object(growth,'_launch',side_effect=launch) as agent:
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  daily={'day':'2026-09-09','kind':'light'},capture=False,limit=1)
+            assert result['ok'] and agent.call_count==1, result
+            assert [e['kind'] for e in history()]==['keep'] and lookup(d).parent==home/'Build'
+            assert not state()['review_queue'] and not state().get('pending_structure')
+            node('Next')
+            assert totals()=={'2026-09-09':1}
+        """)
+
+    def test_reassessment_preserves_evidence_until_a_replacement_is_accepted(self):
+        self.case("""
+            from osk import growth
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            node_moves.delete_node(VAULT,'Alpha',core.sha256_file(lookup(a)))
+            old=state()['pending_structure']
+            rejected(lambda: confirm(one))
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                assert data['unconfirmed']==one['pending']['id']
+                packet={'defer':True} if 'rejected' in data else {'change':split(root,branch('Bad/Name',c))}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
+                return None,0,None
+            with patch.object(growth,'_launch',side_effect=launch) as agent:
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  daily={'day':'2026-09-09','kind':'light'},capture=False,limit=1)
+            assert result['state']=='incomplete' and agent.call_count==2, result
+            assert state()['pending_structure']==old and not history()
+            two=submit(brief(),change=split(root,branch('More',c)))
+            confirm(two)
+            assert [e['id'] for e in history()]==[two['pending']['id']]
+        """)
+
+    def _title_feedback(self, title, setup=''):
+        self.case(setup + f"""
+            from osk import growth
+            calls=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                calls.append(data)
+                if len(calls)==1:
+                    answer=dict(change=split(root,branch({title!r},a,b)))
+                else:
+                    assert 'title' in data['rejected'].lower()
+                    answer=dict(keep=[dict(hub_id=root,reason='sufficient')])
+                (directory/'stdout.txt').write_text(json.dumps(dict(osk_organization=answer)))
+                return None,0,None
+            with patch.object(growth,'_launch',launch):
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  capture=False,limit=1,daily=dict(day='2026-09-08',kind='light'))
+            assert result['ok'] and len(calls)==2 and lookup(a).parent==home
+            assert [e['kind'] for e in history()]==['keep']
+        """)
+
+    def test_invalid_split_title_feedback(self):
+        self._title_feedback('Coding/Tests')
+
+    def test_occupied_sibling_feedback(self):
+        self._title_feedback('tools', """
+            external(home/'Tools'/'Tools.md')
+            wire('W1','Tools')
+        """)
+
+    def test_archive_with_backlinks_feedback(self):
+        self.case("""
+            from osk import growth
+            one=submit(brief(),change=split(root,branch('Temporary',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            wire('Delta','Temporary')
+            calls=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                calls.append(data)
+                if len(calls)==1:
+                    packet={'confirm':one['pending']['id'],'assessment':'tested',
+                            'change':transfer('merge',x,root,a,b,retire='archive')}
+                elif len(calls)==2:
+                    assert 'note' in data['rejected'] and 'Delta' not in data['rejected']
+                    packet={'change':transfer('merge',x,root,a,b,retire='note')}
+                else:
+                    packet={'confirm':data['pending']['id'],'assessment':'Original note retained'}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
+                return None,0,None
+            with patch.object(growth,'_launch',launch):
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  capture=False,limit=1,daily={'day':'2026-09-08','kind':'light'})
+            assert result['ok'] and len(calls)==3 and lookup(x)==home/'Temporary.md'
+            assert [e['kind'] for e in history()]==['split','merge']
+        """)
+
+    def test_locked_assignment_state_does_not_lose_run_record(self):
+        self.profile_case("""
+            from osk import growth,growth_ledger
+            queue=state()['review_queue']
+            assert queue[0]['cluster_id']==root and len(queue)==2
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                obj={'keep':[{'hub_id':root,'reason':'Good as is'}]}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':obj}))
+                return None,0,None
+            with (patch.object(growth,'_launch',launch),
+                  patch.object(organization,'save_state',side_effect=PermissionError('org state in use'))):
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  capture=False,limit=1,daily={'day':'2026-09-15','kind':'light'})
+            assert result['state']=='fault' and state()['review_queue']==queue
+            assert [e['kind'] for e in growth_ledger.ledger_records(VAULT)]==['plan','run']
+        """)
+
+    def test_empty_hub_retirement(self):
+        self.case("""
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            rejected(lambda: confirm(one,change=transfer('merge',x,root,retire='archive')))
+            two=submit(brief(),change=transfer('reassign',x,root,a,b))
+            three=confirm(two,change=transfer('merge',x,root,retire='archive'))
+            assert x not in graph.Index(VAULT).by_id
+            confirm(three)
+            assert history()[-1]['moved_ids']==[] and 'Build' not in links(root)
+        """)
+
+    def test_folder_metadata(self):
+        self.case("""
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            folder=home/'Build'
+            junk=folder/'.DS_Store'
+            junk.write_text('metadata')
+            attachment=folder/'notes.txt'
+            attachment.write_text('user data')
+            change=transfer('merge',x,root,a,b,retire='archive')
+            rejected(lambda: confirm(one,change=change))
+            assert attachment.read_text()=='user data' and lookup(a).parent==folder
+            attachment.unlink()
+            two=submit(brief(),change=change)
+            assert x not in graph.Index(VAULT).by_id and junk.read_text()=='metadata'
+            attachment.write_text('new data')
+            rejected(lambda: confirm(two,change=split(root,branch('Build',a,b))))
+            assert attachment.read_text()=='new data'
+            attachment.unlink()
+            three=submit(brief(),change=split(root,branch('Build',a,b)))
+            assert lookup(a).parent==folder and junk.read_text()=='metadata'
+            confirm(three)
+        """)
+
+    def test_scope_memory_path(self):
+        self.case("""
+            from osk import scope_memory
+            ref=core.posix_rel(lookup(a),VAULT.root)[:-3]
+            scope_memory.replace(VAULT,'test',text=f'Check [[{ref}]]',space='00_Scope/W1')
+            assert graph.Index(VAULT).locate(ref)[0]==lookup(a)
+            original=files()
+            rejected(lambda: submit(brief(),change=split(root,branch('Build',a,b))))
+            assert files()==original and not state().get('pending_structure')
+            scope_memory.replace(VAULT,'test',space='00_Scope/W1',edits=[{'old_text':ref,'new_text':'Alpha'}])
+            confirm(submit(brief(),change=split(root,branch('Build',a,b))))
+            assert graph.Index(VAULT).locate('Alpha')[0]==lookup(a)
+        """)
+
 
 if __name__=="__main__":
     unittest.main()

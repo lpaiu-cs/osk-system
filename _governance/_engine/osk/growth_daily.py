@@ -281,7 +281,7 @@ def _after_batch(kind: str, result: dict, done: dict, exclude: set, streak: dict
         errors.append({"manifest": result["manifest"], "state": result.get("state"), "error": result.get("error")})
         # A stale assignment can fail before launch, a disk write after a successful exit.
         # Only failures local to this selection or cluster let the light queue continue.
-        if result.get("review_role") and result.get("state") == "incomplete":
+        if growth_ledger.local_incomplete(result):
             return None
         return "worker_fault"
     if result["progress"]["made"]:

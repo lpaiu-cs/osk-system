@@ -5,6 +5,7 @@ import json
 from uuid import uuid4
 
 from . import core, graph, hub_activity, hub_changes, nodefile, organization, person_review, placement
+from .errors import WriteError
 from .vault import Vault
 
 ENV = "OSK_HUB_REVIEW"
@@ -37,6 +38,8 @@ Return only {"osk_organization":{"keep":[{"hub_id":"ID","reason":"why","question
 To change navigation, send one decision in {"osk_organization":{"change":...}}. Use IDs from the tree.
 Move only plain listings such as "- [[Title]]". Leave annotated links and path references intact.
 If rejected is present, use its feedback to revise the proposal or finish without that change.
+If unconfirmed is present, the structure changed after application. Do not confirm or replay the old
+decision. Review the current tree afresh and return keep, a new change, or defer.
 Split direct members into new child hubs. Leave unspecified members in place. Never wrap all in one child.
 {"kind":"split","hub_id":"source","reason":"overall","results":[{"title":"new unique title",
  "summary":"short description, up to 80 characters","reason":"branch rationale","moved_ids":["ID"]}]}
@@ -44,6 +47,7 @@ Move direct notes or child hubs (their descendants follow) to another existing h
 {"kind":"reassign","hub_id":"source","target_id":"destination","reason":"why","moved_ids":["ID"]}
 Merge every direct member of a child into its parent or sibling. Read the child first. Retain the old
 entrance as a note with its ID and original text. Use archive only for a pure, unreferenced index.
+Only a genuinely empty child can be retired with an empty moved_ids list.
 {"kind":"merge","hub_id":"child","target_id":"destination","reason":"why","moved_ids":["ID"],"retire":"note"}
 When pending is present, the engine applied that decision and checked membership and navigation links.
 Review the updated tree. Verify that the intended reader questions now have clear entrances.
@@ -159,24 +163,29 @@ def _current(vault, job):
     data = {**profile, "hub_id": hid, "tree": _tree(idx, root), "structure_history": list(_history(state, hid)),
             "next_id": uuid4().hex}
     if pending := state.get("pending_structure", {}).get(job["key"]):
-        data["pending"] = _public(pending["event"])
+        # Only a previously verified arrival can be superseded by a later user edit.
+        if "edits" not in pending and not hub_changes.matches(idx, pending, data["tree"]):
+            data["unconfirmed"] = pending["event"]["id"]
+        else:
+            data["pending"] = _public(pending["event"])
     return state, idx, data
 
 
 def _resume(vault, job, state, idx, view, pending, *, new=False):
-    if "edits" in pending:
-        prepared = hub_changes.prepare(idx, pending, view["tree"])
-        if new:
-            state.setdefault("pending_structure", {})[job["key"]] = pending
-            organization.save_state(vault, state)
-        hub_changes.execute(idx, pending, *prepared)
-        state, idx, view = _current(vault, job)
-    hub_changes.verify(idx, pending, view["tree"])
-    if "edits" in pending:
-        # Only structural evidence is needed while waiting for the reviewer.
-        record = state["pending_structure"][job["key"]]
-        del record["moves"], record["edits"]
+    if "edits" not in pending:
+        return view
+    prepared = hub_changes.prepare(idx, pending, view["tree"])
+    if new:
+        state.setdefault("pending_structure", {})[job["key"]] = pending
         organization.save_state(vault, state)
+    hub_changes.execute(idx, pending, *prepared)
+    state, idx, view = _current(vault, job)
+    if not hub_changes.matches(idx, pending, view["tree"]):
+        raise ValueError("Applied change does not match the decision")
+    # Only structural evidence is needed while waiting for the reviewer.
+    record = state["pending_structure"][job["key"]]
+    del record["moves"], record["edits"]
+    organization.save_state(vault, state)
     return view
 
 
@@ -227,6 +236,13 @@ def submit(vault: Vault, job: dict, before: dict, result: dict, *, model: str) -
                 if prior["request_hash"] != hub_changes.fingerprint(key, result["change"]):
                     raise ValueError("Conflicting decision replay")
                 return _resume(vault, job, state, idx, view, pending) if pending else view
+        if "unconfirmed" in view:
+            if before.get("unconfirmed") != view["unconfirmed"] or before["tree"] != view["tree"]:
+                raise ValueError("Review the changed structure first")
+            # Retire the stale result only with a successful keep or replacement proposal.
+            # A refusal, a defer, or a failed write leaves the evidence available.
+            del state["pending_structure"][key]
+            pending = None
         if pending:
             event = pending["event"]
             if (result == {"resume": event["id"]} and "edits" in pending
@@ -236,7 +252,6 @@ def submit(vault: Vault, job: dict, before: dict, result: dict, *, model: str) -
                     or before.get("pending", {}).get("id") != event["id"]
                     or not isinstance(result.get("assessment"), str) or not result["assessment"].strip()):
                 raise ValueError("Review the applied decision before continuing")
-            hub_changes.verify(idx, pending, view["tree"])
             state.setdefault("structure_history", []).append({**event, "assessment": result["assessment"].strip()})
             del state["pending_structure"][key]
             result = {k: v for k, v in result.items() if k not in ("confirm", "assessment")}
@@ -244,7 +259,11 @@ def submit(vault: Vault, job: dict, before: dict, result: dict, *, model: str) -
             # A confirmed predecessor remains recorded even if the next proposal is invalid.
             if pending:
                 organization.save_state(vault, state)
-            decision = hub_changes.plan(idx, job, before, view["tree"], result["change"], model)
+            try:
+                decision = hub_changes.plan(idx, job, before, view["tree"], result["change"], model)
+            except WriteError as exc:
+                raise hub_changes.Correction("This move is not allowed. Keep members inside their protected "
+                                             "boundary and choose an available destination or defer.") from exc
             return _resume(vault, job, state, idx, view, decision, new=True)
         if set(result) != {"keep"} and not (pending and not result):
             raise ValueError("Expected keep, change, or confirmation")

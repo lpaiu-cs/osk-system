@@ -503,6 +503,11 @@ def select_work(planned: dict, limit: int, rows: list[dict]) -> None:
                     last[key] = number
             if row.get("work_order"):
                 last_first[row["work_order"][0]["queue"]] = number
+    # One queue serves both repairs and dedicated cluster reviews. Alternate the lead
+    # using the preceding plan, preserving the order within each group.
+    previous = last["organization_jobs"]
+    if previous >= 0 and "cluster_id" in rows[previous]["organization_jobs"][0]:
+        planned["organization_jobs"].sort(key=lambda j: "cluster_id" in j)
     order = sorted(growth_ledger.QUEUES, key=last.get)
     # 첫 차례가 가장 오래된 큐를 먼저 뽑는다 — 한도가 큐 수보다 작아도 첫 차례가
     # 큐마다 한 번씩 돈다(첫 작업 뒤 시간이 다 된 워커에도 굶는 큐가 없다).
