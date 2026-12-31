@@ -163,7 +163,7 @@ scope 기억으로 남기고, 그 노드에 필요한 턴만 인용한다.
 **예제 보관함 준비.** Git, Python 3.11 이상, 로그인한 Claude Code CLI가 필요하다. 평소 쓰는 프로젝트 바깥 폴더에서 실행한다.
 
 ```sh
-git clone --depth 1 --branch v7.2.2 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v7.3.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -226,7 +226,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## 1단계: vault 만들기
 
-[공식 v7.2.2 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.2/osk-system-v7.2.2.zip)을 받는다.
+[공식 v7.3.0 설치용 ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.3.0/osk-system-v7.3.0.zip)을 받는다.
 GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶음이다.
 [릴리스 페이지](https://github.com/lpaiu-cs/osk-system/releases)에서 더 새 판의
 `osk-system-<태그>.zip`을 받았다면 2단계에서도 같은 태그를 쓴다.
@@ -254,7 +254,7 @@ GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶�
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v7.2.2"
+   git commit -m "Initialize osk-system v7.3.0"
    git log -1 --oneline
    ```
 
@@ -273,9 +273,23 @@ GitHub의 **Code → Download ZIP**과 **Source code**는 개발용 소스 묶�
 python _governance/_engine/scripts/setup.py --harness codex-cli --interactive
 ```
 
-마법사가 `.venv`를 만들고 의존성을 설치한다. 정기 실행과 Git 동기화는 선택 사항이다.
-두 질문에서 각각 Enter를 누르면 건너뛴다. 지원 앱의 백그라운드 검토는 기본으로 켠다.
-세션 안에서 검토하려면 `--no-fork`를 붙인다.
+마법사가 `.venv`를 만들고 의존성을 설치한다. v7.3.0부터 새 보관함의 첫 기기에서
+정기 실행 질문에 Enter를 누르면 매일 현지 시각 09:00에 검토하도록 등록한다.
+앱이 닫혀 있어도 구독 사용량을 쓸 수 있다. 건너뛰려면 `off`를 입력하거나
+설치 명령에 `--no-schedule`을 붙인다. Git 동기화 질문에서 Enter를 누르면 건너뛴다.
+
+기존 정기 실행 명령이 있으면 그대로 쓴다. 두 앱을 모두 선택했고 실행할 수 있다면
+기본은 Codex 단독이다. Claude Code만 쓰려면 `claude`, Codex 사용량 한도에 따라
+Claude로 전환하려면 `auto`를 고른다. 새 명령을 만들 때는 앱마다 모델과 추론 강도를 묻는다.
+Enter를 누르면 현재 사용자 설정을 쓰고, 빈 항목은 권장값으로 채운다.
+Codex는 GPT-6.2 Sol과 high, Claude Code는 Sonnet 5.6과 xhigh를 권장한다.
+선택한 값은 정기 실행 명령에 저장된다. 등록할 수 없으면 앱 설치를 계속하고 이유를 알린다.
+추가 기기 연결과 재설치, 갱신은 기존 선택을 유지한다. 나중에 정기 실행을 켜는 방법은
+[설치 도구](SETUP.md#설치-도구-setup)에 있다.
+
+지원 앱의 백그라운드 대화 검토는 별도로 기본 활성화된다. Claude Code와 Codex는 답변 뒤
+24시간에 한 번까지 밀린 대화 한 건도 검토할 수 있다. `--no-fork`를 붙이면 세션 안에서
+검토하고 밀린 대화의 추가 검토는 꺼진다.
 
 설치하려는 판본과 `release.json`의 판본이 일치하는지 확인한다. 계획을 검토하고
 `Apply this plan?`에 `y`로 답하면 변경할 설정 파일을 백업하고, 그 판본의 초기 기준선을
@@ -317,19 +331,19 @@ $env:PYTHONPATH = "_governance\_engine"
 이제 릴리스 기준선을 기록한다. 갓 clone한 저장소에는 파일이 어느 릴리스에서 왔는지
 기록이 없다. 이것을 기록해 두어야 이후의 갱신이 릴리스 파일과 로컬 수정을 구별한다.
 갱신기는 대조하려고 GitHub에서 릴리스를 내려받는다.
-설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v7.2.2`을
+설치하려는 판본과 보관함 `release.json`의 판본이 같은지 확인하고 예시의 `v7.3.0`을
 그 판본으로 바꾼다. `--apply`를 빼면 통치 구획(`_governance`)을 포함한 변경을 미리 본다.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v7.2.2 --apply
+.venv/bin/python -m osk.update --to v7.3.0 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v7.2.2 --apply
+.venv\Scripts\python.exe -m osk.update --to v7.3.0 --apply
 ```
 
 새 설치에서 릴리스와 내용이 같은 파일은 `rebaseline`에 올라가고 기준선만 기록된다.
@@ -367,7 +381,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **확인:** `.venv/bin/python -m osk.update`의 `current`가 선택한 버전을 가리킨다
-(위 예제에서는 `v7.2.2`).
+(위 예제에서는 `v7.3.0`).
 Windows에서는 `.venv\Scripts\python.exe -m osk.update`를 쓴다. `git status`는
 깨끗하다. `osk.cli status`가 `"protected_regions": {"_governance": "clean"}`을
 보여 준다.

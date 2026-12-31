@@ -24,6 +24,18 @@ def mutation(vault: Vault):
         yield
 
 
+def linked_paths(idx, node: contract.Node) -> list[Path]:
+    """Resolve navigation links in order. Keep the write path's ambiguity checks for names and IDs."""
+    paths = []
+    for ref in node.wikilinks():
+        if "/" in ref:
+            if hit := idx.locate(ref):
+                paths.append(hit[0])
+        elif path := live_locate(idx.vault, ref, idx):
+            paths.append(path)
+    return paths
+
+
 def live_locate(vault: Vault, name: str, idx) -> Path | None:
     """이름 → 파일. **잠금 안에서 지은 색인**으로 해석한다.
 
@@ -291,15 +303,8 @@ def _matches_old_target(vault: Vault, target_base: str, old_stem: str, old_real:
 
 def match_old_path(vault: Vault, target: str, paths: dict[str, tuple[Path, str]]) -> str | None:
     """Match a path before or after a move, without conflating adjacent Unicode names."""
-    p = resolve_in_root(vault, target)
     root = Path(os.path.realpath(vault.root))
-    if p is None or p == root:
-        return None
-    for cand in (p, p.with_name(p.name + ".md")):
-        if placement.is_md(cand.name):
-            cand = graph.note_link(vault, cand)
-            if cand is None:
-                continue
+    for cand in graph.link_paths(vault, target):
         real = Path(os.path.realpath(cand))
         rel = posix_rel(real, root) if real.is_relative_to(root) else None
         aliases = {}

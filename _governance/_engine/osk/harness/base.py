@@ -517,7 +517,7 @@ class Adapter:
         """PATH 밖에서 이 호스트의 네이티브 CLI가 놓이는 자리 — 데스크톱 앱이 둔 CLI."""
         return []
 
-    def growth_argv(self, cli: str, python: str, server: str, root: str) -> list[str]:
+    def growth_argv(self, cli: str, python: str, server: str, root: str, effort: str | None = None) -> list[str]:
         """정기 실행이 부르는 무인 에이전트 명령 — stdin으로 프롬프트를 읽고 끝난다. 이
         vault의 MCP 서버만 붙이고 구독 로그인만 쓴다. 지원하지 않으면 빈 목록."""
         return []

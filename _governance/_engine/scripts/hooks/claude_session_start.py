@@ -1125,7 +1125,7 @@ def main() -> None:
             _scripted_start(env, host)
             return
         vault = open_vault()
-        from osk import core, graph, harness, write, rechecks, conversation_capture
+        from osk import core, graph, harness, write, rechecks, conversation_capture, hub_activity
         from osk.harness import activation
         key = hook_key(vault, env)
         host = note_run(vault, "start", env, key)
@@ -1140,6 +1140,7 @@ def main() -> None:
             with core.mutation_lock(vault):
                 idx = graph.Index(vault)
                 rechecks.ensure_baseline(vault, idx, carry=True)
+                hub_activity.initialize_locked(vault, idx)
         except Exception:
             idx = None
         found = capture_blocks(vault, env, key, startup=True)

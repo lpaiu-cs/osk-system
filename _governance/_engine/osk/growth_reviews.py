@@ -132,6 +132,11 @@ _FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*(?:json)?[ \t]*", re.IGNOREC
 _FENCE_CLOSE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 
 
+def hub_packet(output: Path, *, meta: bool) -> dict:
+    key = "osk_meta" if meta else "osk_organization"
+    return _final_packet(output, root_key=key)[key]
+
+
 def _message_packet(text: str, *, root_key: str = "osk_reviews"):
     """최종 메시지의 결과 묶음 — 메시지 전체이거나, 메시지 끝까지 가는 끝 블록 하나가 통째로 결과
     묶음이어야 한다. 끝 블록은 행 머리에서 시작하는 JSON(#306 D1)이거나 메시지의 하나뿐인 코드 펜스(#420)다.

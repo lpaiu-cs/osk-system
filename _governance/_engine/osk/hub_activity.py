@@ -1,0 +1,394 @@
+"""Organization activity in this checkout. Only ordinary creations and deletions count."""
+from __future__ import annotations
+
+import re
+from datetime import date, datetime, timedelta
+from math import fsum, sqrt
+from pathlib import Path
+from uuid import uuid4
+
+from . import core, graph, growth_ledger, nodefile, organization, person_review, placement
+from .vault import Vault
+
+THRESHOLD = 7
+
+
+def today() -> date:
+    return datetime.now(core.KST).date()
+
+
+def score(days: dict[str, int], through: date) -> float:
+    """Sum sqrt(cumulative count) up to and including the last finished KST date."""
+    # Group consecutive days with the same cumulative total. No midnight job.
+    start = None
+    total = 0
+    terms = []
+    for key, count in sorted(days.items()):
+        day = date.fromisoformat(key)
+        if day > through:
+            break
+        if start is not None:
+            terms.append((day - start).days * sqrt(total))
+        start = day
+        total += count
+    if start is not None:
+        terms.append(((through - start).days + 1) * sqrt(total))
+    return fsum(terms)
+
+
+def _cluster_folder(vault, path):
+    return vault.root.joinpath(*path.relative_to(vault.root).parts[:2])
+
+
+def _queued(state):
+    return {entry["cluster_id"] for entry in state.get("review_queue", [])}
+
+
+def _add(state, hub, day, event):
+    days = state.setdefault("activity", {}).setdefault(hub, {})
+    counts = days.setdefault(day, {"created": 0, "deleted": 0})
+    counts[event] += 1
+
+
+def _total_score(days, through):
+    return score({day: sum(counts.values()) for day, counts in days.items()}, through)
+
+
+def _included(kind, path, profile):
+    if kind[0] in ("scope", "domain"):
+        return True
+    return (kind[0] == "person" and kind[1] == profile and not path.stem.endswith("-law")
+            and path.stem not in (person_review.PORTRAIT, person_review.PORTRAIT_MARKED))
+
+
+def _profile(vault):
+    if person_review.active_profile(vault):
+        return person_review.law_path(vault).parent.name
+    return None
+
+
+def record_write(vault: Vault, idx: graph.Index, path: Path, nid: str, *, created: bool) -> dict:
+    """Called only after a successful file change, under the caller's mutation lock."""
+    if not nid:
+        return {}
+    try:
+        state = organization.load_state(vault)
+        last = state.get("last_node_locations")
+        kind = placement.space_of(vault, path)
+        profile = _profile(vault) if kind[0] == "person" else None
+        hub = None
+        if _included(kind, path, profile) and not placement.is_hub(path):
+            parent = placement.hub_file(path.parent)
+            if parent:
+                hub = idx.node(parent).id
+        # No full inventory yet: keep the events but never seed a partial baseline.
+        if hub and (not created or last is None or nid not in last):
+            queued = _queued(state)
+            root = placement.hub_file(_cluster_folder(vault, path)) if queued else None
+            if not root or idx.node(root).id not in queued:
+                day = today().isoformat()
+                if not created and last is not None and nid not in last:
+                    _add(state, hub, day, "created")
+                _add(state, hub, day, "created" if created else "deleted")
+        if last is not None:
+            if created:
+                last[nid] = hub
+            else:
+                last.pop(nid, None)
+        elif not hub:
+            return {}
+        organization.save_state(vault, state)
+    except (OSError, ValueError) as exc:
+        # The node is already committed. Missing deltas can be seen on the next complete scan.
+        return {"activity_warning": str(exc)}
+    return {}
+
+
+def _inventory(idx):
+    """Track excluded IDs too, so a role change or a transit move cannot create activity."""
+    if idx.scan_errors or idx.broken or idx.dup_ids or idx.dup_stems:
+        raise ValueError("Hub activity needs a complete, unambiguous inventory")
+    vault = idx.vault
+    profile = _profile(vault)
+    locations, members, hubs = {}, {}, {}
+    for path, kind in idx.nodes.values():
+        if kind[0] not in ("scope", "domain", "person", "workbench-transit"):
+            continue
+        nid = idx.node(path).id
+        if not nid:
+            continue  # Nothing to track until repair. `doctor --vault` reports the missing field.
+        locations[nid] = None
+        if not _included(kind, path, profile):
+            continue
+        if placement.is_hub(path):
+            hubs[path.parent] = nid
+        else:
+            members[nid] = path.parent
+    roots = {}
+    for folder, hid in hubs.items():
+        top = _cluster_folder(vault, folder)
+        if cluster := hubs.get(top):
+            roots[hid] = cluster
+    for nid, folder in members.items():
+        locations[nid] = hubs.get(folder)
+    return locations, roots
+
+
+def _reconcile(state, idx, day):
+    locations, roots = _inventory(idx)
+    previous = state.get("last_node_locations")
+    queued = _queued(state)
+    if previous is not None:
+        for event, source, other in (("created", locations, previous), ("deleted", previous, locations)):
+            for nid in source.keys() - other.keys():
+                hub = source[nid]
+                if hub in roots and roots[hub] not in queued:
+                    _add(state, hub, day, event)
+    state["last_node_locations"] = locations
+    # A retired hub no longer competes for selection. Queued roots cover all descendants.
+    state["activity"] = {h: counts for h, counts in state.get("activity", {}).items()
+                         if h in roots and roots[h] not in queued}
+    return roots
+
+
+def _candidates(state, roots, through):
+    queued = _queued(state)
+    return [{"cluster_id": roots[hid], "hub_id": hid, "through": through.isoformat(), "score": value}
+            for hid, days in sorted(state.get("activity", {}).items())
+            if hid in roots and roots[hid] not in queued and (value := _total_score(days, through)) >= THRESHOLD]
+
+
+def _observe(vault, idx, state):
+    day = today()
+    previous = state.get("last_node_locations")
+    old_hubs = set(state.get("activity", {}))
+    roots = _reconcile(state, idx, day.isoformat())
+    if previous != state["last_node_locations"] or old_hubs != state["activity"].keys():
+        organization.save_state(vault, state)
+    return roots, day - timedelta(days=1)
+
+
+def refresh_locked(vault: Vault, idx: graph.Index) -> list[dict]:
+    """Persist changes and offer only live, eligible roots in queue order."""
+    state = organization.load_state(vault)
+    roots, _ = _observe(vault, idx, state)
+    return [job for job in state.get("review_queue", [])
+            if roots.get(job["cluster_id"]) == job["cluster_id"]]
+
+
+def counts(idx: graph.Index, state: dict) -> dict:
+    """The status report can only show counts. Today's new events cannot affect yesterday's score."""
+    _, roots = _inventory(idx)
+    through = today() - timedelta(days=1)
+    return {"candidate_hubs": len(_candidates(state, roots, through)),
+            "queued_clusters": len(state.get("review_queue", []))}
+
+
+def initialize_locked(vault: Vault, idx: graph.Index) -> None:
+    """Install/upgrade baseline only. An existing baseline must not swallow external edits."""
+    state = organization.load_state(vault)
+    if "last_node_locations" not in state:
+        state["last_node_locations"], _ = _inventory(idx)
+        organization.save_state(vault, state)
+
+
+def initialize(vault: Vault) -> None:
+    with core.mutation_lock(vault):
+        initialize_locked(vault, graph.Index(vault))
+
+
+def _review_runs(vault, context, through):
+    """Group local assignments. Also name those whose last run finished too recently to report."""
+    tracked = {r["key"]: cid for cid, r in context.get("reviews", {}).items()}
+    if not tracked:
+        return [], set()
+    rows = growth_ledger.ledger_records(vault)
+    days = {r["rid"]: r["daily"]["day"] for r in rows
+            if r.get("kind") == "plan" and (r.get("daily") or {}).get("day")}
+    grouped, recent = {}, set()
+    for row in rows:
+        if row.get("review_role") != "organization" or not (effort := row.get("organization_effort")):
+            continue
+        progress = row["progress"]
+        key, = progress["made"] or progress["none"]
+        day = days.get(row["manifest"])
+        if key not in tracked or not day:
+            continue
+        if day <= through:
+            grouped.setdefault(tracked[key], []).append({**effort, "day": day, "complete": row["ok"]})
+        elif row["ok"]:
+            recent.add(tracked[key])
+    reports = []
+    for cluster, runs in grouped.items():
+        prior = context["reviews"][cluster]
+        runs.sort(key=lambda r: r["day"])
+        if runs[0]["day"] == runs[-1]["day"] or runs[-1]["day"] <= prior.get("through", ""):
+            continue
+        report = {"cluster_id": cluster, "runs": runs[-2:]}
+        if len(runs) > 2:
+            fields = ("calls", "reads", "split", "merge", "reassign", "moved", "single_reassign",
+                      "repeated_route", "timeout", "budget_pause")
+            report["totals"] = {k: sum(r.get(k, 0) for r in runs) for k in fields}
+            report["totals"].update(runs=len(runs), initial_members=runs[0]["members"],
+                                    seconds=round(fsum(r["seconds"] for r in runs), 1))
+        reports.append(report)
+    return reports, recent
+
+
+def _memo_path(vault, cluster):
+    folder = vault.root / ".osk" / "meta"
+    if cluster is None:
+        return folder / ".metacontext.md"
+    if not re.fullmatch(core.ID_RE, cluster):
+        raise ValueError("Invalid top-level hub ID")
+    return folder / f"{cluster}.md"
+
+
+def _read_memo(path):
+    return core.read_shared(path) if path.exists() else ""
+
+
+def _replace_memo(path, text):
+    if text:
+        nodefile.write_file(path, text.encode("utf-8"))
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _save_selection(vault, state, memos):
+    """Keep the old memos if a file write or the queue update fails under the lock."""
+    changed = {}
+    try:
+        for cluster, text in memos.items():
+            path = _memo_path(vault, cluster)
+            old = _read_memo(path)
+            if old != text:
+                _replace_memo(path, text)
+                changed[path] = old
+        organization.save_state(vault, state)
+    except OSError:
+        for path, old in changed.items():
+            _replace_memo(path, old)
+        raise
+
+
+def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
+    """Private input for meta selection. Never put these rows in the daily worker plan."""
+    with core.mutation_lock(vault):
+        state = organization.load_state(vault)
+        # A scan adds events dated today. Only stored activity can qualify through yesterday.
+        through = today() - timedelta(days=1)
+        context = state.get("meta_context", {})
+        # Active work can accompany selection, but never wake the reviewer on its own.
+        released = context.get("reviews", {}).keys() - _queued(state)
+        if not released and not any(_total_score(days, through) >= THRESHOLD
+                                    for days in state.get("activity", {}).values()):
+            return {}
+        idx = graph.Index(vault)
+        roots, through = _observe(vault, idx, state)
+        rows = _candidates(state, roots, through)
+        reports, recent = _review_runs(vault, context, through.isoformat())
+        # A released review stays only while its last run can still be reported. Otherwise it would
+        # wake this scan forever, as when the cluster is gone or the completed run was never recorded.
+        ending = recent | {r["cluster_id"] for r in reports if r["runs"][-1]["complete"]}
+        stale = {cid for cid in released if cid not in ending or roots.get(cid) != cid}
+        for cid in stale:
+            del context["reviews"][cid]
+        if stale:
+            organization.save_state(vault, state)
+        reports = [r for r in reports if r["cluster_id"] not in stale and roots.get(r["cluster_id"]) == r["cluster_id"]
+                   and (rows or r["runs"][-1]["complete"])]
+        if not rows and not reports:
+            return {}
+        members = {row["hub_id"]: [] for row in rows}
+        for nid, hid in state["last_node_locations"].items():
+            if hid in members:
+                members[hid].append(idx.by_id[nid][0])
+        children = {hid: [] for hid in members}
+        by_dir = {idx.by_id[hid][0].parent: hid for hid in members}
+        for hid in roots:
+            path = idx.by_id[hid][0]
+            parent = by_dir.get(path.parent.parent)
+            if parent:
+                children[parent].append({"name": path.stem, "summary": idx.node(path).meta.get("summary", "")})
+        for row in rows:
+            hid = row["hub_id"]
+            path = idx.by_id[hid][0]
+            previous = context.get("hubs", {}).get(hid)
+            days = state["activity"][hid]
+            counts = [n for key, n in days.items() if key <= row["through"]]
+            recent = sorted(((str(idx.node(p).meta.get("created", "")), p.stem) for p in members[hid]),
+                            reverse=True)
+            first = (date.fromisoformat(previous["through"]) + timedelta(days=1)).isoformat() if previous else min(days)
+            titles = [name for stamp, name in recent if first <= stamp[:10] <= row["through"]]
+            shown, remaining = [], title_budget
+            for title in titles:
+                if len(title) > remaining:
+                    break
+                shown.append(title)
+                remaining -= len(title)
+            row.update(cluster=idx.by_id[row["cluster_id"]][0].stem, path=core.posix_rel(path, vault.root),
+                       summary=idx.node(path).meta.get("summary", ""), direct_count=len(members[hid]),
+                       created=sum(n["created"] for n in counts), deleted=sum(n["deleted"] for n in counts),
+                       children=children[hid], recent_count=len(titles), recent_titles=shown)
+        clusters = dict.fromkeys(r["cluster_id"] for r in rows + reports)
+        common = _read_memo(_memo_path(vault, None))
+        notebooks = {cid: _read_memo(_memo_path(vault, cid)) for cid in clusters}
+        return {"candidates": rows, "common": common, "notebooks": notebooks,
+                **({"review_runs": reports} if reports else {})}
+
+
+def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[str],
+           reports=(), memos: dict | None = None) -> None:
+    """Apply the meta reviewer's response to the engine's original offer."""
+    decisions = enqueue + skip
+    if (len(set(decisions)) != len(decisions)
+            or not set(decisions) <= {item["cluster_id"] for item in offered}):
+        raise ValueError("Only offered clusters may be selected once")
+    if not decisions and not reports and not memos:
+        return
+    with core.mutation_lock(vault):
+        state = organization.load_state(vault)
+        context = state.setdefault("meta_context", {})
+        roots = _reconcile(state, graph.Index(vault), today().isoformat())
+        if memos and any(roots.get(cid) != cid for cid in memos if cid is not None):
+            raise ValueError("Review is no longer in scope")
+        if set(decisions) & _queued(state):
+            raise ValueError("Cluster already queued")
+        days = state["activity"]
+        for item in offered:
+            cluster, hub = item["cluster_id"], item["hub_id"]
+            if cluster not in decisions:
+                continue
+            through = date.fromisoformat(item["through"])
+            if roots.get(hub) != cluster or _total_score(days.get(hub, {}), through) < THRESHOLD:
+                raise ValueError("Hub selection is no longer current")
+            context.setdefault("hubs", {})[hub] = {"through": item["through"]}
+            if cluster in skip:
+                remaining = {d: n for d, n in days[hub].items() if d > item["through"]}
+                if remaining:
+                    days[hub] = remaining
+                else:
+                    del days[hub]
+        for hid in list(days):
+            if roots[hid] in enqueue:
+                del days[hid]
+        for report in reports:
+            cluster = report["cluster_id"]
+            last = report["runs"][-1]
+            if last["complete"]:
+                del context["reviews"][cluster]
+            else:
+                context["reviews"][cluster]["through"] = last["day"]
+        state.setdefault("review_queue", []).extend(
+            {"cluster_id": cluster, "key": uuid4().hex} for cluster in enqueue)
+        _save_selection(vault, state, memos or {})
+
+
+def release_locked(state: dict, idx: graph.Index, job: dict) -> dict:
+    """Reconcile while still excluded. Caller persists the decision and removal together."""
+    roots = _reconcile(state, idx, today().isoformat())
+    if job not in state.get("review_queue", []) or roots.get(job["cluster_id"]) != job["cluster_id"]:
+        raise ValueError("Organization assignment is no longer active")
+    state["review_queue"].remove(job)
+    return roots

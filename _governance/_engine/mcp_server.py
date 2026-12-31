@@ -52,7 +52,7 @@ if __name__ == "__main__":
 # 쥔다(`osk.epoch`). 그래서 쓰는 모듈은 함수 안이 아니라 여기서 읽는다. 구조 시험의 `late_loads`가 지킨다.
 from osk import (cases, containment, contract, distillation, epoch, graph, health_check, organization, prose, provenance_query,  # noqa: E402
                  raw, rechecks, update_check, validate, write, cluster_gate, node_checks, node_moves, nodefile,
-                 conversation_cite, person_review, placement)
+                 conversation_cite, person_review, placement, hub_review)
 from osk.harness import NAMES, activation, runs as hook_runs  # noqa: E402
 # 도구명이 모듈명을 가린다 — search와 같은 이유로 별칭 import.
 from osk import scope_memory as scope_memory_mod  # noqa: E402
@@ -322,7 +322,8 @@ def _guard(fn, *a, **kw) -> dict:
 # ponytail: 세션당 한 번이며 그 주제의 검색인지는 가리지 않는다. 노드마다 강제하려면 성공한 생성에서 소비한다.
 _searched = False
 _growth_worker = os.environ.get("OSK_GROWTH_WORKER") == "1"
-_review_job = os.environ.get(person_review.ENV) if _growth_worker else None
+_hub_job = os.environ.get(hub_review.ENV) if _growth_worker else None
+_review_job = os.environ.get(person_review.ENV) if _growth_worker and not _hub_job else None
 _profile_rechecks = json.loads(os.environ.get(person_review.RECHECKS_ENV, "[]")) if _growth_worker else []
 _organizing_profile = bool(_review_job and _review_job.startswith(person_review.ORGANIZATION))
 _profile_only = _organizing_profile or bool(_review_job and _review_job.startswith(person_review.SYNTHESIS))
@@ -426,6 +427,10 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
         why = "; ".join(failures)
         return {"error": f"Parsing failed — manual check required: {why}" if why
                 else f"Node not found: {name}"}
+    try:
+        context = hub_review.read_context(idx, _hub_job, hit[0]) if _hub_job else {}
+    except ValueError:
+        return {"error": "Node not in a current organization assignment"}
     # 바이트를 **한 번** 읽고, 그 바이트에서 본문과 해시를 함께 만든다.
     #
     # 구판은 본문을 캐시된 `Node`에서, 해시는 디스크에서 새로 재어 붙였다.
@@ -453,6 +458,7 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
     elif profile and not _organizing_profile and view is None:
         view = "main_prose"
     result = _read_payload(hit[0], _vault().root, n, h, view, idx)
+    result.update(context)
     if _profile_only and "body" in result:
         _profile_reads[n.id] = h
     if (_review_job or _profile_rechecks) and view is None and hit[0] == person_review.law_path(_vault()):
@@ -470,7 +476,8 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
 
 def _hub_preview(idx, path: Path, body: str) -> dict:
     """허브 읽기 파생 표시(헌법 11조 4항) — 원본 `body`·`hash`를 바꾸지 않고 링크 옆에 요약을 펼친다."""
-    if not placement.is_hub(path):
+    # Preview expansion would read linked summaries outside the assignment.
+    if _hub_job or not placement.is_hub(path):
         return {}
     expanded = search_mod.expand_preview(idx, body)
     return {"preview": expanded} if expanded != body else {}
@@ -1007,6 +1014,13 @@ class _WorkerOutput:
 
     async def flush(self):
         sys.stdout.buffer.flush()
+
+
+if _hub_job:
+    # The launcher assigns the caller. No role, key or history option in the public schema.
+    for _tool in published_tools():
+        if _hub_job == hub_review.META or _tool["name"] != "read_node":
+            mcp.remove_tool(_tool["name"])
 
 
 if __name__ == "__main__":

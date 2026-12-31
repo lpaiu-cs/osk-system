@@ -11,19 +11,32 @@ from .base import EFFORT_CAP, MCP_NAME, Adapter
 _SEMVER = r"\d+\.\d+\.\d+(?:-[\w.]+)?"
 # 사람이 없는 실행의 `--settings`. `maxEffortLevel`(2.1.267부터)은 환경 변수·`--effort`·설정 파일에서 온
 # 추론 강도 가운데 상한을 넘는 것만 낮춘다. `--effort`는 설정의 `env`에 지므로 상한이 되지 못한다(2.1.332 실측).
-WORKER_SETTINGS = {"forceLoginMethod": "claudeai", "maxEffortLevel": EFFORT_CAP}
+# Ultracode is an independent workflow toggle. The effort cap alone does not turn it off.
+WORKER_SETTINGS = {"forceLoginMethod": "claudeai", "maxEffortLevel": EFFORT_CAP, "ultracode": False}
 _SETTINGS_ARG = json.dumps(WORKER_SETTINGS, separators=(",", ":"))
-_UNCAPPED_SETTINGS_ARG = '{"forceLoginMethod":"claudeai"}'     # 상한이 생기기 전의 setup이 명령 파일에 저장한 값
+_OLD_SETUP_SETTINGS = ('{"forceLoginMethod":"claudeai"}', '{"forceLoginMethod":"claudeai","maxEffortLevel":"xhigh"}')
 # 어떤 경우에도 이을 수 없는 인자(`resume_argv`)
 _NEVER_RESUMABLE = {"--no-session-persistence", "-r", "--continue", "-c", "--session-id"}
 # 사용자가 답변이나 도구 실행을 중단하면 Claude Code가 그 턴에 남기는 글
 _INTERRUPTED = {"[Request interrupted by user]", "[Request interrupted by user for tool use]"}
 
 
-def cap_effort_argv(argv: list[str]) -> list[str]:
-    """Add the cap to a command saved by an older setup. Settings the user wrote stay as they are."""
-    return [_SETTINGS_ARG if flag == "--settings" and arg == _UNCAPPED_SETTINGS_ARG else arg
+def review_argv(argv: list[str]) -> list[str]:
+    """Apply current review settings to older setup commands without rewriting user files."""
+    return [_SETTINGS_ARG if flag == "--settings" and arg in _OLD_SETUP_SETTINGS else arg
             for flag, arg in zip(["", *argv], argv)]
+
+
+def private_argv(argv: list[str], *, tools: bool) -> list[str]:
+    """Keep the private review out of transcript capture. Selection needs no MCP server."""
+    if Path(argv[0]).stem.lower() != "claude":
+        return argv
+    args = list(argv)
+    if "--no-session-persistence" not in args:
+        args.append("--no-session-persistence")
+    if not tools and "--mcp-config" in args:
+        args[args.index("--mcp-config") + 1] = '{"mcpServers":{}}'
+    return args
 
 
 def _tail(path, limit: int) -> list[bytes]:
@@ -153,7 +166,7 @@ class Claude(Adapter):
         return [p for root in roots
                 for p in [*root.glob("*/claude.exe"), *root.glob(f"*/{build}/claude.exe")]]
 
-    def growth_argv(self, cli, python, server, root):
+    def growth_argv(self, cli, python, server, root, effort=None):
         # 사람이 없는 실행이다. 내장 도구는 모두 끈다(`--tools ""`) — 설정의 허용 규칙이 있어도
         # 파일·셸 도구로 MCP의 보호를 비껴가지 못한다. 남는 이 vault의 MCP 도구는 묻지 않고
         # 허용하고, 그 밖은 묻지 않고 거절한다(dontAsk). 로그인은 claude.ai 구독만 쓴다 —
@@ -162,8 +175,12 @@ class Claude(Adapter):
         # cmd가 가른다 — `worker_process.check_command`가 거절한다. 그런 설치를 살려야 하면 `--mcp-config`에 파일을 준다.
         config = json.dumps({"mcpServers": {MCP_NAME: {"command": python, "args": [server],
                                                        "env": {"OSK_VAULT_ROOT": root}}}})
+        # `--effort` loses to CLAUDE_CODE_EFFORT_LEVEL from the shell or user settings. This env wins over both
+        # (measured on 2.1.332).
+        settings = (json.dumps({**WORKER_SETTINGS, "env": {"CLAUDE_CODE_EFFORT_LEVEL": effort}}, separators=(",", ":"))
+                    if effort else _SETTINGS_ARG)
         return [cli, "-p", "--output-format", "stream-json", "--verbose",
-                "--settings", _SETTINGS_ARG, "--tools", "",
+                "--settings", settings, "--tools", "",
                 "--strict-mcp-config", "--mcp-config", config,
                 "--allowedTools", f"mcp__{MCP_NAME}", "--permission-mode", "dontAsk"]
 

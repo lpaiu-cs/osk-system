@@ -134,6 +134,31 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(update.run(self.vault, bundle=str(tree), apply=True)["approval_required"])
         return update.run(self.vault, bundle=str(tree), apply=True)
 
+    def test_meta_worker_cannot_call_graph_tools(self):
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_HUB_REVIEW="meta")
+        self.start("--tools-only", expected_tools=0)
+        denied = self.request("tools/call", {"name": "read_node", "arguments": {"name": "W1"}})
+        self.assertTrue(denied["result"]["isError"], denied)
+
+    def test_cluster_reader_has_one_tool_bound_to_the_live_assignment(self):
+        from osk import contract, organization
+        root = contract.parse(self.root / self.vault.scope / "W1/W1.md").id
+        state = organization.load_state(self.vault)
+        state["review_queue"] = [{"cluster_id": root, "key": "assignment"}]
+        state["structure_history"] = [{"hub_id": root, "kind": "keep", "reason": "kept this hub"}]
+        state["meta_context"] = {"common": "selection only"}
+        organization.save_state(self.vault, state)
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_HUB_REVIEW="assignment")
+        self.start("--tools-only", expected_tools=1)
+        payload = self.call("read_node", name="W1")
+        self.assertEqual(payload["structure_history"], state["structure_history"])
+        self.assertNotIn("selection only", str(payload))
+        denied = self.request("tools/call", {"name": "move_nodes", "arguments": {}})
+        self.assertTrue(denied["result"]["isError"], denied)
+        state["review_queue"].clear()
+        organization.save_state(self.vault, state)
+        self.assertIn("error", self.call("read_node", name="W1"))
+
     def test_ordinary_search_opens_personal_original_without_review(self):
         folder = self.root / self.vault.person / "일지"
         folder.mkdir(parents=True)

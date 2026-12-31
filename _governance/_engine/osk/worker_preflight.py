@@ -197,20 +197,27 @@ def codex_overrides(source: dict) -> list[str]:
     reviewer = source.get('approvals_reviewer') or 'user'
     if reviewer not in ('user', 'auto_review'):
         raise ValueError('source approval reviewer is unsupported')
+    return _codex_settings(source['effort'], approval, reviewer)
+
+
+def _codex_settings(effort: str, approval, reviewer: str) -> list[str]:
     # -c replaces only the top-level key (e.g. a local bridge); preflight refuses a
     # profile/provider base_url, which native config resolution would prefer.
     settings = {'forced_login_method': 'chatgpt', 'model_provider': 'openai',
-                'openai_base_url': OPENAI_ENDPOINT, 'model_reasoning_effort': base.cap_effort(source['effort']),
+                'openai_base_url': OPENAI_ENDPOINT, 'model_reasoning_effort': base.cap_effort(effort),
                 'approval_policy': approval,
                 'approvals_reviewer': reviewer, 'sandbox_mode': 'read-only'}
     return [part for key, value in settings.items() for part in ('-c', key + '=' + _toml_value(value))] + _codex_hook_args()
 
 
-def codex_recovery_args(source: dict, python: str, server: str, root: str) -> list[str]:
-    """A standalone, read-only review with only the original device's vault MCP."""
+def codex_standalone(cli: str, python: str, server: str, root: str, model: str, effort: str, *,
+                     source: dict | None = None) -> list[str]:
+    """Recovery preserves the triggering chat's restrictions. Daily review has no parent."""
+    overrides = codex_overrides(source) if source is not None else _codex_settings(effort, 'on-request', 'user')
     config = {adapters.MCP_NAME: {'command': python, 'args': [server], 'env': {'OSK_VAULT_ROOT': root},
                                   'default_tools_approval_mode': 'approve'}}
-    return [*codex_overrides(source), '-c', 'mcp_servers=' + _toml_value(config)]
+    return [cli, 'exec', '--json', '--ignore-user-config', '--model', model, *overrides,
+            '-c', 'mcp_servers=' + _toml_value(config), '-']
 
 
 def _codex_hook_args() -> list[str]:

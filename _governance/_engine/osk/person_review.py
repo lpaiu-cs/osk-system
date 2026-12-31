@@ -105,8 +105,8 @@ def contains(vault: Vault, folder: Path) -> bool:
     return folder == root or (root.name in PROFILES and folder.is_relative_to(root))
 
 
-def active_law(vault: Vault) -> str | None:
-    """Use the exact active revision read by the worker."""
+def active_statute(vault: Vault) -> tuple[str, str] | None:
+    """The full statute and revision must come from the same read."""
     path = law_path(vault)
     if core.resolve_in_root(vault, path) != path:
         return None
@@ -117,8 +117,13 @@ def active_law(vault: Vault) -> str | None:
         return None
     text = declaration(path, law.body)
     if text.partition("\n")[0].strip() in START_MARKERS and not contract.validate(law):
-        return core.sha256_bytes(data)
+        return law.body, core.sha256_bytes(data)
     return None
+
+
+def active_law(vault: Vault) -> str | None:
+    statute = active_statute(vault)
+    return statute[1] if statute else None
 
 
 def active_profile(vault: Vault) -> bool:

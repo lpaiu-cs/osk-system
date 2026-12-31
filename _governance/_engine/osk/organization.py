@@ -85,8 +85,15 @@ def load_state(vault: Vault) -> dict:
     return state
 
 
-def _save(vault: Vault, state: dict) -> None:
-    nodefile.write_file(_state_path(vault), json.dumps(state, ensure_ascii=False, sort_keys=True).encode())
+class StateWriteError(OSError):
+    """The queue file itself failed. Rotating a job would write the same file again."""
+
+
+def save_state(vault: Vault, state: dict) -> None:
+    try:
+        nodefile.write_file(_state_path(vault), json.dumps(state, ensure_ascii=False, sort_keys=True).encode())
+    except OSError as exc:
+        raise StateWriteError(str(exc)) from exc
 
 
 def _retire_arrived_moves(vault: Vault, state: dict, idx) -> None:
@@ -114,7 +121,7 @@ def record_move(vault: Vault, plans: list, hub_links: list, idx) -> str:
     # Also recover arrival if a previous process stopped before its checkpoint.
     _retire_arrived_moves(vault, state, idx)
     state.setdefault("moves", {})[key] = {"items": items, "hub_links": hub_links}
-    _save(vault, state)
+    save_state(vault, state)
     return key
 
 
@@ -139,7 +146,7 @@ def checkpoint_moves(vault: Vault, idx) -> None:
     # ponytail: rewrite the small journal per arrival; batch/append progress if large moves make this costly.
     state = load_state(vault)
     _retire_arrived_moves(vault, state, idx)
-    _save(vault, state)
+    save_state(vault, state)
 
 
 @contextmanager
@@ -149,11 +156,11 @@ def forget_node(vault: Vault, node_id: str):
     state = load_state(vault)
     plans = {key: {**plan, "nodes": [n for n in plan["nodes"] if n["id"] != node_id]}
              for key, plan in state["plans"].items()}
-    _save(vault, {**state, "plans": plans})
+    save_state(vault, {**state, "plans": plans})
     try:
         yield
     except Exception:
-        _save(vault, state)
+        save_state(vault, state)
         raise
 
 
@@ -202,9 +209,7 @@ def snapshot(vault: Vault, scope: str, idx=None) -> dict:
                       "hub": placement.is_hub(path), "has_body": bool(prose.norm_body(node.body)),
                       "body_chars": len(node.body), **node_checks.size_feedback(path, node.body), **node_checks.observation_signals(vault, path, node.body, records)})
         references.extend(topology.reference_review(vault, node, idx, records=records))
-    links = {}
-    for p, node in parsed.items():
-        links[p] = {nodefile.live_locate(vault, ref, idx) for ref in node.wikilinks()}
+    links = {p: set(nodefile.linked_paths(idx, node)) for p, node in parsed.items() if placement.is_hub(p)}
     clusters, issues = [], []
     directories = {d for p in parsed for d in p.parents if d.is_relative_to(base)}
     for directory in sorted(directories):
@@ -451,6 +456,14 @@ def review_scopes(vault: Vault, idx, state: dict) -> set[str]:
     return names
 
 
+def _applying_structure(state, current):
+    """Do not repair a temporary gap between a listing edit and its corresponding move."""
+    pending = state.get("pending_structure", {})
+    applying = {job["cluster_id"] for job in state.get("review_queue", [])
+                if "edits" in pending.get(job["key"], {})}
+    return bool(applying) and any(n["id"] in applying for n in current["nodes"])
+
+
 def pending(vault: Vault, scopes=None, limit: int = 3, *, idx=None, record: bool = False) -> list[dict]:
     """Caller holds the vault lock. Pending references survive missing local state."""
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
@@ -468,6 +481,8 @@ def pending(vault: Vault, scopes=None, limit: int = 3, *, idx=None, record: bool
         reviewed = state["reviews"].get(scope, {})
         unfinished = prior and not (reviewed.get("key") == prior["key"] and reviewed.get("outcome") == "complete")
         current = snapshot(vault, scope, idx)
+        if _applying_structure(state, current):
+            continue
         missing_ids = sorted({n["id"] for n in prior["nodes"]} - {n["id"] for n in current["nodes"]}) if prior else []
         if missing_ids:
             current["missing_ids"] = missing_ids
@@ -518,7 +533,7 @@ def record_attempts(vault: Vault, jobs: list[dict]) -> None:
             state["plans"][key]["nodes"] + current["nodes"]}.values())
         state["plans"][key]["review_units"] = current["review_units"]
         state["plans"][key]["last_attempt"] = core.now_kst()
-    _save(vault, state)
+    save_state(vault, state)
 
 
 def plan(vault: Vault, scope: str, *, record: bool = True) -> dict:
@@ -529,7 +544,10 @@ def plan(vault: Vault, scope: str, *, record: bool = True) -> dict:
             return jobs[0]
         # 남은 구간이 모두 넘김 중이라 고르지 않은 것은 완료가 아니다 — 다음 검토자의 차례다
         state = load_state(vault)
-        waiting = [u for u in _remaining(snapshot(vault, scope), state) if u["unit"] in _cooling(state, scope)]
+        current = snapshot(vault, scope)
+        if _applying_structure(state, current):
+            return {"scope": scope, "status": "pending", "reason": "Finish the interrupted hub move before repair"}
+        waiting = [u for u in _remaining(current, state) if u["unit"] in _cooling(state, scope)]
         if waiting:
             return {"scope": scope, "status": "handoff", "handoff": len(waiting),
                     "reason": "remaining ranges were corrected by their last reviewer; "
@@ -615,7 +633,7 @@ def review(vault: Vault, key: str, scope: str, outcome: str, reason: str, after:
         if bindings:
             # 결속 기록은 검토 저장 **앞에** — 대장 쓰기가 실패하면 검토도 남지 않는다(#191 리뷰)
             row["bindings"] = apply_binding_decisions(vault, bindings, state)
-        _save(vault, state)
+        save_state(vault, state)
         return row
 
 
@@ -665,10 +683,8 @@ def guidance(*, cli: bool = True) -> str:
             "previous_deferral.snapshot_changed is true, check the current content of the target ID before "
             "deciding. The earlier judgment no longer counts toward completion. "
             + node_checks.CLAIM_GUIDANCE +
-            "This review also handles hub splits (Bylaws §3(7)). hub_tree lists the hubs in the scope and "
-            "the number of nodes directly under each hub. Use the content to decide whether to keep the "
-            "current structure, consolidate existing entry points, or split a hub. Never split on node "
-            "count alone. If organization_advice is present, check for a buildup of run logs and for "
+            "Use hub_tree for navigation. Leave structural decisions to the assigned cluster reviewer. "
+            "If organization_advice is present, check for a buildup of run logs and for "
             "content duplicated in the hub body. If observation_advice flags obs_dense, obs_unmerged or "
             "umbrella_bloat, split independent claims. The ledger keeps the history. In # Observations "
             "combine rounds only within a record, e.g. ``- YYYY-MM-DD · `42cf0fc0#2,5–7` — finding``. Keep the hub "
@@ -683,8 +699,7 @@ def guidance(*, cli: bool = True) -> str:
             "Markdown to a knowledge node or hub. Cite external repository documents by verified URL and "
             "raw material in the vault by root-relative path and exact round. Use actual evidence to repair "
             "unresolved PE entries. You may keep a Link that represents an exploratory question if you give "
-            "a reason for that specific Link. When splitting a hub, create the subcluster, its hub, and its "
-            "members, then update both sides of hub_links. When creating or editing a hub, use summary (up "
+            "a reason for that specific Link. When editing a hub, use summary (up "
             "to 80 characters) to show how the child topics relate. Avoid generic phrases such as 'subcluster' "
             "or 'cluster overview'. If interrupted, first locate the same node by ID, then resume the "
             "remaining work. A job with missing_ids cannot be marked complete. Submit the segments you "
@@ -730,10 +745,8 @@ HOOK_GUIDANCE = (
     "earlier judgment. Correct errors in place, preserve the judgments and sources from before and after "
     "the correction, and leave the edited segment for the next review. Do not delete or mark complete "
     "anything you could not assess. Preserve protected regions, and top-level boundaries. Do not promote "
-    "raw material to nodes or hubs. This review also handles hub splits (Bylaws §3(7)). hub_tree lists the "
-    "hubs for the selected scope and the number of nodes directly under each hub. Use the content to decide "
-    "whether to keep the current structure, consolidate existing entry points, or split the hub. A node "
-    "count alone is insufficient grounds for a split. When creating or editing a hub, summarize how its "
+    "raw material to nodes or hubs. Use hub_tree for navigation. Leave structural decisions to the assigned cluster reviewer. "
+    "When editing a hub, summarize how its "
     "specific subtopics relate instead of boilerplate. Before submitting, read the latest snapshot with prefix + `plan "
     "--scope <scope> --preview` and put it in after. If coverage.remaining exceeds the number of checked "
     "entries, submit outcome=deferred and record the next target (node ID, section, and question) in "
@@ -866,7 +879,7 @@ def apply_binding_decisions(vault: Vault, decisions: list | None, state: dict | 
         seen[project] = len(routing.bindings(vault, project)["scopes"])
         applied.append({"project": project, "action": action, "scope": d.get("scope")})
     if own:
-        _save(vault, state)
+        save_state(vault, state)
     return applied
 
 

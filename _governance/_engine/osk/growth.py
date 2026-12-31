@@ -11,12 +11,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 
 from . import (codex_review, conversation_cite, conversation_state, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
-               integration, organization, person_review, person_setup, person_synthesis, raw_view,
+               hub_activity, hub_changes, hub_review, integration, organization, person_review, person_setup, person_synthesis, raw_view,
                rechecks, conversation_review, review_feedback, scope_memory, worker_metrics, worker_preflight,
                worker_process, worker_usage)
 from ._portalock import lock_exclusive, unlock
@@ -440,12 +441,8 @@ def _drafter(command: list[str]) -> str | None:
     """The run's model as drafter (Mechanism §2 4항). A Codex worker is not told its exact model
     and guessed (gpt-5, gpt-6.1, ...) on all 88 nodes of the 2026-10-05 batch. A Claude fork
     already names itself in the vault's form (opus-5.5), which the API id (claude-…) is not."""
-    for flag in ("--model", "-m"):
-        if flag in command[1:-1]:
-            model = command[command.index(flag, 1) + 1]
-            ok = re.fullmatch(core.DRAFTER_RE, model) and not model.startswith("claude-")
-            return model if ok else None
-    return None
+    model = worker_usage.command_model(command)
+    return model if model and re.fullmatch(core.DRAFTER_RE, model) and not model.startswith("claude-") else None
 
 
 def _organized(job: dict, outcome: dict) -> bool:
@@ -518,12 +515,22 @@ def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int,
 
 
 @contextmanager
+def _scratch(prefix: str):
+    """A private folder whose files always go. A worker may hold the folder itself a little longer. Some
+    Python 3.11 builds then recurse in TemporaryDirectory until it fails, even with ignore_cleanup_errors."""
+    folder = Path(tempfile.mkdtemp(prefix=prefix))
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@contextmanager
 def _launch_cwd(vault: Vault, command: list[str], cwd: Path | None):
     if not worker_preflight.antigravity_fork_command(command):
         yield vault.root if cwd is None else cwd
         return
-    with tempfile.TemporaryDirectory(prefix="osk-agy-sandbox-", ignore_cleanup_errors=True) as tmp:
-        sandbox = Path(tmp)
+    with _scratch("osk-agy-sandbox-") as sandbox:
         hooks_dir = sandbox / ".agents"
         hooks_dir.mkdir()
         gate = worker_preflight.agy_gate_command()
@@ -929,6 +936,132 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
             "output": core.posix_rel(directory, vault.root)}
 
 
+def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=None):
+    """Run a private assignment. The shared ledger receives only accounting and the work key."""
+    meta = job is None
+    key = hub_review.META if meta else job["key"]
+    command = adapters.claude.private_argv(adapters.codex.private_argv(command), tools=not meta)
+    env = dict(os.environ if worker_env is None else worker_env, OSK_VAULT_ROOT=str(vault.root),
+               PYTHONPATH=str(Path(__file__).resolve().parent.parent), OSK_GROWTH_WORKER="1")
+    for name in (person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV):
+        env.pop(name, None)
+    status = "incomplete"
+    attempted = False
+    started = time.monotonic()
+    deadline = started + timeout
+    calls = reads = 0
+    reviewed = set()
+    timed_out = False
+    confirmation_seconds = None
+    budget_pause = False
+    usage = window = error = code = cleanup = abandoned = None
+    can_rotate = True
+    with _scratch("osk-hub-") as directory:
+        output = directory / "stdout.txt"
+        try:
+            if job:
+                data = hub_review.brief(vault, job)
+                members = sum(len(h["items"]) for h in data["tree"]) - len(data["tree"]) + 1
+            while data:
+                abandoned = data.pop("abandoned", abandoned)
+                call_start = time.monotonic()
+                left = deadline - call_start
+                # Only organization calls increment calls. Budget both confirmations and corrections.
+                if calls and left < max(FOLLOWUP_FLOOR, confirmation_seconds or 0):
+                    budget_pause = True
+                    break
+                if left <= 0:
+                    timed_out = True
+                    error = "Hub review deadline expired"
+                    break
+                env[hub_review.ENV] = key + (":" + data["law_hash"] if "law_hash" in data else "")
+                error, code, cleanup = _launch(vault, command, hub_review.prompt(data, meta=meta),
+                                               env, cwd or directory, left, directory)
+                if job:
+                    calls += 1
+                    if "pending" in data:
+                        # Initial planning can be much slower. Estimate from verification turns only.
+                        elapsed = time.monotonic() - call_start
+                        confirmation_seconds = (elapsed if confirmation_seconds is None
+                                                else (confirmation_seconds + elapsed) / 2)
+                        reviewed.add(data["pending"]["id"])
+                    # _launch returns an exit code with an error only after a process timeout.
+                    timed_out = bool(error and code is not None)
+                    reads += sum(name == "read_node" for name, _, _ in worker_metrics.iter_mcp_calls([output]))
+                usage = (worker_usage.with_followup(usage, output, command) if usage is not None else
+                         worker_usage.usage(output, command, cold_first=True))
+                window = worker_usage.weekly_window(output) or window
+                if code != 0 or error or cleanup:
+                    if code is None or cleanup:
+                        status = "unavailable"
+                    break
+                packet = growth_reviews.hub_packet(output, meta=meta)
+                attempted = True
+                try:
+                    if meta:
+                        hub_review.apply_selection(vault, data, packet)
+                        status = "complete"
+                        break
+                    if packet == {"defer": True}:
+                        break
+                    data = hub_review.submit(vault, job, data, packet, model=worker_usage.review_model(output, command))
+                except hub_changes.Correction as exc:
+                    # Both roles get one private correction within the original time budget.
+                    if "rejected" in data:
+                        raise
+                    if meta:
+                        data = {**data, "rejected": str(exc), "proposal": packet}
+                        continue
+                    data = hub_review.brief(vault, job)
+                    data["rejected"] = str(exc)
+                    if "change" in packet:
+                        data["proposal"] = packet["change"]
+                if data is None:
+                    status = "complete"
+        except ValueError:
+            # Parser errors can quote the private answer. Do not copy them to shared logs.
+            error = "Invalid or stale review result"
+        except OSError as exc:
+            status = "fault"
+            can_rotate = not isinstance(exc, organization.StateWriteError)
+        if status == "incomplete" and (not attempted or code) and output.exists():
+            # A denial before any answer is free. A follow-up already used this assignment.
+            if worker_usage.limited(vault, output, command):
+                if not attempted:
+                    status = "limited"
+            elif code and not error:
+                # The launcher reports a deadline expiry separately from an abnormal exit.
+                status = "worker_fault"
+        unfinished = status not in ("complete", "limited")
+        record_effort = bool(job and calls) and status not in ("limited", "fault", "unavailable")
+        if job and unfinished and can_rotate:
+            try:
+                hub_review.postpone(vault, job, track=record_effort)
+            except OSError:
+                status = "fault"
+                record_effort = False
+        if status == "fault":
+            error = "Could not persist a hub review"
+    complete = status == "complete"
+    record = {"kind": "run", "manifest": manifest["rid"], "review_role": "meta" if meta else "organization",
+              "ok": complete, "state": status,
+              "provider": worker_usage.provider(command), "usage": usage, "returncode": code,
+              "error": error, "cleanup_error": cleanup, "selected": 1,
+              **({"seven_day": window} if window else {}),
+              **({"abandoned": abandoned} if abandoned else {}),
+              "progress": {"made": [key] if complete else [], "none": [key] if unfinished else []}}
+    with core.mutation_lock(vault):
+        if record_effort:
+            counts = hub_review.run_counts(organization.load_state(vault), key, reviewed)
+            record["organization_effort"] = dict(counts, members=members, calls=calls, reads=reads,
+                                                  seconds=round(time.monotonic() - started, 1),
+                                                  timeout=timed_out)
+            if budget_pause:
+                record["organization_effort"]["budget_pause"] = True
+        core.ledger_append(growth_ledger.ledger_path(vault), record)
+    return record
+
+
 def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
          scope_job: dict | None = None, cwd: Path | None = None,
          worker_env: dict | None = None, invocation: str = "unknown",
@@ -942,17 +1075,22 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
     # Fork preflight already selected the exact source version. Resolving it as
     # a daily worker here would silently substitute a newer sibling.
     _validate_run_args(invocation, scope_job, timeout, limit)
+    daily_hubs = bool(scope_job is None and daily and daily.get("kind") == "light" and not daily.get("backlog"))
     if worker_usage.provider(command) == "codex" and command[1:2] == ["exec"]:
         try:
-            config_cwd = adapters.codex.review_cwd(command, cwd or vault.root)
+            # The private worker must launch from the same base that resolved trust and MCP config.
+            cwd = cwd or vault.root
+            config_cwd = adapters.codex.review_cwd(command, cwd)
             layers = {} if "--ignore-user-config" in command else worker_preflight.codex_layers(
                 os.environ if worker_env is None else worker_env, str(config_cwd), trusted_only=True)
-            command = adapters.codex.review_argv(command, layers.values(), (
-                "OSK_GROWTH_WORKER", person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV))
+            forwarded = ("OSK_GROWTH_WORKER", person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV)
+            if daily_hubs:
+                forwarded += (hub_review.ENV,)
+            command = adapters.codex.review_argv(command, layers.values(), forwarded)
             command = adapters.codex.cap_effort_argv(command, layers.values())
         except (OSError, ValueError) as exc:
             return {"ok": False, "state": "invalid_command", "violations": [str(exc)]}
-    command = adapters.claude.cap_effort_argv(command)
+    command = adapters.claude.review_argv(command)
     checked = worker_process.check_command(vault, command, follow_desktop_update=scope_job is None)
     if scope_job is None and worker_env is None and checked["ok"]:
         # 구독 로그인만 쓰겠다고 밝힌 명령은 fork와 같은 자격으로만 띄운다 — API 자격 변수를
@@ -973,6 +1111,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             lock_exclusive(lock, blocking=False)
         except OSError:
             return {"ok": False, "state": "busy"}
+        manifest = None
         try:
             if blocked := _fork_containment_blocked(vault, scope_job, command):
                 return blocked
@@ -986,6 +1125,14 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 if not scope_job:
                     return {"ok": False, "state": "stale"}
             wanted, exclude = set(growth_ledger.QUEUES if queues is None else queues), set(exclude)
+            if (daily_hubs and "organization_jobs" in wanted and checked["ok"]
+                    and hub_review.META not in exclude and (offer := hub_activity.meta_input(vault))):
+                with core.mutation_lock(vault):
+                    manifest = core.ledger_append(growth_ledger.ledger_path(vault), {
+                        "kind": "plan", "work_context": "meta", "invocation": invocation,
+                        "engine_rev": core.epoch.loaded(), "daily": daily, "timeout_seconds": timeout})
+                return _hub_batch(vault, [checked["executable"], *command[1:]], worker_env, cwd,
+                                  timeout, manifest, offer)
             catchup = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
             scope_jobs = [dict(job) for job in (catchup["jobs"] if scope_bundle else catchup["jobs"][:limit])]
             since = person_setup.assign_refs(vault, scope_jobs)     # outside the lock: this searches whole transcripts
@@ -998,7 +1145,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 rows = growth_ledger.ledger_records(vault)
                 explicit_person = invocation == "user_request" and wanted == {"person_jobs"}
                 planned = (growth_plan.plan_locked(vault, min(growth_plan.MAX_LIMIT, limit + len(exclude)), rows,
-                                                   request_person=explicit_person, queues=wanted)
+                                                   request_person=explicit_person, queues=wanted, record_activity=True,
+                                                   daily_hubs=daily_hubs)
                            if scope_job is None and wanted - {"scope_jobs"} else
                            {"candidates": [], "scope_jobs": [], "organization_jobs": []})
                 if scope_job is None:
@@ -1039,11 +1187,15 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 attempt = uuid.uuid4().hex
                 for candidate in planned["candidates"]:
                     candidate["distill_key"] = f"growth:{attempt}:{candidate['key']}"
-                person_key = person_setup.prepare_locked(vault, planned, since)
+                hub_job = next((j for j in planned["organization_jobs"] if "cluster_id" in j), None)
+                person_key = "" if hub_job else person_setup.prepare_locked(vault, planned, since)
                 if planned["recheck_jobs"]:
                     planned["recheck_head"] = rechecks.head(vault)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
-                organization.record_attempts(vault, planned["organization_jobs"])
+                if not hub_job:
+                    organization.record_attempts(vault, planned["organization_jobs"])
+            if hub_job:
+                return _hub_batch(vault, command, worker_env, cwd, timeout, manifest, None, job=hub_job)
             if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             planned["manifest"] = manifest["rid"]
@@ -1065,6 +1217,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             env = dict(os.environ if worker_env is None else worker_env, OSK_VAULT_ROOT=str(vault.root),
                        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
                        OSK_GROWTH_WORKER="1")
+            env.pop(hub_review.ENV, None)
             env[person_review.ENV] = person_key
             env[person_review.REFS_ENV] = json.dumps(eligible) if eligible else ""
             env[person_review.RECHECKS_ENV] = json.dumps([
@@ -1098,6 +1251,15 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                                      containment, catchup, returncode, error, cleanup_error,
                                      final_reviews, limited, observed, followup=followup)
                 core.ledger_append(growth_ledger.ledger_path(vault), result)
+            return result
+        except organization.StateWriteError:
+            # A failed activity scan precedes selection. Do not spend a slot or rotate a job.
+            result = {"ok": False, "state": "fault", "manifest": None, "selected": 0,
+                      "error": "Could not persist organization state"}
+            if manifest:
+                result.update(kind="run", manifest=manifest["rid"])
+                with core.mutation_lock(vault):
+                    core.ledger_append(growth_ledger.ledger_path(vault), result)
             return result
         finally:
             unlock(lock)

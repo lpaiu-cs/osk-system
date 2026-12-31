@@ -43,6 +43,12 @@ def _codex_tail_index(argv: list[str]) -> int:
     return end
 
 
+def private_argv(argv: list[str]) -> list[str]:
+    if Path(argv[0]).stem.lower() != "codex" or argv[1:2] != ["exec"] or "--ephemeral" in argv:
+        return argv
+    return [*argv[:2], "--ephemeral", *argv[2:]]
+
+
 def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...]) -> list[str]:
     """Codex starts stdio servers with a filtered environment. Forward names, never job values."""
     import tomllib
@@ -235,11 +241,18 @@ class Codex(Adapter):
         # 훅은 `hooks.json`에도, `config.toml`의 `[hooks]` 표에도 둘 수 있다.
         return [self.home() / "hooks.json", self.home() / "config.toml"]
 
+    def subscription_only(self, argv):
+        # The preflight also requires a trusted project and a working deny hook. Hand-written commands that
+        # force the ChatGPT login without that hook keep running on their own terms.
+        settings = {value.partition("=")[0]: value for flag, value in zip(argv, argv[1:]) if flag == "-c"}
+        return (argv[1:2] == ["exec"] and "hooks" in settings
+                and settings.get("forced_login_method") == 'forced_login_method="chatgpt"')
+
     def resume_argv(self, argv, session):
         # `codex exec`와 영속 포크(`codex exec fork`, `--ephemeral` 없음)를 잇는다.
         # 세션을 남기지 않는 `--ephemeral`은 이을 세션이 없고, 포크는 자식 스레드 ID가 부모와 다를 때만 잇는다.
-        # resume에는 `--sandbox`가 없어 같은 뜻의 설정(`sandbox_mode`)으로 옮긴다. 정기 실행의 Codex 명령은
-        # 사용자가 적으므로, 옮기는 법을 모르는 인자가 하나라도 있으면 잇지 않는다.
+        # resume에는 `--sandbox`가 없어 같은 뜻의 설정(`sandbox_mode`)으로 옮긴다.
+        # 사용자가 추가한 인자 중 옮기는 법을 모르는 것이 있으면 잇지 않는다.
         if argv[1:2] != ["exec"] or not isinstance(session, str) or not session:
             return None
         is_fork = argv[2:3] == ["fork"]

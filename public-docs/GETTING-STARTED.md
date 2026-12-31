@@ -182,7 +182,7 @@ Your shop shortens its refund window. Which customer-facing note still promises 
 **Prepare a disposable vault.** You need Git, Python 3.11+ and a signed-in Claude Code CLI. In a folder outside your projects, run:
 
 ```sh
-git clone --depth 1 --branch v7.2.2 https://github.com/lpaiu-cs/osk-system.git osk-demo
+git clone --depth 1 --branch v7.3.0 https://github.com/lpaiu-cs/osk-system.git osk-demo
 cd osk-demo
 ```
 
@@ -245,7 +245,7 @@ claude --setting-sources project --strict-mcp-config --mcp-config demo-mcp.json
 
 ## Step 1: Create your vault
 
-Use the [official v7.2.2 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.2.2/osk-system-v7.2.2.zip).
+Use the [official v7.3.0 installation ZIP](https://github.com/lpaiu-cs/osk-system/releases/download/v7.3.0/osk-system-v7.3.0.zip).
 GitHub’s **Code → Download ZIP** and **Source code** links contain the
 development tree. You can use a newer `osk-system-<tag>.zip` from
 [Releases](https://github.com/lpaiu-cs/osk-system/releases) if you use the
@@ -277,7 +277,7 @@ same tag in Step 2.
 
    ```bash
    git add -A
-   git commit -m "Initialize osk-system v7.2.2"
+   git commit -m "Initialize osk-system v7.3.0"
    git log -1 --oneline
    ```
 
@@ -298,9 +298,25 @@ for either Codex app.
 python _governance/_engine/scripts/setup.py --harness codex-cli --interactive
 ```
 
-The wizard prepares `.venv` and installs the dependencies. Press Enter to
-skip each optional feature (daily review and Git sync). Background review
-is on by default for supported apps. Use `--no-fork` for in-session review.
+The wizard prepares `.venv` and installs the dependencies. From v7.3.0, press
+Enter at the daily review prompt to accept the default on a new vault's first
+device. The task runs at 09:00 local time and can use your subscription even
+with the app closed. Enter `off` or pass `--no-schedule` to skip it. Press
+Enter at the Git sync prompt to leave sync off.
+
+Setup reuses an existing command. With both apps selected and available,
+the default is Codex alone. Choose `claude` for Claude Code alone or `auto`
+to let Claude cover Codex usage limits. The wizard asks for each new
+worker's model and reasoning effort. Press Enter to keep your current
+settings. Missing values default to GPT-6.2 Sol with high effort for Codex
+and Sonnet 5.6 with xhigh effort for Claude. Setup saves these choices in
+the daily command. If it cannot register a task, it explains why.
+Additional devices, reinstalls and updates keep existing settings.
+See [setup options](SETUP.md#설치-도구-setup) to enable daily review later.
+
+Background chat review has its own default on supported apps. Use
+`--no-fork` for in-session review. This also turns off the extra overdue
+chat review that Claude Code and Codex can run after a reply once per day.
 
 Check that `release.json` names the version you chose to install. Review the
 plan before answering `y` at `Apply this plan?`. The wizard backs up changed
@@ -348,19 +364,19 @@ Now record the release baseline. A fresh clone has no record of which release
 its files came from. Recording it lets future updates tell release files apart
 from local edits. The updater downloads the release from GitHub to compare.
 Check that this vault's `release.json` names the version you chose to install.
-Replace the example `v7.2.2` with that version. Omit `--apply` to review the
+Replace the example `v7.3.0` with that version. Omit `--apply` to review the
 changes, including the rules and engine in `_governance`.
 
 macOS/Linux:
 
 ```bash
-.venv/bin/python -m osk.update --to v7.2.2 --apply
+.venv/bin/python -m osk.update --to v7.3.0 --apply
 ```
 
 Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\python.exe -m osk.update --to v7.2.2 --apply
+.venv\Scripts\python.exe -m osk.update --to v7.3.0 --apply
 ```
 
 On a fresh copy, matching files appear under `rebaseline`. The updater records
@@ -401,7 +417,7 @@ git commit -m "Record osk release baseline"
 ```
 
 **Check:** `.venv/bin/python -m osk.update` reports the selected version as
-`current` (`v7.2.2` in this example). On Windows, use
+`current` (`v7.3.0` in this example). On Windows, use
 `.venv\Scripts\python.exe -m osk.update`. `git status` is clean.
 `osk.cli status` shows `"protected_regions": {"_governance": "clean"}`.
 

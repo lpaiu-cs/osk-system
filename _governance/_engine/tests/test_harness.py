@@ -91,6 +91,21 @@ class HarnessTests(HookDiagnosticCases, unittest.TestCase):
         result = _run(SETUP + body)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_private_review_commands_leave_no_resumable_transcript(self):
+        self.check_case(r'''
+from osk.harness import claude, codex
+argv = claude.ADAPTER.growth_argv("claude", "python", "server", "root")
+meta = claude.private_argv(argv, tools=False)
+org = claude.private_argv(argv, tools=True)
+for cmd in (meta, org):
+    assert "--no-session-persistence" in cmd and "--strict-mcp-config" in cmd
+    assert cmd[cmd.index("--tools")+1] == ""
+assert not json.loads(meta[meta.index("--mcp-config")+1])["mcpServers"]
+assert json.loads(org[org.index("--mcp-config")+1])["mcpServers"]
+assert "--no-session-persistence" not in argv
+assert codex.private_argv(["codex","exec","-"]) == ["codex","exec","--ephemeral","-"]
+''')
+
     def test_noninteractive_cli_requires_a_matching_caller_and_option(self):
         self.check_case(r'''
 import psutil
@@ -1984,6 +1999,10 @@ claude_t = claude_home / 'projects' / 'p' / 'moc1.jsonl'
 out = hook('claude_session_start.py', {'session_id': 'moc1', 'transcript_path': str(claude_t),
                                        'cwd': str(proj), 'hook_event_name': 'SessionStart', 'source': 'startup'})
 ctx = out['hookSpecificOutput']['additionalContext']
+from osk import organization
+locations = organization.load_state(VAULT)['last_node_locations']
+assert sum(h == '260801-zzzz-w1ix' for h in locations.values()) == 3, locations
+assert 'last_node_locations' not in ctx
 assert f'[osk map — {VAULT.scope}/W1]' in ctx, ctx
 assert '[hub · 3 nodes] "W1" — W1의 훅·검색·기억 경계 허브' in ctx, ctx
 assert '  - Alpha rule' in ctx, ctx
