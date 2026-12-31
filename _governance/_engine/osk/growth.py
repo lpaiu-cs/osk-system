@@ -938,7 +938,8 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
     attempted = False
     deadline = time.monotonic() + timeout
     usage = window = error = code = cleanup = None
-    with tempfile.TemporaryDirectory(prefix="osk-hub-") as tmp:
+    can_rotate = True
+    with tempfile.TemporaryDirectory(prefix="osk-hub-", ignore_cleanup_errors=True) as tmp:
         directory = Path(tmp)
         output = directory / "stdout.txt"
         try:
@@ -975,20 +976,26 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                         raise
                     data = hub_review.brief(vault, job)
                     data["rejected"] = str(exc)
+                    if "change" in packet:
+                        data["proposal"] = packet["change"]
                 if data is None:
                     status = "complete"
         except ValueError:
             # Parser errors can quote the private answer. Do not copy them to shared logs.
             error = "Invalid or stale review result"
-        except OSError:
+        except OSError as exc:
             status = "fault"
-        # A denial before any answer is free. A follow-up already used this assignment.
-        if (status == "incomplete" and not attempted and output.exists()
-                and worker_usage.limited(vault, output, command)):
-            status = "limited"
+            can_rotate = not isinstance(exc, organization.StateWriteError)
+        if status == "incomplete" and (not attempted or code) and output.exists():
+            # A denial before any answer is free. A follow-up already used this assignment.
+            if worker_usage.limited(vault, output, command):
+                if not attempted:
+                    status = "limited"
+            elif code and not error:
+                # The launcher reports a deadline expiry separately from an abnormal exit.
+                status = "worker_fault"
         unfinished = status not in ("complete", "limited")
-        # A storage fault stops this queue. Do not write the failed state file again to rotate it.
-        if job and unfinished and status != "fault":
+        if job and unfinished and can_rotate:
             try:
                 hub_review.postpone(vault, job)
             except OSError:
@@ -1056,6 +1063,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             lock_exclusive(lock, blocking=False)
         except OSError:
             return {"ok": False, "state": "busy"}
+        manifest = None
         try:
             if blocked := _fork_containment_blocked(vault, scope_job, command):
                 return blocked
@@ -1195,6 +1203,15 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                                      containment, catchup, returncode, error, cleanup_error,
                                      final_reviews, limited, observed, followup=followup)
                 core.ledger_append(growth_ledger.ledger_path(vault), result)
+            return result
+        except organization.StateWriteError:
+            # A failed activity scan precedes selection. Do not spend a slot or rotate a job.
+            result = {"ok": False, "state": "fault", "manifest": None, "selected": 0,
+                      "error": "Could not persist organization state"}
+            if manifest:
+                result.update(kind="run", manifest=manifest["rid"])
+                with core.mutation_lock(vault):
+                    core.ledger_append(growth_ledger.ledger_path(vault), result)
             return result
         finally:
             unlock(lock)

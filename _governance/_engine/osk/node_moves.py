@@ -625,6 +625,12 @@ def _relocate_directory(vault, idx, inside, sdir, target_dir):
         idx.retarget(p, target_dir / p.relative_to(sdir), k)
 
 
+def review_target(src: Path, dest: Path, *, demote=False) -> Path:
+    if placement.is_hub(src) and not demote:
+        dest = dest / src.parent.name
+    return dest / src.name
+
+
 def check_review_move(idx, src: Path, dest: Path, *, demote=False) -> Path:
     """Validate a direct member move, including into a not-yet-created split branch."""
     vault = idx.vault
@@ -640,11 +646,11 @@ def check_review_move(idx, src: Path, dest: Path, *, demote=False) -> Path:
     if demote:
         if name_collision(dest, src.stem):
             raise WriteError("Retired hub name already occupied")
-        return dest / src.name
+        return review_target(src, dest, demote=True)
     _cluster_inside(idx, folder)
     if name_collision(dest, folder.name, suffix=None) or (dest / folder.name).exists():
         raise WriteError("Cluster destination already occupied")
-    return dest / folder.name / src.name
+    return review_target(src, dest)
 
 
 def review_move_locked(idx, src: Path, target: Path) -> None:

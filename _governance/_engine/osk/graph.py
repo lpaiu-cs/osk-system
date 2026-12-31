@@ -198,16 +198,18 @@ def note_link(vault: Vault, path: Path) -> Path | None:
     return actual if resolve_in_root(vault, actual) is not None else None
 
 
-def link_paths(vault: Vault, target: str, candidates):
+def link_paths(vault: Vault, target: str, candidates=None):
+    """Prefer the literal path. An omitted .md follows the whole title, including dots."""
     p = resolve_in_root(vault, target)
-    if p is None:
+    if p is None or p == vault.root:
         return
-    for cand in (p, p.with_suffix(".md")):
+    for cand in (p, p.with_name(p.name + ".md")):
         if placement.is_md(cand.name):
             cand = note_link(vault, cand)
             if cand is None:
                 continue
-            cand = note_path(cand, candidates(cand.stem))
+            if candidates is not None:
+                cand = note_path(cand, candidates(cand.stem))
         yield cand
 
 

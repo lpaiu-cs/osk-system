@@ -106,7 +106,7 @@ def node_placement(vault: Vault, p: Path, idx, *, repair: bool = False, selected
                 and directory == vault.root / Path(selected["hub"]["path"]).parent
                 and hn.id != selected["hub"]["id"]):
             raise WriteError("hub identity changed; pending")
-        if child not in {nodefile.live_locate(vault, ref, idx) for ref in hn.wikilinks()}:
+        if child not in nodefile.linked_paths(idx, hn):
             if not repair:
                 raise WriteError("selected hub does not link to target; pending")
             # 이름으로 부른다 — id 핸들은 색인 전수 판독을 부른다(`live_locate`). 같은 잠금 안의 색인을 잇는다.
@@ -152,7 +152,7 @@ def _unwired(vault: Vault, path: Path, idx) -> list[dict]:
     d = path.parent.parent if placement.is_hub(path) else path.parent
     while len(d.relative_to(vault.root).parts) >= 2 and (hub := placement.hub_file(d)) is not None:
         try:
-            linked = child in {nodefile.live_locate(vault, r, idx) for r in contract.parse(hub).wikilinks()}
+            linked = child in nodefile.linked_paths(idx, contract.parse(hub))
         except (WriteError, OSError, ValueError):
             linked = False
         if not linked:

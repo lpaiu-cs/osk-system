@@ -85,8 +85,15 @@ def load_state(vault: Vault) -> dict:
     return state
 
 
+class StateWriteError(OSError):
+    """The queue file itself failed. Rotating a job would write the same file again."""
+
+
 def save_state(vault: Vault, state: dict) -> None:
-    nodefile.write_file(_state_path(vault), json.dumps(state, ensure_ascii=False, sort_keys=True).encode())
+    try:
+        nodefile.write_file(_state_path(vault), json.dumps(state, ensure_ascii=False, sort_keys=True).encode())
+    except OSError as exc:
+        raise StateWriteError(str(exc)) from exc
 
 
 def _retire_arrived_moves(vault: Vault, state: dict, idx) -> None:
@@ -202,9 +209,7 @@ def snapshot(vault: Vault, scope: str, idx=None) -> dict:
                       "hub": placement.is_hub(path), "has_body": bool(prose.norm_body(node.body)),
                       "body_chars": len(node.body), **node_checks.size_feedback(path, node.body), **node_checks.observation_signals(vault, path, node.body, records)})
         references.extend(topology.reference_review(vault, node, idx, records=records))
-    links = {}
-    for p, node in parsed.items():
-        links[p] = {nodefile.live_locate(vault, ref, idx) for ref in node.wikilinks()}
+    links = {p: set(nodefile.linked_paths(idx, node)) for p, node in parsed.items() if placement.is_hub(p)}
     clusters, issues = [], []
     directories = {d for p in parsed for d in p.parents if d.is_relative_to(base)}
     for directory in sorted(directories):
