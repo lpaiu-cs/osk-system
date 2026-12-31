@@ -26,6 +26,18 @@ def cap_effort_argv(argv: list[str]) -> list[str]:
             for flag, arg in zip(["", *argv], argv)]
 
 
+def private_argv(argv: list[str], *, tools: bool) -> list[str]:
+    """Keep the private review out of transcript capture. Selection needs no MCP server."""
+    if Path(argv[0]).stem.lower() != "claude":
+        return argv
+    args = list(argv)
+    if "--no-session-persistence" not in args:
+        args.append("--no-session-persistence")
+    if not tools and "--mcp-config" in args:
+        args[args.index("--mcp-config") + 1] = '{"mcpServers":{}}'
+    return args
+
+
 def _tail(path, limit: int) -> list[bytes]:
     """파일의 마지막 `limit` 바이트에 온전히 든 행. 전사는 수십 MB가 되므로 끝부분만 읽는다."""
     with Path(path).open("rb") as f:

@@ -640,8 +640,9 @@ class OrganizationTests(OrganizationCase):
             job = organization.plan(VAULT, "W1")
             assert job["hub_tree"] == tree, job.get("hub_tree")
             assert organization.hook_readout(job)["hub_tree"] == tree
-            rule = "This review also handles hub splits (Bylaws §3(7))"
-            assert rule in organization.guidance() and rule in organization.HOOK_GUIDANCE
+            for guidance in (organization.guidance(),organization.HOOK_GUIDANCE):
+                assert "Leave structural decisions to the assigned cluster reviewer" in guidance
+                assert "This review also handles hub splits" not in guidance
         """)
 
     def test_hub_tree_keeps_a_hub_whose_extension_is_upper_case(self):
@@ -1232,6 +1233,21 @@ class HubActivityTests(OrganizationCase):
             assert [x['cluster_id'] for x in state()['review_queue']] == [domain,person]
             assert totals() and not totals(domain) and not totals(person)
             assert [x['hub_id'] for x in observe()] == [root]
+            from osk import hub_review
+            job = state()['review_queue'][1]
+            brief = hub_review.brief(VAULT, job)
+            assert brief['tree'][0]['hub_id'] == person
+            assert 'observation' in str(brief) and 'About Me' not in str(brief) and '-law' not in str(brief)
+            idx = graph.Index(VAULT)
+            rejected(lambda: hub_review.read_context(idx,job['key'],p/'About Me.md'))
+            rejected(lambda: hub_review.read_context(idx,job['key'],d/'data.md'))
+            body = law.read_text(encoding='utf8')
+            law.write_text(body.replace('Active · Profile review','Stopped'),encoding='utf8')
+            rejected(lambda: hub_review.brief(VAULT,job))
+            rejected(lambda: hub_review.read_context(idx,job['key'],p/'observation.md'))
+            rejected(lambda: hub_review.finish(VAULT,job,{'keep':[{'hub_id':person,'reason':'stop'}]},model='test'))
+            assert state()['review_queue'][1] == job
+            law.write_text(body,encoding='utf8')
             external(p/'another observation.md')
             external(d/'more data.md')
             node('still outside')
@@ -1295,7 +1311,7 @@ class HubActivityTests(OrganizationCase):
             (home/'old note.md').unlink()
             observe()
             day(5)
-            offered = activity.prepare(VAULT, title_budget=6)
+            offered = activity.meta_input(VAULT, title_budget=6)['candidates']
             row, = offered
             assert row['hub_id'] == root and row['cluster_id'] == root
             assert row['created'] == 3 and row['deleted'] == 1
@@ -1306,7 +1322,7 @@ class HubActivityTests(OrganizationCase):
             assert all(x not in data for x in ('PRIVATE BODY','private topic','old note','structure_history'))
             activity.select(VAULT,offered,enqueue=[root],skip=[])
             assert set(state()['review_queue'][0]) == {'cluster_id','key'}
-            assert not activity.prepare(VAULT, title_budget=6)
+            assert not activity.meta_input(VAULT, title_budget=6)
         """)
 
     def test_score_is_cumulative_for_finished_days_only(self):
@@ -1342,11 +1358,14 @@ class HubActivityTests(OrganizationCase):
             node('while queued')
             external(sub/'while waiting.md')
             assert not totals() and not totals(hub)
+            from osk import hub_review
+            def complete():
+                hub_review.finish(VAULT,entry,{'keep':[{'hub_id':root,'reason':'distinct topics'}]},model='test')
             external(home/'duplicate.md', fresh['id'])
-            rejected(lambda: activity.complete(VAULT,entry['key']))
+            rejected(complete)
             assert state()['review_queue'] == [entry]
             (home/'duplicate.md').unlink()
-            activity.complete(VAULT,entry['key'])
+            complete()
             assert observe() == [] and not state()['review_queue']
             assert not totals() and not totals(hub)
             node('after')
@@ -1354,10 +1373,207 @@ class HubActivityTests(OrganizationCase):
             day(22)
             activity.select(VAULT, observe(), enqueue=[root], skip=[])
             assert state()['review_queue'][0]['key'] != entry['key']
-            rejected(lambda: activity.complete(VAULT,entry['key']))
+            rejected(complete)
             assert len(state()['review_queue']) == 1
         """)
 
+
+    def test_meta_selection_private_context_tracks_only_decided_candidates(self):
+        self.case("""
+            from osk import hub_review
+            observe()
+            node('one')
+            day(8)
+            offer = activity.meta_input(VAULT)
+            assert offer['candidates'][0]['hub_id'] == root
+            decision = {'enqueue': [], 'skip': [root], 'observations': {root: 'previous topic'},
+                        'common': 'private trend'}
+            before = state()
+            for invalid in (dict(decision,reason='do this'), dict(decision,skip=[root,root]),
+                            dict(decision,observations={'unknown':'invented'}), dict(decision,skip=[{}])):
+                rejected(lambda: hub_review.apply_selection(VAULT,offer,invalid))
+                assert state() == before
+            hub_review.apply_selection(VAULT,offer,decision)
+            assert not totals() and not activity.meta_input(VAULT)
+            node('two')
+            day(15)
+            later = activity.meta_input(VAULT)
+            assert later['common'] == 'private trend'
+            assert later['candidates'][0]['previous'] == {
+                'through':'2026-09-07','outcome':'skip','observation':'previous topic'}
+            hub_review.apply_selection(VAULT,later,{'enqueue':[],'skip':[]})
+            assert activity.meta_input(VAULT) == later
+        """)
+
+    def test_assigned_history_is_projected_by_hub_and_revoked_on_completion(self):
+        self.case("""
+            import os
+            from osk import hub_review
+            branch = home/'branch'
+            hid = external(branch/'branch.md')
+            other = external(home/'other'/'other.md')
+            leaf = external(branch/'note.md')
+            observe()
+            node('seed')
+            day(8)
+            activity.select(VAULT,observe(),enqueue=[root],skip=[])
+            job, = state()['review_queue']
+            s = state()
+            s['structure_history'] = [
+                {'id':'D1','hub_id':root,'kind':'split','reason':'whole decision',
+                 'results':[{'hub_id':hid,'reason':'one branch','moved_ids':[leaf]},
+                            {'hub_id':other,'reason':'sibling reason','moved_ids':[]}]},
+                {'id':'D2','hub_id':hid,'kind':'keep','reason':'only in child'}]
+            organization.save_state(VAULT,s)
+            brief = hub_review.brief(VAULT,job)
+            assert [row['id'] for row in brief['structure_history']] == ['D1']
+            assert 'only in child' not in json.dumps(brief)
+            assert all(n in json.dumps(brief) for n in (leaf, 'note', 'seed', other))
+            os.environ.update(OSK_GROWTH_WORKER='1', OSK_HUB_REVIEW=job['key'])
+            import mcp_server as server
+            assert [tool['name'] for tool in server.published_tools()] == ['read_node']
+            read = server.read_node(hid)
+            history = read['structure_history']
+            assert [row['id'] for row in history] == ['D1','D2']
+            assert 'one branch' in str(history) and 'only in child' in str(history)
+            assert 'sibling reason' not in str(history) and 'whole decision' not in str(history)
+            assert 'structure_history' not in server.read_node(leaf)
+            assert 'error' in server.read_node('W2')
+            for invalid in ([], [{'hub_id':leaf,'reason':'not a hub'}], [{'hub_id':root,'reason':' '}],
+                            [{'hub_id':root,'reason':'one'}, {'hub_id':root,'reason':'duplicate'}]):
+                rejected(lambda: hub_review.finish(VAULT,job,{'keep':invalid},model='model-a'))
+            assert state()['review_queue'] == [job]
+            hub_review.finish(VAULT,job,{'keep':[{'hub_id':root,'reason':'separate topics',
+                              'question':'same readers?'}]},model='model-a')
+            last = state()['structure_history'][-1]
+            assert last['model']=='model-a' and last['question']=='same readers?' and last['at']
+            assert not state()['review_queue'] and 'error' in server.read_node(hid)
+            rejected(lambda: hub_review.finish(VAULT,job,{'keep':[{'hub_id':root,'reason':'replayed'}]},
+                                               model='model-a'))
+            assert len(state()['structure_history']) == 3
+            os.environ.pop('OSK_HUB_REVIEW')
+            import importlib
+            importlib.reload(server)
+            plain = server.read_node(hid)
+            assert 'structure_history' not in plain
+            assert plain['body']==read['body'] and plain['hash']==read['hash']
+        """)
+
+    def test_daily_selection_and_organization_use_independent_workers(self):
+        self.case("""
+            import textwrap
+            from unittest.mock import patch
+            from osk import growth_daily, growth_ledger, growth_status
+            observe()
+            node('all titles shown')
+            day(8)
+            worker = textwrap.dedent('''
+                import json,os,sys
+                import mcp_server
+                data=json.loads(sys.stdin.read().splitlines()[-1])
+                if os.environ['OSK_HUB_REVIEW']=='meta':
+                    assert not mcp_server.published_tools()
+                    assert len(data['candidates'])==1 and 'structure_history' not in str(data)
+                    candidate=data['candidates'][0]
+                    print(json.dumps({'osk_meta':{'enqueue':[candidate['cluster_id']],'skip':[],
+                          'observations':{candidate['hub_id']:'META_PRIVATE'}}}))
+                else:
+                    assert [t['name'] for t in mcp_server.published_tools()]==['read_node']
+                    assert 'all titles shown' in str(data)
+                    assert all(k not in str(data) for k in ('recent_titles','score','META_PRIVATE','through','created'))
+                    result = {'osk_organization':{'keep':[{'hub_id':data['hub_id'],'reason':'KEPT_PRIVATE'}]}}
+                    print(json.dumps({'type':'assistant','message':{'model':'responding-model'}}))
+                    print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':json.dumps(result)}))
+            ''')
+            with (patch.object(organization,'pending',return_value=[]),
+                  patch.dict(growth_daily.QUEUES,light=('organization_jobs',))):
+                result = growth_daily.daily(VAULT,[[sys.executable,'-c',worker,'--model','alias']],invocation='manual')
+            assert result['ok'] and result['done']['light']==2,result
+            runs = [row for row in growth_ledger.ledger_records(VAULT) if row['kind']=='run']
+            assert [r['review_role'] for r in runs] == ['meta','organization']
+            assert all(r['ok'] and r['selected']==1 for r in runs) and not state()['review_queue']
+            assert state()['structure_history'][-1]['model']=='responding-model'
+            assert state()['structure_history'][-1]['reason']=='KEPT_PRIVATE'
+            ledger = growth_ledger.ledger_records(VAULT)
+            excluded,_,_ = growth_daily._spent_today(ledger,result['day'])
+            assert 'meta' in excluded
+            log = str(ledger)
+            from datetime import timedelta
+            report = growth_status.report(VAULT,until=(datetime.now(core.KST)+timedelta(minutes=1)).isoformat())
+            assert [r['review_role'] for r in report['runs']['items']]==['meta','organization']
+            assert 'META_PRIVATE' not in log+str(report) and 'KEPT_PRIVATE' not in log+str(report)
+            assert not list((VAULT.root/'.osk/growth/runs').glob('*'))
+        """)
+
+    def test_failed_meta_does_not_block_waiting_clusters_or_leak_the_answer(self):
+        self.case("""
+            from osk import growth, growth_daily, growth_ledger
+            domain = external(VAULT.root/VAULT.domain/'Science'/'Science.md')
+            observe()
+            external(VAULT.root/VAULT.domain/'Science'/'data.md')
+            node('one')
+            observe()
+            day(8)
+            activity.select(VAULT,observe(),enqueue=[domain],skip=[])
+            waiting, = state()['review_queue']
+            args = dict(queues=['organization_jobs'],capture=False,limit=1,
+                        daily={'day':'2026-09-08','kind':'light'})
+            from unittest.mock import patch
+            with patch('osk.worker_usage.limited',return_value=True):
+                refused = growth.run(VAULT,[sys.executable,'-c','raise SystemExit(1)'],**args)
+            assert refused['state']=='limited'
+            args['exclude'],done,_ = growth_daily._spent_today(growth_ledger.ledger_records(VAULT),'2026-09-08')
+            assert not args['exclude'] and not done['light']
+            failed = growth.run(VAULT,[sys.executable,'-c',"print('SECRET invalid packet')"],**args)
+            assert not failed['ok'] and failed['review_role']=='meta',failed
+            assert 'SECRET' not in str(growth_ledger.ledger_records(VAULT))
+            assert totals() and state()['review_queue']==[waiting]
+            errors = []
+            assert growth_daily._after_batch('light',failed,{'light':0},set(),{},errors) is None
+            assert errors
+            args['exclude'],_,_ = growth_daily._spent_today(growth_ledger.ledger_records(VAULT),'2026-09-08')
+            packet = {'osk_organization':{'keep':[{'hub_id':domain,'reason':'distinct entrances'}]}}
+            done = growth.run(VAULT,[sys.executable,'-c','print('+repr(json.dumps(packet))+')'],**args)
+            assert done['ok'] and done['progress']['made']==[waiting['key']],done
+            assert totals() and not state()['review_queue']
+        """)
+
+    def test_timeout_and_unconfirmed_changes_rotate_and_survive_daily_restart(self):
+        self.case("""
+            from osk import growth, growth_daily, growth_ledger
+            from unittest.mock import patch
+            d = VAULT.root/VAULT.domain
+            second, third = [external(d/name/(name+'.md')) for name in ('Science','Tools')]
+            observe()
+            node('one')
+            for name in ('Science','Tools'):
+                external(d/name/(name+' data.md'))
+            observe()
+            day(8)
+            activity.select(VAULT,observe(),enqueue=[root,second,third],skip=[])
+            a,b,c = state()['review_queue']
+            def run(worker):
+                excluded,_,_ = growth_daily._spent_today(growth_ledger.ledger_records(VAULT),'2026-09-08')
+                return growth.run(VAULT,[sys.executable,'-c',worker],queues=['organization_jobs'],
+                                  daily={'day':'2026-09-08','kind':'light'},capture=False,limit=1,exclude=excluded)
+            def timed_out(vault,command,text,env,cwd,timeout,directory):
+                (directory/'stdout.txt').touch()
+                return 'worker timed out',-1,None
+            with patch('osk.worker_usage.limited',return_value=True):
+                refused = run('raise SystemExit(1)')
+            assert refused['state']=='limited' and state()['review_queue']==[a,b,c]
+            with patch.object(growth,'_launch',timed_out):
+                slow = run('pass')
+            assert state()['review_queue']==[b,c,a] and slow['progress']['none']==[a['key']]
+            assert growth_daily._after_batch('light',slow,{'light':0},set(),{},[]) is None
+            pending = run("print('"+json.dumps({'osk_organization':{'defer':True}})+"')")
+            assert not pending['ok'] and state()['review_queue']==[c,a,b]
+            invalid = run("print('"+json.dumps({'osk_organization':{'split':[]}})+"')")
+            assert not invalid['ok'] and state()['review_queue']==[a,b,c]
+            assert not state().get('structure_history')
+            excluded,done,_ = growth_daily._spent_today(growth_ledger.ledger_records(VAULT),'2026-09-08')
+            assert excluded=={a['key'],b['key'],c['key']} and done['light']==3
+        """)
 
 if __name__=="__main__":
     unittest.main()

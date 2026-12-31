@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from . import (codex_review, conversation_cite, conversation_state, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
-               integration, organization, person_review, person_setup, person_synthesis, raw_view,
+               hub_activity, hub_review, integration, organization, person_review, person_setup, person_synthesis, raw_view,
                rechecks, conversation_review, review_feedback, scope_memory, worker_metrics, worker_preflight,
                worker_process, worker_usage)
 from ._portalock import lock_exclusive, unlock
@@ -929,6 +929,52 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
             "output": core.posix_rel(directory, vault.root)}
 
 
+def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=None):
+    """Run one private session. The shared ledger receives only accounting and the work key."""
+    meta = job is None
+    key = hub_review.META if meta else job["key"]
+    command = adapters.claude.private_argv(adapters.codex.private_argv(command), tools=not meta)
+    env = dict(os.environ if worker_env is None else worker_env, OSK_VAULT_ROOT=str(vault.root),
+               PYTHONPATH=str(Path(__file__).resolve().parent.parent), OSK_GROWTH_WORKER="1")
+    env[hub_review.ENV] = key
+    for name in (person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV):
+        env.pop(name, None)
+    complete = limited = False
+    with tempfile.TemporaryDirectory(prefix="osk-hub-") as tmp:
+        directory = Path(tmp)
+        output = directory / "stdout.txt"
+        error, code, cleanup = _launch(vault, command, hub_review.prompt(data, meta=meta),
+                                       env, directory if cwd is None else cwd, timeout, directory)
+        usage = worker_usage.usage(output, command, cold_first=True)
+        window = worker_usage.weekly_window(output)
+        if code == 0 and not error:
+            try:
+                packet = growth_reviews.hub_packet(output, meta=meta)
+                if meta:
+                    hub_review.apply_selection(vault, data, packet)
+                    complete = True
+                elif packet != {"defer": True}:
+                    model = worker_usage.review_model(output, command)
+                    hub_review.finish(vault, job, packet, model=model)
+                    complete = True
+            except ValueError:
+                # Parser errors can quote the private answer. Do not copy them to shared logs.
+                error = "Invalid or stale review result"
+        if not complete:
+            limited = worker_usage.limited(vault, output, command)
+            if job and not limited:
+                hub_review.postpone(vault, job)
+    record = {"kind": "run", "manifest": manifest["rid"], "review_role": "meta" if meta else "organization",
+              "ok": complete, "state": "complete" if complete else "limited" if limited else "incomplete",
+              "provider": worker_usage.provider(command), "usage": usage, "returncode": code,
+              "error": error, "cleanup_error": cleanup, "selected": 1,
+              **({"seven_day": window} if window else {}),
+              "progress": {"made": [key] if complete else [], "none": [] if complete or limited else [key]}}
+    with core.mutation_lock(vault):
+        core.ledger_append(growth_ledger.ledger_path(vault), record)
+    return record
+
+
 def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
          scope_job: dict | None = None, cwd: Path | None = None,
          worker_env: dict | None = None, invocation: str = "unknown",
@@ -942,13 +988,16 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
     # Fork preflight already selected the exact source version. Resolving it as
     # a daily worker here would silently substitute a newer sibling.
     _validate_run_args(invocation, scope_job, timeout, limit)
+    daily_hubs = bool(scope_job is None and daily and daily.get("kind") == "light" and not daily.get("backlog"))
     if worker_usage.provider(command) == "codex" and command[1:2] == ["exec"]:
         try:
             config_cwd = adapters.codex.review_cwd(command, cwd or vault.root)
             layers = {} if "--ignore-user-config" in command else worker_preflight.codex_layers(
                 os.environ if worker_env is None else worker_env, str(config_cwd), trusted_only=True)
-            command = adapters.codex.review_argv(command, layers.values(), (
-                "OSK_GROWTH_WORKER", person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV))
+            forwarded = ("OSK_GROWTH_WORKER", person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV)
+            if daily_hubs:
+                forwarded += (hub_review.ENV,)
+            command = adapters.codex.review_argv(command, layers.values(), forwarded)
             command = adapters.codex.cap_effort_argv(command, layers.values())
         except (OSError, ValueError) as exc:
             return {"ok": False, "state": "invalid_command", "violations": [str(exc)]}
@@ -986,6 +1035,14 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 if not scope_job:
                     return {"ok": False, "state": "stale"}
             wanted, exclude = set(growth_ledger.QUEUES if queues is None else queues), set(exclude)
+            if (daily_hubs and "organization_jobs" in wanted and checked["ok"]
+                    and hub_review.META not in exclude and (offer := hub_activity.meta_input(vault))):
+                with core.mutation_lock(vault):
+                    manifest = core.ledger_append(growth_ledger.ledger_path(vault), {
+                        "kind": "plan", "work_context": "meta", "invocation": invocation,
+                        "engine_rev": core.epoch.loaded(), "daily": daily, "timeout_seconds": timeout})
+                return _hub_batch(vault, [checked["executable"], *command[1:]], worker_env, cwd,
+                                  timeout, manifest, offer)
             catchup = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
             scope_jobs = [dict(job) for job in (catchup["jobs"] if scope_bundle else catchup["jobs"][:limit])]
             since = person_setup.assign_refs(vault, scope_jobs)     # outside the lock: this searches whole transcripts
@@ -998,7 +1055,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 rows = growth_ledger.ledger_records(vault)
                 explicit_person = invocation == "user_request" and wanted == {"person_jobs"}
                 planned = (growth_plan.plan_locked(vault, min(growth_plan.MAX_LIMIT, limit + len(exclude)), rows,
-                                                   request_person=explicit_person, queues=wanted, record_activity=True)
+                                                   request_person=explicit_person, queues=wanted, record_activity=True,
+                                                   daily_hubs=daily_hubs)
                            if scope_job is None and wanted - {"scope_jobs"} else
                            {"candidates": [], "scope_jobs": [], "organization_jobs": []})
                 if scope_job is None:
@@ -1039,11 +1097,16 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 attempt = uuid.uuid4().hex
                 for candidate in planned["candidates"]:
                     candidate["distill_key"] = f"growth:{attempt}:{candidate['key']}"
-                person_key = person_setup.prepare_locked(vault, planned, since)
+                hub_job = next((j for j in planned["organization_jobs"] if "cluster_id" in j), None)
+                person_key = "" if hub_job else person_setup.prepare_locked(vault, planned, since)
                 if planned["recheck_jobs"]:
                     planned["recheck_head"] = rechecks.head(vault)
                 manifest = core.ledger_append(growth_ledger.ledger_path(vault), {"kind": "plan", **_ledger_plan(planned)})
-                organization.record_attempts(vault, planned["organization_jobs"])
+                if not hub_job:
+                    organization.record_attempts(vault, planned["organization_jobs"])
+            if hub_job:
+                return _hub_batch(vault, command, worker_env, cwd, timeout, manifest,
+                                  hub_review.brief(vault, hub_job), job=hub_job)
             if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             planned["manifest"] = manifest["rid"]
@@ -1065,6 +1128,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             env = dict(os.environ if worker_env is None else worker_env, OSK_VAULT_ROOT=str(vault.root),
                        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
                        OSK_GROWTH_WORKER="1")
+            env.pop(hub_review.ENV, None)
             env[person_review.ENV] = person_key
             env[person_review.REFS_ENV] = json.dumps(eligible) if eligible else ""
             env[person_review.RECHECKS_ENV] = json.dumps([

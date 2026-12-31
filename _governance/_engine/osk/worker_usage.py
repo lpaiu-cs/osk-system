@@ -83,6 +83,18 @@ def codex_limits(vault: Vault, executable: str, timeout: float = 30) -> dict:
             "spend_control": snap.get("spendControlReached")}
 
 
+def weekly_window(output: Path) -> dict | None:
+    """Retain only the provider's numeric window when discarding a private transcript."""
+    for event in reversed(output_events(output)):
+        if event.get("type") != "rate_limit_event":
+            continue
+        week = ((event.get("rate_limit_info") or {}).get("unifiedWindows") or {}).get("seven_day")
+        if isinstance(week, dict) and isinstance(week.get("utilization"), (int, float)):
+            reset = week.get("resetsAt")
+            return {"utilization": week["utilization"], "resetsAt": reset if isinstance(reset, (int, float)) else 0}
+    return None
+
+
 def claude_week(vault: Vault, rows: list[dict], now: float | None = None) -> float | None:
     """Claude의 7일 사용률(0~1) — 가장 최근 Claude 실행(정기 묶음·대화 검토 fork) 출력의 한도 알림
     (`rate_limit_event`의 `unifiedWindows.seven_day`)에서 읽는다. Claude에는 모델을 부르지 않는 조회가
@@ -90,21 +102,22 @@ def claude_week(vault: Vault, rows: list[dict], now: float | None = None) -> flo
     now = time.time() if now is None else now
     seen = 0
     for r in reversed(rows):
-        if r.get("kind") != "run" or r.get("provider") != "claude" or not r.get("output"):
+        if r.get("kind") != "run" or r.get("provider") != "claude":
+            continue
+        if week := r.get("seven_day"):
+            return float(week["utilization"]) if week["resetsAt"] > now else None
+        if not r.get("output"):
             continue
         seen += 1
         for step in (r.get("followup"), r.get("retry"), r):
             if not isinstance(step, dict) or not step.get("output"):
                 continue
             try:
-                events = output_events(vault.root / step["output"] / "stdout.txt")
+                week = weekly_window(vault.root / step["output"] / "stdout.txt")
             except OSError:
                 continue
-            for e in reversed(events):
-                week = ((e.get("rate_limit_info") or {}).get("unifiedWindows") or {}).get("seven_day") \
-                    if e.get("type") == "rate_limit_event" else None
-                if isinstance(week, dict) and isinstance(week.get("utilization"), (int, float)):
-                    return float(week["utilization"]) if (week.get("resetsAt") or 0) > now else None
+            if week:
+                return float(week["utilization"]) if week["resetsAt"] > now else None
         if seen >= 20:
             break
     return None
@@ -149,6 +162,19 @@ def output_events(output: Path) -> list[dict]:
 
 
 _SESSION_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z-]{7,79}")
+
+
+def review_model(output: Path, command: list[str]) -> str:
+    """Prefer the responding model over an alias requested on the command line."""
+    for row in reversed(output_events(output)):
+        if row.get("type") == "assistant" and isinstance(row.get("message"), dict):
+            model = row["message"].get("model")
+            if isinstance(model, str) and model:
+                return model
+    for flag in ("--model", "-m"):
+        if flag in command[1:-1]:
+            return command[command.index(flag, 1) + 1]
+    return "unknown"
 
 
 def session(output: Path, command: list[str]) -> str | None:

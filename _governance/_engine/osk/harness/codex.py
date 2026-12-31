@@ -43,6 +43,12 @@ def _codex_tail_index(argv: list[str]) -> int:
     return end
 
 
+def private_argv(argv: list[str]) -> list[str]:
+    if Path(argv[0]).stem.lower() != "codex" or argv[1:2] != ["exec"] or "--ephemeral" in argv:
+        return argv
+    return [*argv[:2], "--ephemeral", *argv[2:]]
+
+
 def review_argv(argv: list[str], layers: Iterable[dict], names: tuple[str, ...]) -> list[str]:
     """Codex starts stdio servers with a filtered environment. Forward names, never job values."""
     import tomllib

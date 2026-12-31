@@ -165,9 +165,12 @@ def _observe(vault, idx, state, record):
     return roots, day - timedelta(days=1)
 
 
-def refresh_locked(vault: Vault, idx: graph.Index) -> None:
-    """Persist changes during actual daily planning, reusing its complete index."""
-    _observe(vault, idx, organization.load_state(vault), True)
+def refresh_locked(vault: Vault, idx: graph.Index) -> list[dict]:
+    """Persist changes and offer only live, eligible roots in queue order."""
+    state = organization.load_state(vault)
+    roots, _ = _observe(vault, idx, state, True)
+    return [job for job in state.get("review_queue", [])
+            if roots.get(job["cluster_id"]) == job["cluster_id"]]
 
 
 def counts(idx: graph.Index, state: dict) -> dict:
@@ -198,7 +201,7 @@ def scan(vault: Vault, *, record=False) -> list[dict]:
         return _candidates(state, roots, through)
 
 
-def prepare(vault: Vault, *, title_budget: int) -> list[dict]:
+def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
     """Private input for meta selection. Never put these rows in the daily worker plan."""
     with core.mutation_lock(vault):
         idx = graph.Index(vault)
@@ -206,7 +209,8 @@ def prepare(vault: Vault, *, title_budget: int) -> list[dict]:
         roots, through = _observe(vault, idx, state, True)
         rows = _candidates(state, roots, through)
         if not rows:
-            return []
+            return {}
+        context = state.get("meta_context", {})
         members = {row["hub_id"]: [] for row in rows}
         for nid, hid in state["last_node_locations"].items():
             if hid in members:
@@ -221,11 +225,14 @@ def prepare(vault: Vault, *, title_budget: int) -> list[dict]:
         for row in rows:
             hid = row["hub_id"]
             path = idx.by_id[hid][0]
+            previous = context.get("hubs", {}).get(hid)
+            if previous:
+                row["previous"] = previous
             days = state["activity"][hid]
             counts = [n for key, n in days.items() if key <= row["through"]]
             recent = sorted(((str(idx.node(p).meta.get("created", "")), p.stem) for p in members[hid]),
                             reverse=True)
-            first = min(days)
+            first = (date.fromisoformat(previous["through"]) + timedelta(days=1)).isoformat() if previous else min(days)
             titles = [name for stamp, name in recent if first <= stamp[:10] <= row["through"]]
             shown, remaining = [], title_budget
             for title in titles:
@@ -237,17 +244,23 @@ def prepare(vault: Vault, *, title_budget: int) -> list[dict]:
                        summary=idx.node(path).meta.get("summary", ""), direct_count=len(members[hid]),
                        created=sum(n["created"] for n in counts), deleted=sum(n["deleted"] for n in counts),
                        children=children[hid], recent_count=len(titles), recent_titles=shown)
-        return rows
+        return {"common": context.get("common", ""), "candidates": rows}
 
 
-def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[str]) -> None:
+def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[str],
+           observations: dict | None = None, common: str | None = None) -> None:
     """Apply the meta reviewer's response to the engine's original offer."""
     decisions = enqueue + skip
     if (len(set(decisions)) != len(decisions)
             or not set(decisions) <= {item["cluster_id"] for item in offered}):
         raise ValueError("Only offered clusters may be selected once")
+    if not decisions:
+        return
     with core.mutation_lock(vault):
         state = organization.load_state(vault)
+        context = state.setdefault("meta_context", {})
+        if common is not None:
+            context["common"] = common
         roots = _reconcile(state, graph.Index(vault), today().isoformat())
         if set(decisions) & _queued(state):
             raise ValueError("Cluster already queued")
@@ -259,6 +272,9 @@ def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[
             through = date.fromisoformat(item["through"])
             if roots.get(hub) != cluster or _total_score(days.get(hub, {}), through) < THRESHOLD:
                 raise ValueError("Hub selection is no longer current")
+            context.setdefault("hubs", {})[hub] = {
+                "through": item["through"], "outcome": "skip" if cluster in skip else "enqueue",
+                "observation": (observations or {}).get(hub, "")}
             if cluster in skip:
                 remaining = {d: n for d, n in days[hub].items() if d > item["through"]}
                 if remaining:
@@ -273,14 +289,10 @@ def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[
         organization.save_state(vault, state)
 
 
-def complete(vault: Vault, key: str) -> None:
-    """Reconcile while the whole cluster is still excluded. Release only this assignment."""
-    with core.mutation_lock(vault):
-        state = organization.load_state(vault)
-        queue = state.get("review_queue", [])
-        entry = next((item for item in queue if item["key"] == key), None)
-        if entry is None:
-            raise ValueError("Unknown organization assignment")
-        _reconcile(state, graph.Index(vault), today().isoformat())
-        queue.remove(entry)
-        organization.save_state(vault, state)
+def release_locked(state: dict, idx: graph.Index, job: dict) -> dict:
+    """Reconcile while still excluded. Caller persists the decision and removal together."""
+    roots = _reconcile(state, idx, today().isoformat())
+    if job not in state.get("review_queue", []) or roots.get(job["cluster_id"]) != job["cluster_id"]:
+        raise ValueError("Organization assignment is no longer active")
+    state["review_queue"].remove(job)
+    return roots
