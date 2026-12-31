@@ -61,8 +61,9 @@ original moved_id (even if already moved) plus all added_ids, and give a reason 
 If unsure, defer. Never confirm or keep a partially applied decision.
 For interrupted work without added_ids, return {"osk_organization":{"resume":"interrupted ID"}}
 only if the current statute still allows it. Otherwise defer.
-If unconfirmed is present, the structure changed after application. Do not confirm or replay the old
-decision. Review the current tree afresh and return keep, a new change, or defer.
+If unconfirmed is present, the structure changed before that decision was completed or confirmed. Some
+of its moves may remain. Do not confirm or replay the old decision. Review the current tree afresh and
+return keep, a new change, or defer.
 Split direct members into new child hubs. Leave unspecified members in place. Never wrap all in one child.
 {"kind":"split","hub_id":"source","reason":"overall","results":[{"title":"new unique title",
  "summary":"short description, up to 80 characters","reason":"branch rationale","moved_ids":["ID"]}]}
@@ -211,7 +212,7 @@ def _current(vault, job):
     data = {**profile, "hub_id": hid, "tree": _tree(idx, root), "structure_history": list(_history(state, hid)),
             "next_id": uuid4().hex}
     if pending := state.get("pending_structure", {}).get(job["key"]):
-        # Only a previously verified arrival can be superseded by a later user edit.
+        # Once no moves remain to replay, a later edit can supersede the decision.
         if "edits" not in pending and not hub_changes.matches(idx, pending, data["tree"]):
             data["unconfirmed"] = pending["event"]["id"]
         else:
@@ -219,10 +220,27 @@ def _current(vault, job):
     return state, idx, data
 
 
+def _abandon(vault, job, state, pending, reason):
+    """Keep the decision as evidence but never replay moves that no longer fit. The runner logs the cause."""
+    moves = pending.pop("moves")
+    del pending["edits"]
+    organization.save_state(vault, state)
+    arrived = sum((vault.root / m["to"]).is_file() for m in moves)
+    event = pending["event"]
+    return {**_current(vault, job)[2], "abandoned": {
+        "decision": event["id"], "kind": event["kind"], "reason": str(reason),
+        "arrived": arrived, "remaining": len(moves) - arrived}}
+
+
 def _resume(vault, job, state, idx, view, pending, *, new=False):
     if "edits" not in pending:
         return view
-    prepared = hub_changes.prepare(idx, pending, view["tree"])
+    try:
+        prepared = hub_changes.prepare(idx, pending, view["tree"])
+    except hub_changes.Refused as exc:
+        if new:
+            raise
+        return _abandon(vault, job, state, pending, exc)
     if new:
         state.setdefault("pending_structure", {})[job["key"]] = pending
         organization.save_state(vault, state)
@@ -244,14 +262,20 @@ def brief(vault: Vault, job: dict) -> dict:
         if not pending or "edits" not in pending:
             return view
         event = pending["event"]
+        added = set()
         if event["kind"] == "merge":
             direct = {n["id"] for h in view["tree"] if h["hub_id"] == event["hub_id"] for n in h["items"]}
-            if added := direct.difference(event["moved_ids"]):
-                view["added_ids"] = sorted(added)
-        if "profile_law" in view or "added_ids" in view:
-            view["interrupted"] = view.pop("pending")
-            return view
-        return _resume(vault, job, state, idx, view, pending)
+            added = direct.difference(event["moved_ids"])
+        if "profile_law" not in view and not added:
+            return _resume(vault, job, state, idx, view, pending)
+        try:
+            hub_changes.locate(idx, pending, view["tree"], added)
+        except hub_changes.Refused as exc:
+            return _abandon(vault, job, state, pending, exc)
+        if added:
+            view["added_ids"] = sorted(added)
+        view["interrupted"] = view.pop("pending")
+        return view
 
 
 def _keep(state, job, items, model, roots):

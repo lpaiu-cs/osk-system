@@ -68,6 +68,8 @@ def _profile(vault):
 
 def record_write(vault: Vault, idx: graph.Index, path: Path, nid: str, *, created: bool) -> dict:
     """Called only after a successful file change, under the caller's mutation lock."""
+    if not nid:
+        return {}
     try:
         state = organization.load_state(vault)
         last = state.get("last_node_locations")
@@ -113,7 +115,7 @@ def _inventory(idx):
             continue
         nid = idx.node(path).id
         if not nid:
-            raise ValueError(f"Missing node ID: {path.name}")
+            continue  # Nothing to track until repair. `doctor --vault` reports the missing field.
         locations[nid] = None
         if not _included(kind, path, profile):
             continue

@@ -126,7 +126,7 @@ def _runs(rows: list[dict], since: datetime | None, until: datetime) -> dict:
         items.append({'rid': row['rid'], 'manifest': row.get('manifest'), 'at': row['at'],
                       'invocation': _invocation(plan), 'work_context': plan.get('work_context'),
                       'engine_rev': plan.get('engine_rev'), 'selected': selected,
-                      **({'review_role': row['review_role']} if row.get('review_role') else {}),
+                      **{k: row[k] for k in ('review_role', 'abandoned') if row.get(k)},
                       'recorded_ok': row.get('ok'), 'state': row.get('state'),
                       'returncode': row.get('returncode'), 'error': row.get('error'),
                       'final_state': row.get('final_reviews', {}).get('state'), 'queues': queues,
