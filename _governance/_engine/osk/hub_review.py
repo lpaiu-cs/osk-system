@@ -355,17 +355,17 @@ def submit(vault: Vault, job: dict, before: dict, result: dict, *, model: str) -
         return None
 
 
-def postpone(vault: Vault, job: dict) -> None:
+def postpone(vault: Vault, job: dict, *, track: bool) -> None:
     with core.mutation_lock(vault):
         state = organization.load_state(vault)
         queue = state.get("review_queue", [])
         if job not in queue:
             return
-        # Keep the join to the last run after release. One-run jobs need no tracking.
+        # Only a run with recorded effort can start a multi-day review.
         reviews = state.setdefault("meta_context", {}).setdefault("reviews", {})
-        prior = reviews.setdefault(job["cluster_id"], {})
-        if prior.get("key") != job["key"]:
-            prior["key"] = job["key"]
+        cluster = job["cluster_id"]
+        if track and reviews.get(cluster, {}).get("key") != job["key"]:
+            reviews[cluster] = {"key": job["key"]}
         elif queue[-1] == job:
             return
         queue.remove(job)

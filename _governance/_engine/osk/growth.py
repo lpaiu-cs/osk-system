@@ -955,9 +955,8 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
             while data:
                 call_start = time.monotonic()
                 left = deadline - call_start
-                # A pending change survives overnight. Give a fresh batch its first turn,
-                # then avoid launching a confirmation unlikely to finish in the time left.
-                if calls and "pending" in data and left < max(FOLLOWUP_FLOOR, confirmation_seconds or 0):
+                # Only organization calls increment calls. Budget both confirmations and corrections.
+                if calls and left < max(FOLLOWUP_FLOOR, confirmation_seconds or 0):
                     budget_pause = True
                     break
                 if left <= 0:
@@ -1023,11 +1022,13 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                 # The launcher reports a deadline expiry separately from an abnormal exit.
                 status = "worker_fault"
         unfinished = status not in ("complete", "limited")
+        record_effort = bool(job and calls) and status not in ("limited", "fault", "unavailable")
         if job and unfinished and can_rotate:
             try:
-                hub_review.postpone(vault, job)
+                hub_review.postpone(vault, job, track=record_effort)
             except OSError:
                 status = "fault"
+                record_effort = False
         if status == "fault":
             error = "Could not persist a hub review"
     complete = status == "complete"
@@ -1038,7 +1039,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
               **({"seven_day": window} if window else {}),
               "progress": {"made": [key] if complete else [], "none": [key] if unfinished else []}}
     with core.mutation_lock(vault):
-        if job and calls and status not in ("limited", "fault", "unavailable"):
+        if record_effort:
             counts = hub_review.run_counts(organization.load_state(vault), key, reviewed)
             record["organization_effort"] = dict(counts, members=members, calls=calls, reads=reads,
                                                   seconds=round(time.monotonic() - started, 1),

@@ -1434,37 +1434,6 @@ class HubActivityTests(OrganizationCase):
             assert cleared['common']=='' and cleared['notebooks']=={root:''}
         """)
 
-    def test_meta_folds_previous_observations_into_the_first_full_rewrite(self):
-        self.case("""
-            from osk import hub_review
-            folder=home/'Build'
-            child=external(folder/'Build.md')
-            other=external(VAULT.root/VAULT.domain/'Science'/'Science.md')
-            observe()
-            day(2)
-            external(folder/'more.md')
-            observe()
-            s=state()
-            s['meta_context']=dict(common='general pattern',hubs={
-                root:dict(through='2026-09-01',outcome='skip',observation='earlier distribution'),
-                child:dict(through='2026-09-01',outcome='enqueue',observation='recent pattern'),
-                other:dict(through='2026-09-01',outcome='skip',observation='unrelated')},
-                reviews={root:dict(through='2026-09-01',observation='over-review')})
-            organization.save_state(VAULT,s)
-            day(9)
-            offer=activity.meta_input(VAULT)
-            assert offer['common']=='general pattern' and set(offer['notebooks'])=={root}
-            assert all(term in offer['notebooks'][root] for term in
-                       ('earlier distribution','recent pattern','over-review'))
-            assert 'unrelated' not in str(offer)
-            hub_review.apply_selection(VAULT,offer,dict(enqueue=[],skip=[],notebooks={root:'new synthesis'}))
-            new=activity.meta_input(VAULT)
-            assert new['common']=='' and new['notebooks']=={root:'new synthesis'}
-            hub_review.apply_selection(VAULT,new,dict(enqueue=[],skip=[]))
-            assert activity.meta_input(VAULT)['notebooks']=={root:''}
-            assert state()['meta_context']['hubs'][other]['observation']=='unrelated'
-        """)
-
     def test_meta_state_write_failure_restores_replaced_and_omitted_memos(self):
         self.case("""
             from unittest.mock import patch
@@ -1783,12 +1752,24 @@ a,b,c,d = [node(name)['id'] for name in ('Alpha','Beta','Gamma','Delta')]
 day(8)
 activity.select(VAULT,observe(),enqueue=[root],skip=[])
 job, = state()['review_queue']
+def run_daily(n, worker):
+    from osk import growth
+    day(n)
+    with patch.object(growth,'_launch',worker):
+        return growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                          daily={'day':activity.today().isoformat(),'kind':'light'},capture=False)
 def brief():
     return hub_review.brief(VAULT,job)
 def submit(before, **packet):
     return hub_review.submit(VAULT,job,before,packet,model='gpt-6-astra')
 def cluster_keep(view):
     return [dict(hub_id=view['hub_id'],reason='The remaining titles and branches answer distinct questions')]
+def finish_daily(vault,cmd,text,env,cwd,left,directory):
+    data=json.loads(text.splitlines()[-1])
+    assert not {'pending','rejected','proposal'} & data.keys()
+    packet={'keep':cluster_keep(data)}
+    (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
+    return None,0,None
 def confirm(result, **more):
     if not more:
         more['keep']=cluster_keep(result)
@@ -1843,15 +1824,28 @@ class HubChangeTests(OrganizationCase):
     def profile_case(self, code):
         self.case(PROFILE_CHANGE + textwrap.dedent(code))
 
+    def test_failed_launch_then_one_run_completion_leaves_no_idle_scans(self):
+        self.case("""
+            from osk import growth_ledger
+            def unavailable(vault,cmd,text,env,cwd,seconds,directory):
+                (directory/'stdout.txt').touch()
+                return 'cannot start',None,None
+            first=run_daily(8,unavailable)
+            assert first['state']=='unavailable' and 'organization_effort' not in first
+            assert state()['review_queue']==[job]
+            assert run_daily(9,finish_daily)['ok'] and not state()['review_queue']
+            day(10)
+            with (patch.object(graph,'Index',side_effect=AssertionError('idle inventory')),
+                  patch.object(growth_ledger,'ledger_records',side_effect=AssertionError('idle ledger scan'))):
+                assert not activity.meta_input(VAULT)
+        """)
+
     def test_no_standalone_meta_until_completion_then_use_observation_on_reselection(self):
         self.case("""
-            from osk import growth, growth_ledger
+            from osk import growth_ledger
             def run(n, *workers):
-                day(n)
                 calls=iter(workers)
-                with patch.object(growth,'_launch',lambda *args: next(calls)(*args)):
-                    return growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
-                                      daily={'day':activity.today().isoformat(),'kind':'light'},capture=False)
+                return run_daily(n,lambda *args: next(calls)(*args))
             def change(vault,cmd,text,env,cwd,timeout,directory):
                 data=json.loads(text.splitlines()[-1])
                 assert env[hub_review.ENV]==job['key'] and 'review_runs' not in data
@@ -1927,7 +1921,7 @@ class HubChangeTests(OrganizationCase):
             new,=state()['review_queue']
             assert new['key']!=job['key'] and not activity.meta_input(VAULT)
             assert 'PRIVATE_META' not in str(hub_review.brief(VAULT,new))
-            hub_review.postpone(VAULT,new)
+            hub_review.postpone(VAULT,new,track=True)
             assert (VAULT.root/'.osk'/'meta'/(root+'.md')).read_text(encoding='utf8')=='PRIVATE_META'
             assert not (VAULT.root/'.osk'/'meta'/'.metacontext.md').exists()
         """)
@@ -1948,7 +1942,7 @@ class HubChangeTests(OrganizationCase):
                              dict(kind='run',review_role='organization',manifest=ds,ok=i==89,
                                   progress={'made':[job['key']]} if i==89 else {'made':[],'none':[job['key']]},
                                   organization_effort=counts)])
-            hub_review.postpone(VAULT,job)
+            hub_review.postpone(VAULT,job,track=True)
             view=brief()
             submit(view,keep=cluster_keep(view))
             mem=VAULT.root/'.osk'/'meta'
@@ -2485,12 +2479,8 @@ class HubChangeTests(OrganizationCase):
                                 change=transfer('reassign',root,dest,nid))
                 (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
                 return None,0,None
-            def run(n):
-                day(n)
-                return growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
-                                  daily={'day':activity.today().isoformat(),'kind':'light'},capture=False)
-            with patch.object(growth,'time',SimpleNamespace(monotonic=lambda:elapsed)),patch.object(growth,'_launch',launch):
-                paused=run(8)
+            with patch.object(growth,'time',SimpleNamespace(monotonic=lambda:elapsed)):
+                paused=run_daily(8,launch)
             stats=paused['organization_effort']
             assert stats['budget_pause'] and not stats['timeout'] and stats['calls']==4 and stats['moved']==3
             assert stats['pending'] and not growth_ledger.run_failed(paused)
@@ -2505,9 +2495,36 @@ class HubChangeTests(OrganizationCase):
                 packet=dict(confirm=last['id'],assessment='confirmed',keep=cluster_keep(data))
                 (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
                 return None,0,None
-            with patch.object(growth,'_launch',finish):
-                assert run(9)['ok']
+            assert run_daily(9,finish)['ok']
             assert len(finished_changes())==4 and not state()['review_queue']
+        """)
+
+    def test_short_window_after_rejection_preserves_confirmation_and_skips_correction(self):
+        self.case("""
+            from osk import growth, growth_ledger
+            from types import SimpleNamespace
+            elapsed=0
+            def launch(vault,cmd,text,env,cwd,left,directory):
+                global elapsed
+                data=json.loads(text.splitlines()[-1])
+                assert 'rejected' not in data, ('unexpected correction',left)
+                if not elapsed:
+                    elapsed+=465
+                    packet={'change':split(root,branch('Build',a,b))}
+                else:
+                    elapsed+=95
+                    packet=dict(confirm=data['pending']['id'],assessment='confirmed',
+                                change=split(root,branch('Build',c)))
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
+                return None,0,None
+            with patch.object(growth,'time',SimpleNamespace(monotonic=lambda:elapsed)):
+                paused=run_daily(8,launch)
+            stats=paused['organization_effort']
+            assert stats['calls']==2 and stats['budget_pause'] and not stats['pending']
+            assert not stats['timeout'] and not growth_ledger.run_failed(paused)
+            assert state()['review_queue']==[job] and len(history())==1 and lookup(c).parent==home
+            assert run_daily(9,finish_daily)['ok'] and not state()['review_queue']
+            assert len(finished_changes())==1 and lookup(a).parent==lookup(b).parent==home/'Build'
         """)
 
     def test_first_change_leaves_too_little_time_for_even_one_followup(self):

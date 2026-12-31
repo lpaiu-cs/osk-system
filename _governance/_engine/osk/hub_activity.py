@@ -197,7 +197,7 @@ def initialize(vault: Vault) -> None:
 
 def _review_runs(vault, context, through):
     """Group only local assignments, including their last run after queue removal."""
-    tracked = {r["key"]: cid for cid, r in context.get("reviews", {}).items() if "key" in r}
+    tracked = {r["key"]: cid for cid, r in context.get("reviews", {}).items()}
     if not tracked:
         return []
     rows = growth_ledger.ledger_records(vault)
@@ -242,15 +242,6 @@ def _read_memo(path):
     return core.read_shared(path) if path.exists() else ""
 
 
-def _old_observations(context, roots, clusters):
-    """Offer earlier per-hub and per-review text until its first accepted rewrite."""
-    for group in ("reviews", "hubs"):
-        for hid, entry in context.get(group, {}).items():
-            cid = roots.get(hid)
-            if cid and cid in clusters and "observation" in entry:
-                yield cid, entry
-
-
 def _replace_memo(path, text):
     if text:
         nodefile.write_file(path, text.encode("utf-8"))
@@ -283,8 +274,7 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
         through = today() - timedelta(days=1)
         context = state.get("meta_context", {})
         # Active work can accompany selection, but never wake the reviewer on its own.
-        queued = _queued(state)
-        released = any("key" in r and cid not in queued for cid, r in context.get("reviews", {}).items())
+        released = context.get("reviews", {}).keys() - _queued(state)
         if not released and not any(_total_score(days, through) >= THRESHOLD
                                     for days in state.get("activity", {}).values()):
             return {}
@@ -327,10 +317,8 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
                        created=sum(n["created"] for n in counts), deleted=sum(n["deleted"] for n in counts),
                        children=children[hid], recent_count=len(titles), recent_titles=shown)
         clusters = dict.fromkeys(r["cluster_id"] for r in rows + reports)
-        common = _read_memo(_memo_path(vault, None)) or context.get("common", "")
+        common = _read_memo(_memo_path(vault, None))
         notebooks = {cid: _read_memo(_memo_path(vault, cid)) for cid in clusters}
-        for cid, entry in _old_observations(context, roots, notebooks):
-            notebooks[cid] = "\n".join(filter(None, (notebooks[cid], entry["observation"])))
         return {"candidates": rows, "common": common, "notebooks": notebooks,
                 **({"review_runs": reports} if reports else {})}
 
@@ -348,12 +336,8 @@ def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[
         state = organization.load_state(vault)
         context = state.setdefault("meta_context", {})
         roots = _reconcile(state, graph.Index(vault), today().isoformat())
-        if memos:
-            if any(roots.get(cid) != cid for cid in memos if cid is not None):
-                raise ValueError("Review is no longer in scope")
-            context.pop("common", None)
-            for _, entry in _old_observations(context, roots, memos):
-                del entry["observation"]
+        if memos and any(roots.get(cid) != cid for cid in memos if cid is not None):
+            raise ValueError("Review is no longer in scope")
         if set(decisions) & _queued(state):
             raise ValueError("Cluster already queued")
         days = state["activity"]
