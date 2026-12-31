@@ -304,10 +304,14 @@ device. The task runs at 09:00 local time and can use your subscription even
 with the app closed. Enter `off` or pass `--no-schedule` to skip it. Press
 Enter at the Git sync prompt to leave sync off.
 
-Setup reuses an existing unattended command. Only Claude Code can supply
-a new one automatically when selected. If no command is available, as on
-a fresh Codex-only install, setup connects the apps and explains what is
-missing. Additional devices, reinstalls and updates keep existing settings.
+Setup reuses an existing command. With both apps selected and available,
+the default is Codex alone. Choose `claude` for Claude Code alone or `auto`
+to let Claude cover Codex usage limits. The wizard asks for each new
+worker's model and reasoning effort. Press Enter to keep your current
+settings. Missing values default to GPT-6.2 Sol with high effort for Codex
+and Sonnet 5.6 with xhigh effort for Claude. Setup saves these choices in
+the daily command. If it cannot register a task, it explains why.
+Additional devices, reinstalls and updates keep existing settings.
 See [setup options](SETUP.md#설치-도구-setup) to enable daily review later.
 
 Background chat review has its own default on supported apps. Use

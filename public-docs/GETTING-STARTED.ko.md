@@ -278,8 +278,12 @@ python _governance/_engine/scripts/setup.py --harness codex-cli --interactive
 앱이 닫혀 있어도 구독 사용량을 쓸 수 있다. 건너뛰려면 `off`를 입력하거나
 설치 명령에 `--no-schedule`을 붙인다. Git 동기화 질문에서 Enter를 누르면 건너뛴다.
 
-기존 무인 실행 명령이 없으면 선택한 앱 중 Claude Code만 명령을 자동으로 만들 수 있다.
-Codex만 선택하는 등 실행 준비가 안 된 경우에는 앱 설치를 계속하고 미등록 사유를 알린다.
+기존 정기 실행 명령이 있으면 그대로 쓴다. 두 앱을 모두 선택했고 실행할 수 있다면
+기본은 Codex 단독이다. Claude Code만 쓰려면 `claude`, Codex 사용량 한도에 따라
+Claude로 전환하려면 `auto`를 고른다. 새 명령을 만들 때는 앱마다 모델과 추론 강도를 묻는다.
+Enter를 누르면 현재 사용자 설정을 쓰고, 빈 항목은 권장값으로 채운다.
+Codex는 GPT-6.2 Sol과 high, Claude Code는 Sonnet 5.6과 xhigh를 권장한다.
+선택한 값은 정기 실행 명령에 저장된다. 등록할 수 없으면 앱 설치를 계속하고 이유를 알린다.
 추가 기기 연결과 재설치, 갱신은 기존 선택을 유지한다. 나중에 정기 실행을 켜는 방법은
 [설치 도구](SETUP.md#설치-도구-setup)에 있다.
 

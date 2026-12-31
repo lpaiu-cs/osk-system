@@ -72,7 +72,12 @@ interpreter you installed in every command below (`py -3.12` on Windows,
 - **Daily review.** From v7.3.0, explain before installation that a new vault
   defaults to daily review at 09:00 local time on its first device. It can use
   the user's subscription even when the app is closed. It reviews pending chats
-  and can reorganize note folders. Name the worker and time, and offer
+  and can reorganize note folders. If both Codex and Claude Code are available,
+  ask which subscription to use. Offer Codex alone (default), Claude alone,
+  or Codex first with Claude as a fallback when usage limits intervene. Only
+  use both with the user's agreement. Ask which model and reasoning effort to
+  use for each new daily command. Show the user's settings and the recommendations
+  in step 4 together. Keep choices already made. Name the worker and time, and offer
   `--no-schedule` to skip registration. Keep Git sync a separate choice.
   Leave existing settings alone on other devices, reinstalls and upgrades.
   Sync shares results. Each device can review only the chat transcripts it holds.
@@ -164,13 +169,28 @@ up to nine turns. Choosing `--no-fork` disables that extra review. Periodic
 runs have their own setting. To skip both on a new vault, pass both
 `--no-fork` and `--no-schedule` to the preview and installation.
 
-From v7.3.0, omit `--schedule` for the default. Setup reuses this device's
-`.osk/growth-command.json` if present. Otherwise it can build a command only
-for Claude Code when selected and its CLI is available. If the selected apps
-cannot run unattended, explain what is missing and continue app setup. Do
-not add Claude Code to the user's chosen apps to obtain a worker. Use
-`--at HH:MM` for a different local time. Older installers require an explicit
-`--schedule` to register a task and do not recognize `--no-schedule`.
+From v7.3.0, omit `--schedule` for first-device defaults. Setup reuses this
+device's `.osk/growth-command.json` if present. For a new command it prefers
+Codex among selected apps with a CLI. If no worker is available, explain
+what is missing and continue app setup. Keep the user's app selection.
+
+For an explicit choice, use `--schedule codex`, `--schedule claude` or
+`--schedule auto`. The last option registers both subscriptions. It tries
+Codex first for each batch and can switch to Claude when Codex has exhausted
+its allowance, its limit cannot be read or weekly usage reaches 90%.
+Both providers rest at 90% weekly usage. Use `--at HH:MM` for a different time.
+
+| Worker | Recommended model and effort | Flags for that choice |
+| --- | --- | --- |
+| Codex | GPT-6.2 Sol, high | `--codex-review gpt-6.2-sol high` |
+| Claude Code | Sonnet 5.6, xhigh | `--claude-review claude-sonnet-5-6 xhigh` |
+
+Pass the chosen model ID and effort with the matching `--schedule` option.
+For `auto`, include each pair the user specifies. Omit a pair to use that
+app's settings at setup time, with the recommendation for missing values.
+Preview the resolved choices and use the same flags when applying. Existing
+command files are kept. Do not replace one to change providers or models.
+Earlier installers require explicit scheduling and lack these new choices.
 
 For an optional preview, run the command without `--apply`.
 

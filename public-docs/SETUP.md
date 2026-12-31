@@ -173,24 +173,29 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   마법사에서 Enter를 누르면 이 기본값을 쓰고, Git 동기화는 건너뛴다.
   - 최초 릴리스 기준선을 기록하고 이 기기에 사용 앱 목록이 없을 때만 기본 등록한다.
     추가 기기에는 기준선 커밋까지 동기화한 뒤 연결한다. 재설치나 갱신으로 기존 선택을 바꾸지 않는다.
-    기존 무인 명령이 없으면 선택한 앱 중 Claude Code로만 명령을 자동 구성한다.
+    기존 명령이 없으면 선택한 앱 중 CLI가 있는 Codex와 Claude Code를 확인한다.
+    둘 다 있으면 Codex 단독이 기본이다. 둘 다 쓰려면 사용량에 따른 전환을 선택한다.
     명령이나 운영체제의 작업 관리자를 사용할 수 없으면 앱 설치를 계속하고 미등록 사유를 알린다.
   - `--no-schedule` 또는 마법사의 `off`로 기본 등록을 건너뛴다. 이미 등록했다면
     `--uninstall --schedule --apply`로 해제한다. 어느 쪽도 대화별 백그라운드 검토와
     밀린 대화 한 건의 추가 검토 설정을 바꾸지 않는다.
-  - `--schedule <하네스>`(`--at HH:MM`, 기본 09:00) — 매일 한 번 도는 정기 실행(아래
-    'Scope에서 Domain으로 정기 재검토')을 명시적으로 등록한다. 시각은 기기 현지 시각이다.
-    명령 파일이 있으면 `--schedule`만으로 재사용한다. 명령 파일 `.osk/growth-command.json`이
-    없으면 그 하네스의 무인 명령을 만든다. 지금은 Claude만이다 — 내장 도구를 모두 끄고
-    (`--tools ""`) 이 vault의 MCP 서버만 붙인다(`--strict-mcp-config`). 설정의 허용 규칙이
-    있어도 파일·셸 도구로 MCP의 보호를 비껴가지 못한다. 그 서버의 도구는 묻지 않고 허용하고
-    나머지는 거절한다(`--permission-mode dontAsk`). 로그인은 claude.ai 구독만 쓴다 — 실행
-    때의 자격 확인은 아래 '정기 재검토'. Codex는 명령 파일을 직접 만든다. 있는 명령 파일은
-    덮지 않는다. 첫 설치 기본 등록은 선택한 앱에 Claude Code가 있을 때만 대체 실행을 구성한다.
-    직접 등록할 때 명령이 Codex이고 Claude CLI가 있으면, Codex가 소진인 날 대신 돌 Claude
-    워커 명령(`.osk/growth-command-claude.json`, 위와 같은 Claude 명령)도 만들어 함께 등록한다. Windows에서 CLI가 배치 파일(npm 설치의 `claude.cmd`)이면 cmd가 인자를 다시
-    읽는다 — vault 경로에 `&`·`^`·`%`·`!`가 있으면 인자가 바뀌므로 계획에서 멈춘다. 그때는
-    네이티브 CLI(`claude.exe`)를 쓴다. 정기 실행은 한 기기에만 둔다 — 결과는 대장으로 모든
+  - `--schedule codex` 또는 `--schedule claude`로 한 구독을 선택한다. `--schedule auto`는
+    두 명령을 등록해 매 묶음마다 Codex를 먼저 확인하고 사용량에 따라 Claude로 전환한다.
+    현지 시각은 `--at HH:MM`으로 정한다(기본 09:00).
+  - 새 명령을 만들 때 마법사가 모델과 추론 강도를 묻는다. 권장값을 명시하려면
+    `--schedule codex --codex-review gpt-6.2-sol high` 또는
+    `--schedule claude --claude-review claude-sonnet-5-6 xhigh`를 쓴다.
+    `--schedule auto`에는 두 앱의 옵션을 함께 줄 수 있다. 생략한 값은 설치 시점의
+    사용자 설정에서 가져오고, 거기에도 없으면 권장값을 쓴다. 검토 강도의 상한은 xhigh다.
+  - 기존 `.osk/growth-command.json`은 `--schedule`로 그대로 등록한다. 두 구독을
+    계속 쓰려면 `--schedule auto`로 `.osk/growth-command-claude.json`도 등록한다.
+    설치기는 기존 명령을 덮지 않는다. 지정한 앱이 다르거나 기존 명령에 새 모델을
+    지정하면 해당 파일을 확인하라고 알린다.
+  - Codex는 밀린 대화 검토와 같은 독립 실행 방식을 쓴다. 읽기 전용으로 시작하고 이
+    보관함의 MCP만 연결하며 다른 도구를 차단한다. Claude는 내장 도구를 끄고
+    이 보관함의 MCP만 연결한다. Windows에서 배치 파일이 검토 인자를 바꿀 수 있으면
+    네이티브 CLI(`codex.exe` 또는 `claude.exe`)를 쓴다.
+    정기 실행은 한 기기에만 둔다 — 결과는 대장으로 모든
     기기가 나눈다. 대화 원본은 기기마다 따로 있어, 다른 기기의 미검토 대화는 그 대화를
     나눈 기기에서 검토해야 한다. 짧은 대화나 이전 버전에서 검토가 꺼져 있던 대화가 여기에
     포함될 수 있다. 먼저 그 기기에서 `doctor --vault`로 대기 현황을 확인한다.
@@ -1602,7 +1607,7 @@ Stop fork에 남긴다. 이번 실행에서 생긴 Scope 노드는 다음 실행
   사라졌으면 실행기처럼 새 판을 따른다. 소진은 크레딧까지 바닥난 상태다 — 주간 창이 100%여도
   크레딧이 있으면 소진이 아니다. 조회에 실패하면 소진과 같이 다룬다. Codex가 소진이거나, 그날 한도에
   거절됐거나, 쉬는 중이면 Claude 워커(두 번째 `--command-file`, 주 명령이 Codex일 때
-  `setup --schedule`이 만드는 `.osk/growth-command-claude.json`)가 같은 묶음을 대신 돈다.
+  `setup --schedule auto`가 만드는 `.osk/growth-command-claude.json`)가 같은 묶음을 대신 돈다.
 - **사용률 0.9에서 쉰다.** 공급자별 예산은 두지 않는다(#306 D3). 대신 공급자의 주간 사용률이 0.9에
   닿으면 그 공급자는 쉰다 — 남은 몫은 사용자의 것이다. Codex는 위 조회의 주간 창(크레딧이 있어도 쉰다),
   Claude는 가장 최근 Claude 실행(정기 묶음·대화 검토 fork) 출력의 한도 알림에 실린 7일 사용률을 본다.
@@ -1673,8 +1678,8 @@ no_value·deferred, 정돈·퇴출 판정, 재검토 상신)은 시간 초과로
 하며, 이 인스턴스의 osk MCP에 연결돼 있어야 한다. 셸 문자열은 실행하지 않는다.
 우선 격리 mini-vault에서 실제 도구 호출을 확인한 뒤 인스턴스에 등록한다.
 
-구독 로그인만 쓰겠다고 밝힌 명령(Claude의 `--settings '{"forceLoginMethod":"claudeai"}'`,
-`setup --schedule claude`가 만드는 명령)은 fork와 같은 자격으로만 돈다. 실행기는 API 자격
+설치기가 만든 Codex와 Claude 명령은 구독 로그인만 쓴다. Codex는 ChatGPT 로그인과
+공급자, 도구 차단 훅을 확인한다. Claude는 `forceLoginMethod`를 `claudeai`로 고정한다. 실행기는 API 자격
 변수(`ANTHROPIC_API_KEY` 등)를 걷고, 모델을 부르기 전에 claude.ai 구독 로그인(`auth
 status`), 설정의 `apiKeyHelper`·API 환경 키, 공급자 전환 변수를 확인한다. 확인하지 못하면
 계획도 모델 호출도 없이 `unavailable`로 끝난다 — API 과금으로 대체하지 않는다.
@@ -1695,7 +1700,12 @@ Codex의 ChatGPT 구독 로그인으로 실행할 때는 `codex login status`가
 ]
 ```
 
-모델은 명령에 적는다(기본 예시: `--model gpt-6.2-sol`). `--model`이 빠지면 작업자에게 정확한
+설치기는 새 명령에 모델과 강도를 저장한다. Codex는 사용자 `config.toml`의 `model`과
+`model_reasoning_effort`, Claude는 `ANTHROPIC_MODEL`과 `CLAUDE_CODE_EFFORT_LEVEL`
+(셸 또는 `settings.json`의 `env`), 이어서 `model`과 `effortLevel`을 확인한다.
+이후 앱의 전역 설정을 바꿔도 저장된 명령은 유지된다.
+
+직접 명령을 만들 때도 모델을 적는다. `--model`이 빠지면 작업자에게 정확한
 `drafter` 모델명을 알려주지 못한다. 추론 강도는 따로 적지 않으면 전역 설정을 물려받는다 — Codex는
 `~/.codex/config.toml`의 `model_reasoning_effort`, Claude는 `CLAUDE_CODE_EFFORT_LEVEL`(셸이나
 `~/.claude/settings.json`의 `env`)이다. `low`는 `low`로 돈다. Claude의 `effortLevel`은 정기 실행 같은

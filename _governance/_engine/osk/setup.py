@@ -410,72 +410,81 @@ def _fork(vault: Vault, targets: list, uninstall: bool, enabled: bool | None = N
     return out
 
 
+RECOMMENDED = {"codex": ("gpt-6.2-sol", "high"), "claude": ("claude-sonnet-5-6", "xhigh")}
+
+
+def _review_defaults(name: str) -> tuple[str, str]:
+    """Read just the user's model and effort when creating a new daily command."""
+    model, effort = RECOMMENDED[name]
+    if name == "codex":
+        config = worker_preflight.codex_config(os.environ)
+        return config.get("model") or model, config.get("model_reasoning_effort") or effort
+    config = _read_json(adapters.get(name).home() / "settings.json")
+    env = config.get("env") or {}
+    if not isinstance(env, dict):
+        raise SetupError("Expected an env object in Claude settings.json")
+    return (os.getenv("ANTHROPIC_MODEL") or env.get("ANTHROPIC_MODEL") or config.get("model") or model,
+            os.getenv("CLAUDE_CODE_EFFORT_LEVEL") or env.get("CLAUDE_CODE_EFFORT_LEVEL")
+            or config.get("effortLevel") or effort)
+
+
+def _daily_command(vault: Vault, name: str, review) -> dict:
+    adapter = adapters.get(name)
+    cli = _native_cli(adapter)
+    if not cli:
+        raise SetupError(f"Could not find the {adapter.title} CLI — install it and run again")
+    model, effort = review or _review_defaults(name)
+    effort = base.cap_effort(effort)
+    if not worker_preflight.valid_source_model(model) or effort not in ("low", "medium", "high", "xhigh"):
+        raise SetupError(f"Choose a model ID and low, medium, high or xhigh with --{name}-review")
+    paths = (cli, venv_python(vault).as_posix(), _server(vault).as_posix(), vault.root.as_posix())
+    if name == "codex":
+        argv = worker_preflight.codex_standalone(*paths, model, effort)
+    else:
+        argv = [*adapter.growth_argv(*paths), "--model", model, "--effort", effort]
+    return {"action": "add", "argv": argv, "harness": name, "model": model, "effort": effort}
+
+
 def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bool, *,
-              allow_claude_fallback: bool = True) -> dict:
-    """정기 실행 — 에이전트 명령 파일(`.osk/growth-command.json`)과 운영체제의 매일 작업.
-    명령 파일이 이미 있으면 그대로 쓴다(사용자가 고친 명령일 수 있다). 없으면 고른
-    하네스가 내는 무인 명령을 만든다 — 어댑터가 내지 않으면 사용자가 만든다."""
+              reviews: dict | None = None) -> dict:
+    """Reuse existing files. Only an explicit auto choice registers both subscriptions."""
     file = vault.root / ".osk" / "growth-command.json"
     out: dict = {"command_file": str(file), "at": at}
     if uninstall:
         out["task"] = services.plan(vault, manager, "growth", None, True)
         return out
-    if file.is_file():
-        try:
-            argv = json.loads(file.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError) as e:
-            return {**out, "error": f"Could not read the command file — {e}"}
-        if not isinstance(argv, list) or not argv or not isinstance(argv[0], str):
-            return {**out, "error": f"Expected a command array in {file}"}
-        out["command"] = {"action": "keep", "argv": argv}
-    else:
-        if not harness:
-            return {**out, "error": "No daily command file and no Claude CLI selected for setup"}
-        adapter = adapters.get(harness)
-        cli = _native_cli(adapter)
-        if not cli:
-            return {**out, "error": f"Could not find the {adapter.title} CLI — install it and run again"}
-        argv = adapter.growth_argv(cli, venv_python(vault).as_posix(), _server(vault).as_posix(), vault.root.as_posix())
-        if not argv:
-            return {**out, "error": (f"setup does not create a scheduled run command for {adapter.title} — create the command "
-                                     "file yourself and run setup again (SETUP: 'Periodic re-review from Scope to Domain')")}
-        out["command"] = {"action": "add", "argv": argv, "harness": harness}
-    files = [file]
-    # Codex가 소진인 날은 Claude 워커가 대신 돈다(#175) — 그 명령도 공급자별 파일로 둔다. 주 명령이
-    # Codex일 때만이다: 사용자가 바꿔 둔 다른 실행기보다 Claude가 먼저 돌면 안 된다.
-    spare = vault.root / ".osk" / "growth-command-claude.json"
-    fallback = allow_claude_fallback and worker_usage.provider(argv) == "codex"
-    if fallback and spare.is_file():
-        files.append(spare)
-        out["claude_command"] = {"action": "keep", "file": str(spare)}
-    elif fallback:
-        claude = adapters.get("claude")
-        cli = _native_cli(claude)
-        if cli:
-            files.append(spare)
-            out["claude_command"] = {"action": "add", "file": str(spare), "argv": claude.growth_argv(
-                cli, venv_python(vault).as_posix(), _server(vault).as_posix(), vault.root.as_posix())}
+    workers = worker_usage.PROVIDERS if harness == "auto" else (harness,)
+    reviews = reviews or {}
+    files = []
     notes = []
-    for path in list(files):
+    for index, name in enumerate(workers):
+        path = file.with_name("growth-command-claude.json") if index else file
         try:
-            each = (argv if path == file else out["claude_command"].get("argv")
-                    or json.loads(path.read_text(encoding="utf-8-sig")))
-            checked = worker_process.check_command(vault, each)
-            if checked["ok"] and isinstance(manager, services.Launchd) and not os.path.dirname(each[0]):
-                scheduled = shutil.which(each[0], path=services.LAUNCHD_PATH)
-                if scheduled != checked["executable"]:
-                    checked = {"ok": False, "violations": [
-                        f"launchd cannot find the same {each[0]} on its PATH. Use an absolute executable path in {path}."]}
-        except (OSError, ValueError) as e:
-            checked = {"ok": False, "violations": [str(e)]}
-        if checked["ok"]:
-            continue
-        if path == file:
-            return {**out, "error": "Cannot use the command — " + "; ".join(checked["violations"])}
-        # 대신 돌 워커가 없으면 소진일에 쉴 뿐이다 — 정기 실행 자체는 막지 않는다.
-        files.remove(path)
-        out.pop("claude_command")
-        notes.append("Claude fallback unavailable when Codex quota is exhausted. Registering without it — " + "; ".join(checked["violations"]))
+            if path.is_file():
+                if name in reviews:
+                    raise SetupError(f"Keep or edit the existing command in {path} before choosing a new model.")
+                argv = json.loads(path.read_text(encoding="utf-8-sig"))
+                command = {"action": "keep"}
+            else:
+                if not name:
+                    raise SetupError("No daily command file or selected Codex or Claude CLI available")
+                command = _daily_command(vault, name, reviews.get(name))
+                argv = command["argv"]
+            checked = worker_process.check_command(vault, argv)
+            if not checked["ok"]:
+                raise SetupError("Cannot use the command — " + "; ".join(checked["violations"]))
+            if name and worker_usage.provider(argv) != name:
+                raise SetupError(f"Expected {name} in {path}. Review the existing command or reuse it with --schedule.")
+            if isinstance(manager, services.Launchd) and not os.path.dirname(argv[0]):
+                if shutil.which(argv[0], path=services.LAUNCHD_PATH) != checked["executable"]:
+                    raise SetupError(f"launchd cannot find the same {argv[0]} on its PATH. Use an absolute path in {path}.")
+        except (OSError, ValueError, SetupError) as e:
+            return {**out, "error": str(e)}
+        files.append(path)
+        if index:
+            out["claude_command"] = {**command, "file": str(path)}
+        else:
+            out["command"] = {**command, "argv": argv}
     out["command_files"] = [str(f) for f in files]
     out["task"] = services.plan(vault, manager, "growth", services.job(vault, "growth", command_files=files, at=at), False)
     if out["task"].get("action") == "add" and growth_ledger.daily_status(vault)["ran"]:
@@ -679,16 +688,18 @@ def _extras_human(vault: Vault, extras: dict) -> list[str]:
     s = extras.get("schedule") or {}
     if reason := s.get("skipped"):
         steps.append(f"Daily review not registered — {reason}. To enable later, use setup.py with the selected "
-                     "apps and --schedule claude --apply, or prepare .osk/growth-command.json and use --schedule --apply.")
+                     "apps and --schedule codex or --schedule claude, then --apply.")
     elif s.get("command") and not s.get("error"):
         argv = s["command"]["argv"]
         worker = worker_usage.provider(argv) or argv[0]
         steps.append(f"Daily review with {worker} at {s['at']} local time. Skip on first install with "
                      "--no-schedule. Remove later with setup.py --uninstall --schedule --apply.")
-    if s.get("command", {}).get("harness"):
-        adapter = adapters.get(s["command"]["harness"])
-        steps.append(f"Scheduled runs use your {adapter.title} subscription — sign in with `"
-                     f"{s['command']['argv'][0]} {adapter.login}`")
+    for part in ("command", "claude_command"):
+        command = s.get(part, {})
+        if command.get("harness"):
+            adapter = adapters.get(command["harness"])
+            steps.append(f"Daily review uses your {adapter.title} subscription ({command['model']}, "
+                         f"{command['effort']}) — sign in with `{command['argv'][0]} {adapter.login}`")
     if s.get("task", {}).get("action") in ("add", "replace"):
         steps.append("Manually trigger the scheduled run once to check the result: `" + core.shell_join(
             [str(venv_python(vault)), str(services.script(vault, "growth")), "--command-file", s["command_file"],
@@ -733,7 +744,7 @@ def _extras_errors(extras: dict) -> list[str]:
 
 def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *, fork: bool | None = None,
          schedule: str | None = None, no_schedule: bool = False, at: str = AT, sync: bool = False,
-         edition: str | None = None) -> dict:
+         edition: str | None = None, reviews: dict | None = None) -> dict:
     """계획 — 호스트의 MCP·훅, 기준선, 백그라운드 검토와 선택 기능. 해제에서 기능을
     고르면 그 기능만 걷는다. 아무것도 고르지 않으면 이 vault의 osk 등록을 다 걷는다 —
     `--harness`로 호스트를 고른 해제는 그 호스트의 것(fork 설정 포함)만이다."""
@@ -771,14 +782,19 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
     first = bool(items) and before is None and (baseline or {}).get("state") == "record"
     automatic = first and not no_schedule and schedule is None
     manager = services.backend(vault) if schedule is not None or sync or system or automatic else None
-    if not uninstall and (automatic or schedule is not None) and not services.SCHEDULE_TIME.fullmatch(at):
+    if reviews and (uninstall or not set(reviews) <= set(worker_usage.PROVIDERS if schedule == "auto" else [schedule])):
+        errors.append("Review settings require a matching --schedule codex, claude or auto.")
+    elif not uninstall and (automatic or schedule is not None) and not services.SCHEDULE_TIME.fullmatch(at):
         errors.append(f"Time must be in 24-hour format HH:MM — {at!r}")
     elif schedule is not None or system:
-        extras["schedule"] = _schedule(vault, manager, schedule or None, at, uninstall)
+        extras["schedule"] = _schedule(vault, manager, schedule or None, at, uninstall, reviews=reviews)
     elif automatic:
-        # An unattended default must not enlist an unselected app, even as a fallback.
-        claude = any(a.name == "claude" for a in targets)
-        daily = _schedule(vault, manager, "claude" if claude else None, at, False, allow_claude_fallback=claude)
+        # Only selected apps may supply a new command. Do not enlist a second subscription by default.
+        selected = {a.name for a in targets}
+        name = next((n for n in worker_usage.PROVIDERS if n in selected and _native_cli(adapters.get(n))), None)
+        if (vault.root / ".osk" / "growth-command.json").is_file():
+            name = None
+        daily = _schedule(vault, manager, name, at, False)
         reason = daily.get("error") or daily.get("task", {}).get("error")
         extras["schedule"] = {"skipped": reason} if reason else daily
     elif first:
@@ -1316,7 +1332,7 @@ def _hooks_only(vault: Vault, adapter, apply: bool) -> tuple[dict, int]:
 def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: list[str] | None = None,
         fork: bool | None = None, schedule: str | None = None, no_schedule: bool = False, at: str = AT,
         sync: bool = False, hooks_only: bool = False, sync_targets: str | None = None,
-        edition: str | None = None) -> tuple[dict, int]:
+        edition: str | None = None, reviews: dict | None = None) -> tuple[dict, int]:
     """(보고, 종료코드). 계획은 0, 해제 확인 요청은 2, 적용 실패는 1."""
     if no_schedule and (uninstall or hooks_only or schedule is not None):
         return {"ok": False, "applied": False, "errors": ["--no-schedule is for regular installation only."]}, 1
@@ -1325,12 +1341,12 @@ def run(vault: Vault, *, apply: bool = False, uninstall: bool = False, only: lis
     if edition is not None and (edition not in EDITIONS or uninstall or hooks_only):
         return {"ok": False, "applied": False, "errors": ["--edition is for regular setup only."]}, 1
     if hooks_only:
-        if not only or len(only) != 1 or uninstall or fork is not None or schedule is not None or sync or at != AT:
+        if not only or len(only) != 1 or uninstall or fork is not None or schedule is not None or reviews or sync or at != AT:
             return {"ok": False, "applied": False,
                     "errors": ["Use --hooks-only with exactly one --harness HOST and optionally --apply."]}, 1
         return _hooks_only(vault, adapters.get(app_selection.host(only[0])), apply)
     p = plan(vault, only, uninstall, fork=fork, schedule=schedule, no_schedule=no_schedule,
-             at=at, sync=sync, edition=edition)
+             at=at, sync=sync, edition=edition, reviews=reviews)
     if not apply:
         return report(p), 0
     if not p["ok"]:
@@ -1450,19 +1466,36 @@ def _interactive(vault: Vault, uninstall: bool, only: list[str] | None, choices:
         sys.exit("Aborted — --interactive requires an interactive terminal. Review the plan without --apply.")
     if not uninstall and not only:
         only = _pick_hosts()
-    if not uninstall and choices["schedule"] is None and not choices["sync"]:
-        yes = lambda q: input(q).strip().lower() == "y"
+    if not uninstall and choices["schedule"] is None:
         if not choices["no_schedule"]:
-            pick = input("Daily review: Enter for default (on for a new vault, unchanged otherwise), "
-                         "off to skip, or a harness (claude or codex): ").strip().lower()
+            pick = input("Daily review: Enter for default (new vault: Codex first, otherwise unchanged), "
+                         "codex, claude, auto (Codex then Claude by quota), or off: ").strip().lower()
             if pick == "off":
                 choices["no_schedule"] = True
-            elif pick in adapters.fork_names():
+            elif pick in (*worker_usage.PROVIDERS, "auto"):
                 choices["schedule"] = pick
             elif pick:
                 sys.exit("Choose a listed harness, off, or Enter for the default.")
-        choices["sync"] = yes("Register the Git sync daemon? origin must be a private repository [y/N] ")
+        if not choices["sync"]:
+            choices["sync"] = input("Register the Git sync daemon? origin must be a private repository [y/N] ").strip().lower() == "y"
     p = plan(vault, only, uninstall, **choices)
+    daily = p.get("schedule", {})
+    if p["ok"] and not uninstall:
+        reviews = dict(choices["reviews"])
+        for key in ("command", "claude_command"):
+            command = daily.get(key, {})
+            name = command.get("harness")
+            if not name or name in reviews:
+                continue
+            print(f"{name} daily review — recommended {' '.join(RECOMMENDED[name])}. Enter keeps the shown values.")
+            model = input(f"Model [{command['model']}]: ").strip() or command["model"]
+            effort = input(f"Effort [{command['effort']}]: ").strip().lower() or command["effort"]
+            if (model, effort) != (command["model"], command["effort"]):
+                reviews[name] = (model, effort)
+        if reviews != choices["reviews"]:
+            choices["reviews"] = reviews
+            choices["schedule"] = choices["schedule"] or daily["command"]["harness"]
+            p = plan(vault, only, uninstall, **choices)
     print(text(report(p)))
     if not p["ok"] or not p["changes"]:
         print(_unchanged(p) if p["ok"] else "The plan contains errors and will not be applied.")
@@ -1501,7 +1534,10 @@ def main(argv: list[str] | None = None) -> int:
                             help="Disable background review and use in-session review instead.")
     daily = ap.add_mutually_exclusive_group()
     daily.add_argument("--schedule", nargs="?", const="", metavar="HARNESS",
-                       help="Register daily review with an existing command or create one for Claude.")
+                       help="Reuse a command, or select codex, claude or auto (Codex then Claude by quota).")
+    for name in worker_usage.PROVIDERS:
+        ap.add_argument(f"--{name}-review", nargs=2, metavar=("MODEL", "EFFORT"),
+                        help=f"Select the model and effort for a new {name} daily command.")
     daily.add_argument("--no-schedule", action="store_true",
                        help="Skip the new vault's default daily review registration. Keep existing tasks.")
     ap.add_argument("--at", help=f"Scheduled run time (24-hour HH:MM, default: {AT})")
@@ -1525,11 +1561,12 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--hooks-only cannot be combined with --interactive or --at")
     if a.uninstall and a.fork is False:
         ap.error("--uninstall and --no-fork cannot be used together")
-    if a.schedule and a.schedule not in adapters.fork_names():
-        ap.error(f"--schedule must be one of {', '.join(adapters.fork_names())}")
+    if a.schedule and a.schedule not in (*worker_usage.PROVIDERS, "auto"):
+        ap.error("--schedule must be codex, claude or auto")
     if a.no_schedule and (a.uninstall or a.hooks_only):
         ap.error("--no-schedule is for regular installation only")
-    choices = {"fork": a.fork, "schedule": a.schedule, "no_schedule": a.no_schedule,
+    reviews = {n: pair for n in worker_usage.PROVIDERS if (pair := getattr(a, n + "_review"))}
+    choices = {"fork": a.fork, "schedule": a.schedule, "no_schedule": a.no_schedule, "reviews": reviews,
                "at": AT if a.at is None else a.at, "sync": a.sync}
     if a.interactive:
         if a.apply:
