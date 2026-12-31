@@ -76,6 +76,12 @@ def _append_hub_link(body: str, title: str) -> str:
     return f"{head}\n\n{link}\n\n{tail}\n" if head else f"{link}\n\n{tail}\n"
 
 
+def add_hub_links(body: str, titles: list[str]) -> str:
+    for title in titles:
+        body = _append_hub_link(body, title)
+    return body
+
+
 def _lead_hub_link(body: str, title: str) -> str:
     """Put the note the user reads above the first list or section, below the hub's introduction."""
     span = rechecks.evidence_span(body, rechecks.MIGRATION_HEADS)
@@ -353,6 +359,14 @@ def _collect_create_validation(
         primary = primary or msg
         errs.append(msg)
     return dest, dest_dir, check_path, kind, meta, synced_body, date_adjusted, obs_norm, data, list(dict.fromkeys(errs)), primary
+
+
+def check_new_hub(idx, title, summary, body, drafter, space, _identity):
+    """Validate all split branches before writing the first one."""
+    *_, errors, primary = _collect_create_validation(
+        idx.vault, title, summary, body, drafter, None, space, None, None, idx, _identity=_identity)
+    if errors:
+        raise WriteError(primary or errors[0], errors)
 
 
 def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:

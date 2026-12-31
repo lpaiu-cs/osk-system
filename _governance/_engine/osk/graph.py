@@ -478,6 +478,8 @@ class Index:
         lst = self._by_name.setdefault(nfc(path.stem), [])
         if all(p != path for p, _k in lst):
             lst.append((path, kind))
+            self._entries.append((path, kind))
+            self.invalidate(path)  # parse_all also builds the ID and subtree indexes from _entries.
 
     def _retarget_stems(self, src: Path, dst: Path, kind: tuple) -> None:
         old_stem, new_stem = src.stem, dst.stem

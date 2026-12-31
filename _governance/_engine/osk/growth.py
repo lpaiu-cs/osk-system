@@ -930,7 +930,7 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
 
 
 def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=None):
-    """Run one private session. The shared ledger receives only accounting and the work key."""
+    """Run a private assignment. The shared ledger receives only accounting and the work key."""
     meta = job is None
     key = hub_review.META if meta else job["key"]
     command = adapters.claude.private_argv(adapters.codex.private_argv(command), tools=not meta)
@@ -939,37 +939,61 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
     env[hub_review.ENV] = key
     for name in (person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV):
         env.pop(name, None)
-    complete = limited = False
+    status = "incomplete"
+    attempted = False
+    deadline = time.monotonic() + timeout
+    usage = window = error = code = cleanup = None
     with tempfile.TemporaryDirectory(prefix="osk-hub-") as tmp:
         directory = Path(tmp)
         output = directory / "stdout.txt"
-        error, code, cleanup = _launch(vault, command, hub_review.prompt(data, meta=meta),
-                                       env, directory if cwd is None else cwd, timeout, directory)
-        usage = worker_usage.usage(output, command, cold_first=True)
-        window = worker_usage.weekly_window(output)
-        if code == 0 and not error:
-            try:
+        try:
+            if job:
+                data = hub_review.brief(vault, job)
+            while data:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    error = "Hub review deadline expired"
+                    break
+                error, code, cleanup = _launch(vault, command, hub_review.prompt(data, meta=meta),
+                                               env, directory if cwd is None else cwd, left, directory)
+                usage = (worker_usage.with_followup(usage, output, command) if usage is not None else
+                         worker_usage.usage(output, command, cold_first=True))
+                window = worker_usage.weekly_window(output) or window
+                if code != 0 or error or cleanup:
+                    if code is None or cleanup:
+                        status = "unavailable"
+                    break
                 packet = growth_reviews.hub_packet(output, meta=meta)
+                attempted = True
                 if meta:
                     hub_review.apply_selection(vault, data, packet)
-                    complete = True
-                elif packet != {"defer": True}:
-                    model = worker_usage.review_model(output, command)
-                    hub_review.finish(vault, job, packet, model=model)
-                    complete = True
-            except ValueError:
-                # Parser errors can quote the private answer. Do not copy them to shared logs.
-                error = "Invalid or stale review result"
-        if not complete:
-            limited = worker_usage.limited(vault, output, command)
-            if job and not limited:
-                hub_review.postpone(vault, job)
+                    status = "complete"
+                    break
+                if packet == {"defer": True}:
+                    break
+                data = hub_review.submit(vault, job, data, packet, model=worker_usage.review_model(output, command))
+                if data is None:
+                    status = "complete"
+        except ValueError:
+            # Parser errors can quote the private answer. Do not copy them to shared logs.
+            error = "Invalid or stale review result"
+        except OSError:
+            status = "unavailable"
+            error = "Could not persist a hub review"
+        # A denial before any answer is free. A follow-up already used this assignment.
+        if (status == "incomplete" and not attempted and output.exists()
+                and worker_usage.limited(vault, output, command)):
+            status = "limited"
+        unfinished = status not in ("complete", "limited")
+        if job and unfinished:
+            hub_review.postpone(vault, job)
+    complete = status == "complete"
     record = {"kind": "run", "manifest": manifest["rid"], "review_role": "meta" if meta else "organization",
-              "ok": complete, "state": "complete" if complete else "limited" if limited else "incomplete",
+              "ok": complete, "state": status,
               "provider": worker_usage.provider(command), "usage": usage, "returncode": code,
               "error": error, "cleanup_error": cleanup, "selected": 1,
               **({"seven_day": window} if window else {}),
-              "progress": {"made": [key] if complete else [], "none": [] if complete or limited else [key]}}
+              "progress": {"made": [key] if complete else [], "none": [key] if unfinished else []}}
     with core.mutation_lock(vault):
         core.ledger_append(growth_ledger.ledger_path(vault), record)
     return record
@@ -1105,8 +1129,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 if not hub_job:
                     organization.record_attempts(vault, planned["organization_jobs"])
             if hub_job:
-                return _hub_batch(vault, command, worker_env, cwd, timeout, manifest,
-                                  hub_review.brief(vault, hub_job), job=hub_job)
+                return _hub_batch(vault, command, worker_env, cwd, timeout, manifest, None, job=hub_job)
             if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             planned["manifest"] = manifest["rid"]

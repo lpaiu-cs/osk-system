@@ -279,9 +279,9 @@ def _after_batch(kind: str, result: dict, done: dict, exclude: set, streak: dict
     exclude.update(_excluded_today(result))
     if growth_ledger.run_failed(result):
         errors.append({"manifest": result["manifest"], "state": result.get("state"), "error": result.get("error")})
-        # A private worker owns just this selection or cluster. A bad answer or timeout
-        # cannot invalidate the other light jobs. Startup and cleanup failures still stop us.
-        if result.get("review_role") and result.get("returncode") is not None and not result.get("cleanup_error"):
+        # A stale assignment can fail before launch, a disk write after a successful exit.
+        # Only failures local to this selection or cluster let the light queue continue.
+        if result.get("review_role") and result.get("state") == "incomplete":
             return None
         return "worker_fault"
     if result["progress"]["made"]:

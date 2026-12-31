@@ -617,6 +617,44 @@ def _cluster_inside(idx, sdir: Path) -> list[tuple[Path, tuple]]:
     return inside
 
 
+def _relocate_directory(vault, idx, inside, sdir, target_dir):
+    for p, _k in inside:
+        approvals.record_move(vault, idx.node(p).id, p, target_dir / p.relative_to(sdir))
+    os.replace(sdir, target_dir)
+    for p, k in inside:
+        idx.retarget(p, target_dir / p.relative_to(sdir), k)
+
+
+def check_review_move(idx, src: Path, dest: Path, *, demote=False) -> Path:
+    """Validate a direct member move, including into a not-yet-created split branch."""
+    vault = idx.vault
+    if src.relative_to(vault.root).parts[:2] != dest.relative_to(vault.root).parts[:2]:
+        raise WriteError("A review cannot cross clusters")
+    if set(approvals.containing_regions(vault, src)) != set(approvals.containing_regions(vault, dest / src.name)):
+        raise WriteError("Review move crosses a protected boundary")
+    if not placement.is_hub(src):
+        return _plan_move(vault, src.stem, dest, posix_rel(dest, vault.root), idx)[1]
+    folder = _check_cluster_source(vault, src)
+    if dest.is_relative_to(folder):
+        raise WriteError("Cannot move a hub into its own subtree")
+    if demote:
+        if name_collision(dest, src.stem):
+            raise WriteError("Retired hub name already occupied")
+        return dest / src.name
+    _cluster_inside(idx, folder)
+    if name_collision(dest, folder.name, suffix=None) or (dest / folder.name).exists():
+        raise WriteError("Cluster destination already occupied")
+    return dest / folder.name / src.name
+
+
+def review_move_locked(idx, src: Path, target: Path) -> None:
+    """The enclosing decision journals all direct moves and edits both sides of the index."""
+    if placement.is_hub(src) and placement.is_hub(target):
+        _relocate_directory(idx.vault, idx, _cluster_inside(idx, src.parent), src.parent, target.parent)
+    else:
+        _apply_move(idx.vault, src, target, idx.node(src), idx)
+
+
 def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
                  new_name: str | None = None, *, _seen: dict | None = None, _pre_check=None) -> dict:
     """하위 군집을 폴더째 이동하거나 개명한다(둘 중 하나 이상 필수, 동시 수행 허용).
@@ -656,11 +694,7 @@ def move_cluster(vault: Vault, name: str, dest_parent: str | None = None,
                 vault, idx, src, hub_node, sdir, ddir, target_dir, inside, moving_parent,
                 case_only_dir, case_only_hub, dup_rem, _seen)
         old_hub_real, old_hub_rel = Path(os.path.realpath(src)), posix_rel(src, vault.root)
-        for p, _k in inside:
-            approvals.record_move(vault, idx.node(p).id, p, target_dir / p.relative_to(sdir))
-        os.replace(sdir, target_dir)
-        for p, k in inside:
-            idx.retarget(p, target_dir / p.relative_to(sdir), k)
+        _relocate_directory(vault, idx, inside, sdir, target_dir)
         settled = hub_wiring.settle_hub_links(
             vault, {sdir.parent}, ddir, {sdir.name},
             {sdir.name: (old_hub_real, old_hub_rel)}, idx, seen=_seen)
@@ -690,15 +724,43 @@ def _references_to(vault: Vault, path: Path, idx) -> tuple[list[Path], list[str]
     return sorted(inbound, key=lambda p: p.stem), memory
 
 
-def _to_trash(vault: Vault, path: Path) -> Path:
+def review_archive(idx, path: Path, parent: Path) -> Path:
+    """Only a pure table of contents whose last listing is being removed may be archived."""
+    vault, nid = idx.vault, idx.node(path).id
+    _check_cluster_source(vault, path)
+    _check_pending_distillations(vault, {nid}, idx, "hub retirement")
+    inbound, memory = _references_to(vault, path, idx)
+    parent_edge = parent in inbound and any(
+        relation != "Link" and (hit := idx.locate(ref.split("#", 1)[0].strip())) and hit[0] == path
+        for relation, ref in idx.node(parent).references())
+    if (any(p != parent for p in inbound) or parent_edge or memory
+            or any(e["status"] == "active" for e in provenance.index_events(provenance.read_rows(vault)).get(nid, []))):
+        raise WriteError("Retain the referenced hub as an ordinary note")
+    target = vault.root / TRASH / nid / path.name
+    if canon_rel(vault.root, posix_rel(target, vault.root)) is None or target.exists():
+        raise WriteError("Cannot reserve a recoverable archive location")
+    return target
+
+
+def archive_hub_locked(vault, path, target):
+    nid = contract.parse(path).id
+    with organization.forget_node(vault, nid):
+        distillation_store.close_target(vault, nid)
+        _to_trash(vault, path, target=target)
+
+
+def _to_trash(vault: Vault, path: Path, *, target: Path | None = None) -> Path:
     """노드를 vault의 휴지통으로 옮긴다. 되돌리려면 그 파일을 도로 옮긴다. 휴지통은 스스로를 git에서 뺀다 —
     `.gitignore`를 고쳐 쓴 vault에서도 삭제한 글이 동기화에 실리지 않는다."""
     folder = vault.root / TRASH
     folder.mkdir(parents=True, exist_ok=True)
     (folder / ".gitignore").write_text("*\n", encoding="utf-8")
-    target, n = folder / path.name, 2
-    while target.exists():
-        target, n = folder / f"{path.stem} ({n}){path.suffix}", n + 1
+    if target is None:
+        target, n = folder / path.name, 2
+        while target.exists():
+            target, n = folder / f"{path.stem} ({n}){path.suffix}", n + 1
+    else:
+        target.parent.mkdir(exist_ok=True)
     os.replace(path, target)
     return target
 

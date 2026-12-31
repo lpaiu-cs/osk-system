@@ -40,7 +40,7 @@ LAYERS = {
             "osk.update_state", "osk.update_source", "osk.update_txn",
             "osk.native_cli", "osk.native_io", "osk.harness", "osk.harness.base", "osk.harness.runs", "osk.harness.activation", "osk.harness.claude",
             "osk.harness.codex", "osk.harness.kiro", "osk.harness.antigravity", "osk.harness.opencode", "osk.opencode_store"],
-    SERVICE: ["osk.write", "osk.node_checks", "osk.hub_wiring", "osk.node_moves", "osk.cases", "osk.search", "osk.authority", "osk.organization", "osk.hub_activity", "osk.hub_review", "osk.distillation", "osk.provenance_query",
+    SERVICE: ["osk.write", "osk.node_checks", "osk.hub_wiring", "osk.node_moves", "osk.cases", "osk.search", "osk.authority", "osk.organization", "osk.hub_activity", "osk.hub_review", "osk.hub_changes", "osk.distillation", "osk.provenance_query",
               "osk.validate", "osk.conversation_capture", "osk.conversation_review", "osk.conversation_cite", "osk.review_feedback", "osk.person_setup", "osk.person_synthesis",
               "osk.integration", "osk.growth_plan", "osk.growth_reviews", "osk.growth", "osk.growth_daily", "osk.growth_status",
               "osk.review_recovery",
