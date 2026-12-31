@@ -481,6 +481,7 @@ class WorkerCases:
             assert claude.subscription_only(argv), argv
             for settings in (argv[argv.index('--settings') + 1], worker_preflight.CLAUDE_FORK_SETTINGS):
                 assert json.loads(settings)['maxEffortLevel'] == 'xhigh', settings
+                assert json.loads(settings)['ultracode'] is False, settings
             # A command saved by an older setup gets the cap when it runs. Settings the user wrote do not change.
             def launched(settings):
                 saved = [settings if flag == '--settings' else arg for flag, arg in zip(['', *argv], argv)]
@@ -488,6 +489,7 @@ class WorkerCases:
                     growth.run(VAULT, saved, worker_env={}, capture=False)
                 return check.call_args.args[1], saved
             assert launched('{"forceLoginMethod":"claudeai"}')[0] == argv
+            assert launched('{"forceLoginMethod":"claudeai","maxEffortLevel":"xhigh"}')[0] == argv
             for own in ('{"forceLoginMethod":"claudeai","maxEffortLevel":"medium"}', 'my-settings.json'):
                 command, saved = launched(own)
                 assert command == saved and own in command, command

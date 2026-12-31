@@ -1721,6 +1721,9 @@ Codex의 ChatGPT 구독 로그인으로 실행할 때는 `codex login status`가
 - **Claude.** 명령의 `--settings`에 든 `"maxEffortLevel":"xhigh"`를 Claude Code가 적용한다(2.1.267부터).
   `CLAUDE_CODE_EFFORT_LEVEL=max`도 이 상한을 넘지 못한다. 예전 `setup`이 저장한 명령에는 실행할 때
   엔진이 이 값을 넣는다. `--settings`를 직접 고쳐 쓴다면 `maxEffortLevel`도 함께 적는다.
+  Ultracode는 추론 강도와 독립적이다. OSK가 구성한 대화 검토 포크와 밀린 대화 추가 검토,
+  정기 실행은 `"ultracode":false`로 시작한다. 원 대화와 사용자 설정 파일은 그대로 둔다.
+  정기 실행 모델에 붙은 `[1m]`도 유지한다. 직접 작성한 별도 설정에는 이 옵션을 직접 지정한다.
 
 `exec`의 승인 정책은 `-c approval_policy=...`로 전달한다. 상위 명령의
 `-a on-request`만 붙이면 실제 실행은 `never`로 남아 `cite_round`·`read_cited`를 거절할 수 있다.

@@ -1428,8 +1428,11 @@ baseline()
 plan = S.plan(VAULT, schedule='auto')['schedule']
 assert len(plan['command_files']) == 2 and not Fake.rows
 assert plan['claude_command']['argv'][-4:] == ['--model','claude-sonnet-5-6','--effort','xhigh']
-(claude_home/'settings.json').write_text('{"model":"sonnet","effortLevel":"low"}', encoding='utf-8')
-assert S.plan(VAULT, schedule='claude')['schedule']['command']['argv'][-4:] == ['--model','sonnet','--effort','low']
+(claude_home/'settings.json').write_text('{"model":"sonnet[1m]","effortLevel":"low","ultracode":true}', encoding='utf-8')
+argv = S.plan(VAULT, schedule='claude')['schedule']['command']['argv']
+assert argv[-4:] == ['--model','sonnet[1m]','--effort','low']
+assert json.loads(argv[argv.index('--settings')+1])['ultracode'] is False
+assert read(claude_home/'settings.json')['ultracode'] is True
 assert not S.plan(VAULT, schedule='claude', reviews={'codex':('other','low')})['ok']
 assert not S.plan(VAULT, schedule='codex', reviews={'codex':('other','bad')})['ok']
 assert S.main(['--apply','--schedule','auto','--codex-review','mine','medium',
@@ -1914,7 +1917,7 @@ assert code == 0 and rep['schedule']['command']['action'] == 'add' and not Fake.
 assert argv[1] == '-p' and argv[argv.index('--permission-mode') + 1] == 'dontAsk', argv
 assert argv[argv.index('--allowedTools') + 1] == 'mcp__osk-system' and '--strict-mcp-config' in argv, argv
 assert json.loads(argv[argv.index('--settings') + 1]) == {
-    'forceLoginMethod': 'claudeai', 'maxEffortLevel': 'xhigh'}, argv
+    'forceLoginMethod': 'claudeai', 'maxEffortLevel': 'xhigh', 'ultracode': False}, argv
 assert argv[argv.index('--tools') + 1] == '', argv          # no built-in tool, whatever settings allow
 assert harness.get('claude').subscription_only(argv), argv  # the runner applies the fork's credentials
 server_entry = json.loads(argv[argv.index('--mcp-config') + 1])['mcpServers']['osk-system']

@@ -435,12 +435,16 @@ def _daily_command(vault: Vault, name: str, review) -> dict:
         raise SetupError(f"Could not find the {adapter.title} CLI — install it and run again")
     model, effort = review or _review_defaults(name)
     effort = base.cap_effort(effort)
-    if not worker_preflight.valid_source_model(model) or effort not in ("low", "medium", "high", "xhigh"):
+    if not isinstance(model, str) or effort not in ("low", "medium", "high", "xhigh"):
         raise SetupError(f"Choose a model ID and low, medium, high or xhigh with --{name}-review")
     paths = (cli, venv_python(vault).as_posix(), _server(vault).as_posix(), vault.root.as_posix())
     if name == "codex":
+        if not worker_preflight.valid_source_model(model):
+            raise SetupError("Choose a valid Codex model ID with --codex-review")
         argv = worker_preflight.codex_standalone(*paths, model, effort)
     else:
+        if not worker_preflight.valid_source_model(model.removesuffix("[1m]")):
+            raise SetupError("Choose a valid Claude model ID or alias with --claude-review")
         argv = [*adapter.growth_argv(*paths), "--model", model, "--effort", effort]
     return {"action": "add", "argv": argv, "harness": name, "model": model, "effort": effort}
 
