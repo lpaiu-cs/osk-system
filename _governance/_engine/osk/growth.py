@@ -987,18 +987,21 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                     break
                 packet = growth_reviews.hub_packet(output, meta=meta)
                 attempted = True
-                if meta:
-                    hub_review.apply_selection(vault, data, packet)
-                    status = "complete"
-                    break
-                if packet == {"defer": True}:
-                    break
                 try:
+                    if meta:
+                        hub_review.apply_selection(vault, data, packet)
+                        status = "complete"
+                        break
+                    if packet == {"defer": True}:
+                        break
                     data = hub_review.submit(vault, job, data, packet, model=worker_usage.review_model(output, command))
                 except hub_changes.Correction as exc:
-                    # Only an actionable proposal gets one correction within the same time budget.
+                    # Both roles get one private correction within the original time budget.
                     if "rejected" in data:
                         raise
+                    if meta:
+                        data = {**data, "rejected": str(exc), "proposal": packet}
+                        continue
                     data = hub_review.brief(vault, job)
                     data["rejected"] = str(exc)
                     if "change" in packet:
