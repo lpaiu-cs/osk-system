@@ -1,6 +1,6 @@
 {
  "version": "v7.3.0",
- "at": "2027-01-01T04:38:41+09:00",
+ "at": "2027-01-01T04:51:14+09:00",
  "files": {
   ".gitattributes": "sha256:6444a2b42e039c1892d904816251b9c4b48a1e367b8fa709c56d9346b235f57b",
   ".github/CODE_OF_CONDUCT.md": "sha256:4b520d99120af898a8b75e9f3530c7ee35d2cc857dc8b45ba8c6288ed6f8edd4",
@@ -67,7 +67,7 @@
   "_governance/_engine/osk/evidence_orders.py": "sha256:70d8d67f0b9261b9ae85f07646d387966a59653e7087e2245393f341998f2231",
   "_governance/_engine/osk/evidence_repair.py": "sha256:c48fdcde182a1b55dc8566189fdba259091d3d4b8e4aea7e389abf19c15f23ee",
   "_governance/_engine/osk/graph.py": "sha256:a829d0ac06f64c41feb8e570bc82310c0838f18b9babcc1a43d343b111940b7b",
-  "_governance/_engine/osk/growth.py": "sha256:5a98fcd2069f757c70ee14ea9ca68e43b75050bddd02efbc573ac1ad6843e663",
+  "_governance/_engine/osk/growth.py": "sha256:7d74a94d89780eb9c21372e75b11f9834a34b30fe159523c0284ce00608804eb",
   "_governance/_engine/osk/growth_daily.py": "sha256:392258b210cdf65f48db067170bc282d9c4fd8f13c0adbb3b15662be11de52c2",
   "_governance/_engine/osk/growth_ledger.py": "sha256:0af5565d71f2d9b1fb369bbf75915ba0737bd1e96f1bd05b8d74ec58473a6966",
   "_governance/_engine/osk/growth_plan.py": "sha256:0cc37441ab5068946014c16e0ca509c9543cbe73f866f2e0012824abe32d3fa8",
