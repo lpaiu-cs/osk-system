@@ -943,7 +943,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
     timed_out = False
     confirmation_seconds = None
     budget_pause = False
-    usage = window = error = code = cleanup = None
+    usage = window = error = code = cleanup = abandoned = None
     can_rotate = True
     with tempfile.TemporaryDirectory(prefix="osk-hub-", ignore_cleanup_errors=True) as tmp:
         directory = Path(tmp)
@@ -953,6 +953,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                 data = hub_review.brief(vault, job)
                 members = sum(len(h["items"]) for h in data["tree"]) - len(data["tree"]) + 1
             while data:
+                abandoned = data.pop("abandoned", abandoned)
                 call_start = time.monotonic()
                 left = deadline - call_start
                 # Only organization calls increment calls. Budget both confirmations and corrections.
@@ -1037,6 +1038,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
               "provider": worker_usage.provider(command), "usage": usage, "returncode": code,
               "error": error, "cleanup_error": cleanup, "selected": 1,
               **({"seven_day": window} if window else {}),
+              **({"abandoned": abandoned} if abandoned else {}),
               "progress": {"made": [key] if complete else [], "none": [key] if unfinished else []}}
     with core.mutation_lock(vault):
         if record_effort:

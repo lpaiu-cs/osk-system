@@ -14,8 +14,12 @@ from . import (contract, core, distillation, hub_wiring, layout, node_checks, no
 from .naming import name_collision, nfc, portable_name_key, title_errors
 
 
-class Correction(ValueError):
-    """A proposal the current reviewer can fix. Messages contain no node or model text."""
+class Refused(ValueError):
+    """The decision does not fit the live vault. Messages contain no node or model text."""
+
+
+class Correction(Refused):
+    """A proposal the current reviewer can fix."""
 
 
 def fingerprint(key, change):
@@ -24,7 +28,7 @@ def fingerprint(key, change):
 
 def _require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise Refused(message)
 
 
 def _text(value):
@@ -264,25 +268,43 @@ def _entrance(idx, event):
     return True
 
 
-def prepare(idx, pending, tree):
-    """Build this attempt from current bytes. Only the listing deltas survive an interruption."""
-    vault, event = idx.vault, pending["event"]
+def locate(idx, pending, tree, added=()):
+    """Which recorded items arrived. Refuse a journal that no longer describes the live vault."""
+    root, event = idx.vault.root, pending["event"]
     if not _entrance(idx, event):
         raise Correction("The destination is unreachable. Choose another destination or defer.")
-    branches = event.get("results", [])
-    assigned = {h["hub_id"] for h in tree}
-    new = {b["hub_id"] for b in branches}
-    _require(not pending["expected"].keys() - new - assigned, "Structural change left the assigned cluster")
-    folders = {hid: _path(idx, hid).parent for hid in pending["expected"].keys() - new}
-    paths = {m["id"]: vault.root / m["from"] for m in pending["moves"]}
+    known = {h["hub_id"] for h in tree} | {b["hub_id"] for b in event.get("results", [])}
+    _require(pending["expected"].keys() <= known, "Structural change left the assigned cluster")
     if event["kind"] == "merge":
-        source = paths[event["hub_id"]]
+        paths = {m["id"]: root / m["from"] for m in pending["moves"]}
+        source = paths.pop(event["hub_id"])
         # A note may have arrived since an interrupted merge. Never leave it without a hub.
-        accounted = {p.parent if placement.is_hub(p) else p for p in paths.values() if p != source}
+        accounted = {p.parent if placement.is_hub(p) else p
+                     for p in [*paths.values(), *(_path(idx, n) for n in added)]}
         if source.parent.exists():
             contents = {p for p in source.parent.iterdir() if layout.is_data(p)}
             if not contents <= accounted | {source}:
                 raise Correction("Other files remain in this folder. Keep the hub or defer.")
+    arrived = set()
+    for item in pending["moves"]:
+        nid, src, target = item["id"], root / item["from"], root / item["to"]
+        if target.is_file():
+            archive = item["to"] == event.get("archive")
+            _require(not src.exists() and (archive or _path(idx, nid) == target), "Ambiguous arrival")
+            arrived.add(nid)
+        else:
+            _require(_path(idx, nid) == src, "Unconfirmed move has a different origin")
+    return arrived
+
+
+def prepare(idx, pending, tree):
+    """Build this attempt from current bytes. Only the listing deltas survive an interruption."""
+    vault, event = idx.vault, pending["event"]
+    arrived = locate(idx, pending, tree)
+    branches = event.get("results", [])
+    new = {b["hub_id"] for b in branches}
+    folders = {hid: _path(idx, hid).parent for hid in pending["expected"].keys() - new}
+    paths = {m["id"]: vault.root / m["from"] for m in pending["moves"]}
     creates = []
     edits = pending["edits"].copy()
     for branch in branches:
@@ -310,11 +332,9 @@ def prepare(idx, pending, tree):
         if not archive:
             folder = target.parent.parent if placement.is_hub(target) else target.parent
             _require(owners.get(nid) == folder, "Destination changed during recovery")
-        if target.is_file():
-            _require(not src.exists() and (archive or _path(idx, nid) == target), "Ambiguous arrival")
+        if nid in arrived:
             paths[nid] = target
             continue
-        _require(_path(idx, nid) == src, "Unconfirmed move has a different origin")
         if archive:
             _require(core.sha256_file(src) == pending["archive_hash"], "Retiring index changed")
             try:
