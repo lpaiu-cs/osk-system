@@ -1230,7 +1230,7 @@ with (mock.patch.object(update_source, 'tag_exists', return_value=True),
 ''')
 
     def test_the_baseline_is_bound_to_the_update_plan(self):
-        self.check_case(r'''
+        self.check_case(FAKE_SERVICES + r'''
 fake_clis()
 (root / 'release.json').write_text(json.dumps({'version': 'v4.0.0', 'files': {}}), encoding='utf-8')
 ticket = core.local_lock_path(update.CONFIRMATION, VAULT.root)
@@ -1275,15 +1275,114 @@ with mock.patch.object(S.update, 'run', fake_run):
     b = rep['baseline']
     assert (b['state'], b['version'], b['review_id'], b['governance']) == ('record', 'v4.0.0', 'r2', 'establish'), b
     assert any('update.jsonl' in step for step in rep['human']), rep['human']
+    assert not Fake.rows and rep['schedule']['task']['action'] == 'add'
+    assert rep['schedule']['at'] == '09:00' and rep['schedule']['command']['harness'] == 'claude'
+    assert '--no-schedule' in S.text(rep) and '--uninstall --schedule' in S.text(rep)
     rep, code = S.run(VAULT, apply=True, only=['claude'])
     step = rep['steps'][0]
     assert code == 0 and step == {'step': 'baseline', 'ok': True, 'current': 'v4.0.0',
                                   'governance_protected': 'established'}, rep
     assert applied == ['r2'], applied
+    assert len(Fake.rows) == 1 and '09:00' in S.text(rep), rep
     assert ticket.read_bytes() == b'unrelated pending update'
 # Once recorded, the baseline is not planned again.
 rep, _ = S.run(VAULT, only=['claude'])
 assert rep['baseline'] == {'state': 'recorded', 'current': 'v4.0.0'}, rep['baseline']
+assert 'schedule' not in rep
+# An additional device has the same committed baseline but no local app selection.
+Fake.rows.clear()
+(root / S.app_selection.FILE).unlink()
+rep, code = S.run(VAULT, only=['claude'], apply=True)
+assert code == 0 and not Fake.rows and 'schedule' not in rep, rep
+''')
+
+    def test_first_daily_opt_out_and_wizard(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+fresh = {'state':'record', 'version':'v7.3.0', 'files':1}
+with mock.patch.object(S, '_baseline', return_value=fresh), \
+     mock.patch.object(S, '_record_baseline', return_value={'ok':True}), \
+     mock.patch.object(sys.stdin, 'isatty', return_value=True), mock.patch('builtins.print') as shown:
+    with mock.patch('builtins.input', side_effect=['off', 'n', 'n']):
+        assert S.main(['--interactive', '--harness', 'claude']) == 1
+    assert 'disabled' in str(shown.call_args_list).lower() and not Fake.rows
+    with mock.patch('builtins.input', side_effect=['', 'n', 'y']):
+        assert S.main(['--interactive', '--harness', 'claude']) == 0
+    assert len(Fake.rows) == 1 and '09:00' in str(shown.call_args_list)
+''')
+
+    def test_no_schedule_preserves_fork_and_stays_off_on_reinstall(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+def record(*args):
+    baseline()
+    return {'ok':True}
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}), \
+     mock.patch.object(S, '_record_baseline', record):
+    assert S.main(['--harness','claude','--no-schedule','--apply']) == 0
+assert not Fake.rows and not (root/'.osk'/'growth-command.json').exists()
+assert read(root/'.osk'/'response-growth.json')['claude']
+assert S.run(VAULT, apply=True, only=['claude'])[1] == 0 and not Fake.rows
+''')
+
+    def test_first_daily_unavailable_keeps_app_install_and_explicit_errors(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}), \
+     mock.patch.object(S, '_record_baseline', return_value={'ok':True}):
+    with mock.patch.object(services, 'backend', return_value=None):
+        p = S.plan(VAULT, only=['claude'])
+        assert p['ok'] and 'service manager' in p['schedule']['skipped'], p
+        assert not S.plan(VAULT, only=['claude'], schedule='claude')['ok']
+    # Claude is on PATH but was not selected for this install.
+    rep, code = S.run(VAULT, only=['codex-cli'], apply=True)
+    assert code == 0 and 'not registered' in S.text(rep) and '--schedule' in S.text(rep), rep
+    assert S.app_selection.read(VAULT) == ['codex-cli'] and not Fake.rows
+    assert not (root/'.osk'/'growth-command.json').exists()
+''')
+
+    def test_first_daily_reuses_existing_command_and_keeps_explicit_time(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+path = root / '.osk' / 'growth-command.json'
+path.parent.mkdir(exist_ok=True)
+import shutil
+content = json.dumps([shutil.which('codex'),'exec','-'])
+path.write_text(content, encoding='utf-8')
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}), \
+     mock.patch.object(S, '_record_baseline', return_value={'ok':True}):
+    plan = S.plan(VAULT, only=['codex-cli'])
+    assert plan['schedule']['command']['action'] == 'keep' and not Fake.rows
+    assert plan['schedule']['command_files'] == [str(path)]
+    assert 'claude_command' not in plan['schedule']
+    result, code = S.run(VAULT, only=['codex-cli'], apply=True, at='07:15')
+    assert code == 0 and len(Fake.rows) == 1 and '07:15' in S.text(result), result
+    assert not (path.parent/'growth-command-claude.json').exists()
+    assert path.read_text(encoding='utf-8') == content
+    baseline()
+    before = Fake.rows.copy()
+    assert S.run(VAULT, only=['codex-cli'], apply=True, no_schedule=True)[1] == 0
+    assert Fake.rows == before
+''')
+
+    def test_first_daily_missing_or_invalid_command_is_not_an_install_error(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+path = root / '.osk' / 'growth-command.json'
+path.parent.mkdir(exist_ok=True)
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}):
+    with mock.patch.object(S, '_native_cli', return_value=None):
+        p = S.plan(VAULT, only=['claude'])
+        assert p['ok'] and 'CLI' in p['schedule']['skipped'] and not path.exists()
+    p = S.plan(VAULT, only=['codex-cli','claude'], fork=False)
+    assert p['schedule']['command']['harness'] == 'claude' and p['fork']['enabled'] is False
+    assert not S.plan(VAULT, only=['claude'], at='29:30')['ok']
+    for invalid in ('{', '{}', '[null]', '[]'):
+        path.write_text(invalid, encoding='utf-8')
+        p = S.plan(VAULT, only=['claude'])
+        assert p['ok'] and p['schedule']['skipped'] and not Fake.rows, p
+        assert not S.plan(VAULT, only=['claude'], schedule='')['ok']
+        assert path.read_text(encoding='utf-8') == invalid
 ''')
 
     def test_a_confirmed_plan_merges_into_the_newest_settings(self):

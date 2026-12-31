@@ -69,11 +69,16 @@ interpreter you installed in every command below (`py -3.12` on Windows,
   user can [connect a private remote](OPERATE-AGENT.md#add-a-private-remote-later).
   Mention that cited messages can travel with the notes. Ask for a private
   URL only if the user chooses remote storage.
-- **Review.** Keep the default background review settings. For optional
-  features the user requests, follow [Turn a feature on or off](OPERATE-AGENT.md#turn-a-feature-on-or-off).
-  Leave periodic runs off by default. Explain that short or older conversations
-  can remain pending on the device where they were recorded. A scheduled run
-  elsewhere shares its results but cannot review those local conversations.
+- **Daily review.** From v7.3.0, explain before installation that a new vault
+  defaults to daily review at 09:00 local time on its first device. It can use
+  the user's subscription even when the app is closed. It reviews pending chats
+  and can reorganize note folders. Name the worker and time, and offer
+  `--no-schedule` to skip registration. Keep Git sync a separate choice.
+  Leave existing settings alone on other devices, reinstalls and upgrades.
+  Sync shares results. Each device can review only the chat transcripts it holds.
+- **Background review.** Keep its default unless the user opts out. It can
+  review an overdue chat after a reply, even if daily review is off. See
+  [Turn a feature on or off](OPERATE-AGENT.md#turn-a-feature-on-or-off).
 
 ## 3. Download the selected release archive
 
@@ -156,7 +161,16 @@ including `--no-fork` if the user chose in-session review.
 For Claude Code and Codex, explain that background reviews can also use the
 subscription for one overdue chat on this device every 24 hours per vault,
 up to nine turns. Choosing `--no-fork` disables that extra review. Periodic
-runs have their own setting.
+runs have their own setting. To skip both on a new vault, pass both
+`--no-fork` and `--no-schedule` to the preview and installation.
+
+From v7.3.0, omit `--schedule` for the default. Setup reuses this device's
+`.osk/growth-command.json` if present. Otherwise it can build a command only
+for Claude Code when selected and its CLI is available. If the selected apps
+cannot run unattended, explain what is missing and continue app setup. Do
+not add Claude Code to the user's chosen apps to obtain a worker. Use
+`--at HH:MM` for a different local time. Older installers require an explicit
+`--schedule` to register a task and do not recognize `--no-schedule`.
 
 For an optional preview, run the command without `--apply`.
 
@@ -201,6 +215,11 @@ An unchanged configuration still needs the first conversation check in
 step 8. If baseline review is required, review the [update plan](OPERATE-AGENT.md)
 for the downloaded tag separately. Resolve errors before continuing.
 
+Report the actual daily review outcome from the steps and `human` guidance.
+If setup skipped it, explain why and how to enable it later. A registered
+task may still need CLI sign-in. To remove just that task later, follow
+[the removal instructions](OPERATE-AGENT.md#turn-a-feature-on-or-off).
+
 ## 6. Handle older releases and optional remote sync
 
 - **Older setup such as v6.3.0.** On exit 2 with `approval_required: true`,
@@ -232,7 +251,9 @@ git add -A
 git commit -m "Record osk release baseline"
 ```
 
-Push only to the private remote the user chose, if any.
+Push only to the private remote the user chose, if any. Before connecting a
+second device, make sure it has this baseline commit. Setup uses the shared
+release history to recognize an existing vault.
 
 ## 7. Prepare the first project folder
 

@@ -298,9 +298,21 @@ for either Codex app.
 python _governance/_engine/scripts/setup.py --harness codex-cli --interactive
 ```
 
-The wizard prepares `.venv` and installs the dependencies. Press Enter to
-skip each optional feature (daily review and Git sync). Background review
-is on by default for supported apps. Use `--no-fork` for in-session review.
+The wizard prepares `.venv` and installs the dependencies. From v7.3.0, press
+Enter at the daily review prompt to accept the default on a new vault's first
+device. The task runs at 09:00 local time and can use your subscription even
+with the app closed. Enter `off` or pass `--no-schedule` to skip it. Press
+Enter at the Git sync prompt to leave sync off.
+
+Setup reuses an existing unattended command. Only Claude Code can supply
+a new one automatically when selected. If no command is available, as on
+a fresh Codex-only install, setup connects the apps and explains what is
+missing. Additional devices, reinstalls and updates keep existing settings.
+See [setup options](SETUP.md#설치-도구-setup) to enable daily review later.
+
+Background chat review has its own default on supported apps. Use
+`--no-fork` for in-session review. This also turns off the extra overdue
+chat review that Claude Code and Codex can run after a reply once per day.
 
 Check that `release.json` names the version you chose to install. Review the
 plan before answering `y` at `Apply this plan?`. The wizard backs up changed

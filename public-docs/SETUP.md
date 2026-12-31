@@ -29,7 +29,8 @@ _governance/
 기본 설치는 기기 안에 Git 보관함을 만든다. GitHub 계정이나 원격 저장소는 필요 없다.
 [설치용 ZIP과 첫 커밋 절차](GETTING-STARTED.ko.md#1단계-vault-만들기)를 따른다.
 설치 전 Python·Git과 실제 사용 앱, 해당 앱의 CLI와 로그인 상태를 확인한다.
-자동 검토가 가능한 앱에서는 백그라운드 검토를 기본 구성한다. `--sync`는 사용자가
+자동 검토가 가능한 앱에서는 백그라운드 검토를 기본 구성한다. 새 보관함의 첫 기기에서는
+매일 09:00에 도는 정기 실행도 기본 등록한다. 무인 명령을 준비할 수 없으면 이유를 알린다. `--sync`는 사용자가
 선택할 때만 쓴다. 원격이 없으면 자동 커밋을 켜도 사본은 이 기기에만 남는다.
 기기 고장에 대비해 별도 사본을 두고 여러 기기에서 쓸 때는 본인 소유의
 [비공개 원격을 연결](OPERATE-AGENT.md#add-a-private-remote-later)한다.
@@ -88,6 +89,8 @@ python _governance/_engine/scripts/setup.py                 # 계획을 본다 �
 python _governance/_engine/scripts/setup.py --apply         # 요청한 설치를 한 번에 적용한다
 python _governance/_engine/scripts/setup.py --interactive   # 단말에서 확인받아 적용한다
 python _governance/_engine/scripts/setup.py --apply --no-fork   # 세션 안에서 대화 검토
+python _governance/_engine/scripts/setup.py --apply --no-schedule   # 첫 설치에서 정기 실행 등록 생략
+python _governance/_engine/scripts/setup.py --uninstall --schedule --apply   # 정기 실행만 해제
 python _governance/_engine/scripts/setup.py --apply --schedule claude --sync   # 고른 기능도 함께
 python _governance/_engine/scripts/setup.py --uninstall --apply   # 이 vault의 osk 등록만 걷어 낸다
 python _governance/_engine/scripts/setup.py doctor          # 연결을 점검한다(읽기만)
@@ -166,15 +169,25 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   경고와 함께 9·15턴 세션 안 검토로 전환한다. Kiro와 OpenCode는 세션 안에서 검토한다.
   자세한 조건은 [대화별 검토 훅](#대화별-검토-훅-최종-답변-stop-9회)을 본다.
   `--no-fork`는 선택한 호스트의 세션 안 검토를 유지하고, `--fork`는 백그라운드 검토를 다시 켠다.
-- **고르는 기능.** 정기 실행과 동기화는 플래그로 고른다. 마법사는 물어서 고른다.
+- **정기 실행과 동기화.** 새 보관함의 첫 기기에서는 정기 실행을 기본 등록한다.
+  마법사에서 Enter를 누르면 이 기본값을 쓰고, Git 동기화는 건너뛴다.
+  - 최초 릴리스 기준선을 기록하고 이 기기에 사용 앱 목록이 없을 때만 기본 등록한다.
+    추가 기기에는 기준선 커밋까지 동기화한 뒤 연결한다. 재설치나 갱신으로 기존 선택을 바꾸지 않는다.
+    기존 무인 명령이 없으면 선택한 앱 중 Claude Code로만 명령을 자동 구성한다.
+    명령이나 운영체제의 작업 관리자를 사용할 수 없으면 앱 설치를 계속하고 미등록 사유를 알린다.
+  - `--no-schedule` 또는 마법사의 `off`로 기본 등록을 건너뛴다. 이미 등록했다면
+    `--uninstall --schedule --apply`로 해제한다. 어느 쪽도 대화별 백그라운드 검토와
+    밀린 대화 한 건의 추가 검토 설정을 바꾸지 않는다.
   - `--schedule <하네스>`(`--at HH:MM`, 기본 09:00) — 매일 한 번 도는 정기 실행(아래
-    'Scope에서 Domain으로 정기 재검토')을 등록한다. 명령 파일 `.osk/growth-command.json`이
+    'Scope에서 Domain으로 정기 재검토')을 명시적으로 등록한다. 시각은 기기 현지 시각이다.
+    명령 파일이 있으면 `--schedule`만으로 재사용한다. 명령 파일 `.osk/growth-command.json`이
     없으면 그 하네스의 무인 명령을 만든다. 지금은 Claude만이다 — 내장 도구를 모두 끄고
     (`--tools ""`) 이 vault의 MCP 서버만 붙인다(`--strict-mcp-config`). 설정의 허용 규칙이
     있어도 파일·셸 도구로 MCP의 보호를 비껴가지 못한다. 그 서버의 도구는 묻지 않고 허용하고
     나머지는 거절한다(`--permission-mode dontAsk`). 로그인은 claude.ai 구독만 쓴다 — 실행
     때의 자격 확인은 아래 '정기 재검토'. Codex는 명령 파일을 직접 만든다. 있는 명령 파일은
-    덮지 않는다. 명령이 Codex이고 Claude CLI가 있으면, Codex가 소진인 날 대신 돌 Claude
+    덮지 않는다. 첫 설치 기본 등록은 선택한 앱에 Claude Code가 있을 때만 대체 실행을 구성한다.
+    직접 등록할 때 명령이 Codex이고 Claude CLI가 있으면, Codex가 소진인 날 대신 돌 Claude
     워커 명령(`.osk/growth-command-claude.json`, 위와 같은 Claude 명령)도 만들어 함께 등록한다. Windows에서 CLI가 배치 파일(npm 설치의 `claude.cmd`)이면 cmd가 인자를 다시
     읽는다 — vault 경로에 `&`·`^`·`%`·`!`가 있으면 인자가 바뀌므로 계획에서 멈춘다. 그때는
     네이티브 CLI(`claude.exe`)를 쓴다. 정기 실행은 한 기기에만 둔다 — 결과는 대장으로 모든
