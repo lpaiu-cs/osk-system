@@ -7,6 +7,36 @@ listed below. Routine updates are covered in
 [Getting started, Keeping up to date](GETTING-STARTED.md#keeping-up-to-date)
 and in [SETUP](SETUP.md) (Korean).
 
+## From v7.2.2 to v7.3.0
+
+No data migration is required.
+
+**The daily run now splits and merges crowded folders.** When notes keep piling up in
+one folder, its contents page gets long and things get hard to find. The daily run
+picks folders like that and splits them into subfolders. If a subfolder turns out not
+to be useful, it gets merged back. Folders that work as they are stay put.
+
+- Notes move, but their text doesn't change. `[[Title]]` links still work. A note that
+  another note links to by path stays where it is.
+- Notes never move to a different project or subject area. Changes in protected folders
+  still need your approval.
+- Merging a folder leaves its contents page behind. If the page has text of its own, it
+  becomes an ordinary note. If it is only a list, it goes to `.trash/osk/`.
+- Nothing moves right after you update. OSK starts counting from the notes you add or
+  delete after that.
+- You won't get a notice when notes move. If you sync with Git, the history shows it.
+
+**If the daily run is off, OSK no longer splits folders on its own.** Chat reviews
+sometimes did this before. Now only the daily run does. To turn it on, see
+[SETUP](SETUP.md#scope에서-domain으로-정기-재검토) (Korean). For a one-time cleanup,
+ask your agent, “This folder has too many notes. Split it up.”
+
+**Your profile folder is included** if profile review is on. If you paused it, OSK
+leaves the folder alone.
+
+**The daily limits haven't changed.** The number of jobs and the 90-minute cap are the
+same. On days when folders get reorganized, other work may wait until the next day.
+
 ## From v7.2.0 to v7.2.1
 
 No data migration is required.
