@@ -41,7 +41,7 @@ if __name__ == "__main__":
 
 from . import (app_selection, core, services, update, response_growth, sync_status, growth_ledger, worker_process,
                daemon_control, update_source, update_state, worker_preflight, worker_usage)
-from . import app_status, developer, display, doctor, harness as adapters
+from . import app_status, developer, display, doctor, harness as adapters, hub_activity
 from .harness import activation, base
 from .harness.base import engine_dir, venv_python
 from .native_cli import find as _native_cli
@@ -993,6 +993,11 @@ def _apply(vault: Vault, p: dict) -> dict:
             ok = False
             done.append({"step": "Edition", "ok": False, "error": str(e)})
     human = _human(vault, p["hosts"], p["baseline"], p["uninstall"], p, check_login=True) if ok else p["human"]
+    if ok and not p["uninstall"]:
+        try:
+            hub_activity.initialize(vault)
+        except (OSError, ValueError) as exc:
+            human.append(f"Hub activity baseline deferred until the next session: {exc}")
     return {"ok": ok, "applied": True, "uninstall": p["uninstall"], "steps": done,
             **({"edition": p["edition"]} if ok and "edition" in p else {}),
             "backups": backups, "human": human,

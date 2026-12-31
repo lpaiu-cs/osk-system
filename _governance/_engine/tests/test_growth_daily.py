@@ -323,6 +323,13 @@ class DailyTests(unittest.TestCase):
             assert pause() is None
             lines(followup, [event(.91, time.time()-1)])
             assert pause() == 'no_signal'
+            # A private selection retains only the numeric window. It still counts toward rest.
+            lines(followup, [event(.92, future) | {'private':'not for the ledger'}])
+            window = worker_usage.weekly_window(followup)
+            assert window == {'utilization':.92,'resetsAt':future}
+            followup.unlink()
+            core.ledger_append(growth_ledger.ledger_path(VAULT), {'kind':'run','provider':'claude','seven_day':window})
+            assert pause() == 'rest'
         """)
 
     def test_a_provider_rests_at_nine_tenths_and_the_backlog_runs_scope_only(self):

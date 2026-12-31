@@ -327,7 +327,7 @@ class PacketCases:
             # The unfinished job keeps its key: the report above does not vouch for a later run.
             saved = organization.load_state(VAULT)
             saved['handoff'] = {}
-            organization._save(VAULT, saved)
+            organization.save_state(VAULT, saved)
             state, again, idle, settled = correct('Section 1 twice.', 'Section 1 again.', False)
             assert (state, again, idle, settled) == ('incomplete', key, True, 0), (state, again, idle, settled)
         """)

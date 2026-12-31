@@ -401,7 +401,9 @@ others = {'theme': 'dark', 'hooks': {
 settings.write_text(json.dumps(others), encoding='utf-8')
 original = settings.read_bytes()
 # The plan changes nothing and names every step.
+from osk import organization
 rep, code = S.run(VAULT)
+assert 'last_node_locations' not in organization.load_state(VAULT)
 assert code == 0 and rep['changes'] and rep['baseline']['state'] == 'recorded', rep
 c, x = rep['hosts']
 assert (c['harness'], c['mcp']['action'], x['mcp']['action']) == ('claude', 'add', 'add'), rep
@@ -415,6 +417,7 @@ assert not ticket.exists()
 rep, code = S.run(VAULT, apply=True)
 assert code == 0 and rep['ok'] and rep['applied'], rep
 assert not ticket.exists() and 'approval_required' not in rep
+assert '260801-zzzz-w1ix' in organization.load_state(VAULT)['last_node_locations']
 assert 'settings applied' in rep['note'] and 'awaiting verification of the first turn' in S.text(rep), rep
 assert '“Verify OSK activation”' in S.text(rep) and 'setup.py doctor --harness claude --verify' in S.text(rep)
 assert 'MCP verified' in S.text(rep) and 'both checks succeed' in S.text(rep)

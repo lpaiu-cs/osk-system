@@ -48,7 +48,17 @@ def finish_review(scope, reason, intentional=None):
 """
 
 
-class OrganizationTests(unittest.TestCase):
+class OrganizationCase(unittest.TestCase):
+    def case(self, code):
+        with tempfile.TemporaryDirectory(prefix="osk-organization-test-") as d:
+            env=dict(os.environ, OSK_VAULT_ROOT=d, PYTHONPATH=str(ENGINE), TEMP=d, TMP=d)
+            r=subprocess.run([sys.executable,"-B","-c",BOOT+textwrap.dedent(code)],cwd=d,env=env,
+                             capture_output=True,text=True,encoding="utf-8",timeout=90,
+                             creationflags=0x08000000 if os.name=="nt" else 0)
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
+
+class OrganizationTests(OrganizationCase):
     def test_later_selected_destination_cannot_disappear_before_completion(self):
         self.case("""
             node('A', long('First claim')); original = organization.plan(VAULT, 'W1')
@@ -186,7 +196,7 @@ class OrganizationTests(unittest.TestCase):
             state = organization.load_state(VAULT)
             state['handoff']['W1'] = {u: at - organization.HANDOFF_SECONDS - 1
                                       for u, at in state['handoff']['W1'].items()}
-            organization._save(VAULT, state)
+            organization.save_state(VAULT, state)
             finish_review('W1','Each synthetic claim is bounded and retained in this fixture')
             assert organization.status(VAULT, job)['status'] == 'complete'
             write.update_node(VAULT, 'Large',old_text='## Claim 0',new_text='## Claim 0 corrected')
@@ -195,7 +205,7 @@ class OrganizationTests(unittest.TestCase):
             # A pre-upgrade blanket completion cannot suppress semantic review.
             state = organization.load_state(VAULT); state.pop('coverage')
             state['reviews']['W1']['after'] = organization.snapshot(VAULT, 'W1')['snapshot']
-            organization._save(VAULT, state)
+            organization.save_state(VAULT, state)
             assert organization.plan(VAULT, 'W1')['coverage']['remaining'] > 3
             node('Small unselected', 'Another independent fixture claim')
             selected = organization.plan(VAULT, 'W1')
@@ -362,7 +372,7 @@ class OrganizationTests(unittest.TestCase):
             state = organization.load_state(VAULT)
             state['handoff']['W1'] = {u: at - organization.HANDOFF_SECONDS - 1
                                       for u, at in state['handoff']['W1'].items()}
-            organization._save(VAULT, state)
+            organization.save_state(VAULT, state)
             later = organization.plan(VAULT, 'W1')
             assert 'B' in {u['name'] for u in later['review_units']}, later['review_units']
             assert 'handoff' not in later['coverage'], later['coverage']
@@ -386,7 +396,7 @@ class OrganizationTests(unittest.TestCase):
             def cooled():
                 state = organization.load_state(VAULT)
                 state['handoff'] = {}
-                organization._save(VAULT, state)
+                organization.save_state(VAULT, state)
                 return organization.plan(VAULT, 'W1')
             node('A', long('First claim')); node('B', long('Second claim'))
             job = organization.plan(VAULT, 'W1')
@@ -402,14 +412,6 @@ class OrganizationTests(unittest.TestCase):
             out, made = deferred(job, job['review_units'][:1])
             assert made and out['settled_units'] == 1, out
         """)
-
-    def case(self, code):
-        with tempfile.TemporaryDirectory(prefix="osk-organization-test-") as d:
-            env=dict(os.environ, OSK_VAULT_ROOT=d, PYTHONPATH=str(ENGINE), TEMP=d, TMP=d)
-            r=subprocess.run([sys.executable,"-B","-c",BOOT+textwrap.dedent(code)],cwd=d,env=env,
-                             capture_output=True,text=True,encoding="utf-8",timeout=90,
-                             creationflags=0x08000000 if os.name=="nt" else 0)
-            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 
     def test_missing_round_does_not_hide_a_valid_observation_source(self):
         self.case(r"""
@@ -608,6 +610,8 @@ class OrganizationTests(unittest.TestCase):
             write.create_node(VAULT, "A","A","Retained nested knowledge","gpt-6-astra",space="00_Scope/W1/Gap/Child")
             wire("Child","A")
             gap=nodefile.live_locate(VAULT, "Gap",graph.Index(VAULT)); original=gap.read_bytes(); gap.unlink()
+            # Successful writes now persist activity. Simulate losing the checkout's local records.
+            organization._state_path(VAULT).unlink(missing_ok=True)
             assert not organization._state_path(VAULT).exists()
             job=organization.plan(VAULT, "W1")
             assert any(i["path"]=="00_Scope/W1/Gap" and i["hub"] is None for i in job["issues"]),job
@@ -636,8 +640,9 @@ class OrganizationTests(unittest.TestCase):
             job = organization.plan(VAULT, "W1")
             assert job["hub_tree"] == tree, job.get("hub_tree")
             assert organization.hook_readout(job)["hub_tree"] == tree
-            rule = "This review also handles hub splits (Bylaws §3(7))"
-            assert rule in organization.guidance() and rule in organization.HOOK_GUIDANCE
+            for guidance in (organization.guidance(),organization.HOOK_GUIDANCE):
+                assert "Leave structural decisions to the assigned cluster reviewer" in guidance
+                assert "This review also handles hub splits" not in guidance
         """)
 
     def test_hub_tree_keeps_a_hub_whose_extension_is_upper_case(self):
@@ -1036,6 +1041,2319 @@ class OrganizationTests(unittest.TestCase):
             obs_names = {n["name"] for n in hr.get("observation_nodes", [])}
             assert {"NormNode", "DenseNode", "Umbrella6"} <= obs_names, hr
             assert "observation_advice" in organization.guidance()
+        """)
+
+
+ACTIVITY = """
+from datetime import date, datetime
+from osk import hub_activity as activity
+home = VAULT.root / VAULT.scope / 'W1'
+root = contract.parse(home/'W1.md').id
+real_today = activity.today
+def day(n):
+    activity.today = lambda: date(2026, 9, n)
+def state():
+    return organization.load_state(VAULT)
+def totals(hub=root):
+    return {k: n['created']+n['deleted'] for k,n in state().get('activity', {}).get(hub, {}).items()}
+def observe():
+    with core.mutation_lock(VAULT):
+        activity.refresh_locked(VAULT,graph.Index(VAULT))
+    return activity.meta_input(VAULT).get('candidates',[])
+def external(path, nid=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    nid = nid or core.new_node_id(datetime(2026, 8, 1, tzinfo=core.KST))
+    template = (home/'W1.md').read_text(encoding='utf8').split('# W1')[0]
+    path.write_text(template.replace(root, nid) + '# ' + path.stem, encoding='utf8')
+    return nid
+day(1)
+"""
+
+
+class HubActivityTests(OrganizationCase):
+    def case(self, code):
+        super().case(ACTIVITY + textwrap.dedent(code))
+
+    def test_local_events_are_not_a_net_difference(self):
+        self.case("""
+            observe()
+            item = node('temporary')
+            assert totals() == {'2026-09-01': 1}
+            nid = item['id']
+            assert state()['last_node_locations'][nid] == root
+            rejected(lambda: write.create_node(VAULT, 'temporary', 'same', 'same', 'gpt-6-astra', space='00_Scope/W1'))
+            rejected(lambda: node_moves.delete_node(VAULT, 'temporary', 'stale'))
+            assert totals() == {'2026-09-01': 1}
+            node_moves.delete_node(VAULT, 'temporary', item['new_hash'])
+            observe()
+            assert totals() == {'2026-09-01': 2} and nid not in state()['last_node_locations']
+        """)
+
+    def test_first_inventory_and_read_only_queries(self):
+        self.case("""
+            old = external(home/'existing.md')
+            node('before baseline')
+            assert 'last_node_locations' not in state()
+            observe()
+            assert totals() == {'2026-09-01': 1}
+            before = state()
+            assert before['last_node_locations'][old] == root
+            for n in range(49):
+                external(home/f'remote {n}.md')
+            from osk import growth_plan, growth_status
+            growth_plan.plan(VAULT)
+            growth_status._organization(VAULT, growth_plan.node_index(VAULT))
+            assert state() == before
+            day(2)
+            assert observe() == []
+            assert totals() == {'2026-09-01': 1, '2026-09-02': 49}
+            day(3)
+            candidate, = observe()
+            assert candidate['hub_id'] == root == candidate['cluster_id']
+            assert candidate['through'] == '2026-09-02' and candidate['score'] > 8
+            assert totals() == {'2026-09-01': 1, '2026-09-02': 49}
+        """)
+
+    def test_external_changes_and_failed_inventory(self):
+        self.case("""
+            observe()
+            nid = external(home/'unseen.md')
+            node_moves.delete_node(VAULT, 'unseen', core.sha256_file(home/'unseen.md'))
+            assert totals() == {'2026-09-01': 2}
+            old = external(home/'pulled.md')
+            observe()
+            before = state()
+            external(home/'copy.md', old)
+            rejected(observe)
+            assert state() == before
+            (home/'copy.md').unlink()
+            (home/'pulled.md').rename(home/'renamed.md')
+            observe()
+            assert state() == before
+            (home/'renamed.md').unlink()
+            day(2)
+            observe()
+            assert totals() == {'2026-09-01': 3, '2026-09-02': 1}
+        """)
+
+    def test_note_without_an_id_is_untracked_and_does_not_stop_the_day(self):
+        self.case("""
+            from osk import growth
+            from unittest.mock import patch
+            import re
+            observe()
+            p=home/'Hand note.md'
+            external(p)
+            whole=p.read_text(encoding='utf8')
+            p.write_text(re.sub('(?m)^id:.*\\n','',whole),encoding='utf8')
+            assert not graph.Index(VAULT).node(p).id
+            observe()
+            assert not totals() and '' not in state()['last_node_locations']
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                assert 'Hand note' in text
+                (directory/'stdout.txt').write_text('{}')
+                return None,0,None
+            with patch.object(growth,'_launch',side_effect=launch) as agent:
+                growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,limit=1,
+                           daily={'day':'2026-09-01','kind':'light'})
+            assert agent.call_count==1, 'The missing listing still needs repair'
+            p.write_text(whole,encoding='utf8')
+            observe()
+            assert totals()=={'2026-09-01':1}
+            q=home/'Draft.md'
+            external(q)
+            q.write_text(re.sub('(?m)^id:.*\\n','',q.read_text(encoding='utf8')),encoding='utf8')
+            assert node_moves.delete_node(VAULT,'Draft',core.sha256_file(q))['ok']
+            assert totals()=={'2026-09-01':1} and '' not in state()['last_node_locations']
+        """)
+
+    def test_deep_hubs_role_changes_and_transit(self):
+        self.case("""
+            folder = home/'implementation'/'engine'
+            mid = external(folder.parent/'implementation.md')
+            deep = external(folder/'engine.md')
+            transit = VAULT.root/VAULT.scope/'Workbench'/'transit'/'passing.md'
+            passing = external(transit)
+            observe()
+            assert state()['last_node_locations'][passing] is None
+            node_moves.move_node(VAULT,'passing','00_Scope/W1')
+            observe()
+            assert not totals()
+            x = write.create_node(VAULT,'detail','detail','A detail','gpt-6-astra',
+                                  space='00_Scope/W1/implementation/engine')
+            assert totals(deep) == {'2026-09-01': 1} and not totals(mid) and not totals()
+            day(7)
+            assert not observe()
+            day(8)
+            row, = observe()
+            assert row['hub_id'] == deep and row['cluster_id'] == root and row['score'] == 7
+            (folder/'detail.md').rename(home/'detail.md')
+            observe()
+            assert state()['last_node_locations'][x['id']] == root
+            assert not totals() and totals(deep) == {'2026-09-01': 1}
+            (folder/'engine.md').rename(home/'old engine.md')
+            observe()
+            assert not totals() and not totals(deep)
+        """)
+
+    def test_kst_threshold_repeated_receipt_and_queue_boundary(self):
+        self.case("""
+            from unittest.mock import patch
+            from datetime import timezone
+            # UTC 15:00 is the beginning of the next KST day.
+            activity.today = real_today
+            with patch.object(activity,'datetime', wraps=datetime) as clock:
+                clock.now.side_effect = lambda tz: datetime(2026,9,1,14,59,tzinfo=timezone.utc).astimezone(tz)
+                activity.initialize(VAULT)
+                for i in range(49):
+                    external(home/f'editor {i}.md')
+                assert not observe()
+                clock.now.side_effect = lambda tz: datetime(2026,9,1,15,tzinfo=timezone.utc).astimezone(tz)
+                with patch.object(organization,'save_state',side_effect=AssertionError('redundant write')):
+                    row, = observe()
+                assert row['score'] == 7 and row['through']=='2026-09-01'
+                activity.select(VAULT,[row],enqueue=[root],skip=[])
+                rejected(lambda: activity.select(VAULT,[row],enqueue=[root],skip=[]))
+                assert len(state()['review_queue']) == 1
+        """)
+
+    def test_real_planning_records_external_changes_but_preview_never_does(self):
+        self.case("""
+            from osk import growth, growth_plan, growth_status
+            external(home/'before setup.md')
+            activity.initialize(VAULT)
+            external(home/'after setup.md')
+            activity.initialize(VAULT)
+            assert not totals()
+            growth_plan.plan(VAULT)
+            assert not totals()
+            result = growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                invocation='scheduled',capture=False)
+            assert totals() == {'2026-09-01':1}, result
+            day(8)
+            before = state()
+            report = growth_status._organization(VAULT, growth_plan.node_index(VAULT))
+            assert report['candidate_hubs'] == 1 and report['queued_clusters'] == 0, report
+            assert before == state()
+            assert 'after setup' not in json.dumps(report)
+        """)
+
+    def test_multiple_spaces_and_queue_isolation(self):
+        self.case("""
+            from osk import person_review
+            d = VAULT.root/VAULT.domain/'Science'
+            domain = external(d/'Science.md')
+            p = VAULT.root/VAULT.person/'User Profile'
+            person = external(p/'User Profile.md')
+            law = p/'User Profile-law.md'
+            external(law)
+            law.write_text(law.read_text(encoding='utf8').split('# User Profile-law')[0]
+                           + 'Active · Profile review' + chr(10), encoding='utf8')
+            assert person_review.active_profile(VAULT)
+            observe()
+            external(p/'About Me.md')
+            external(p/'About Me (osk).md')
+            external(p/'observation.md')
+            external(d/'data.md')
+            node('project')
+            observe()
+            assert totals(person) == totals(domain) == totals() == {'2026-09-01':1}, state()
+            day(8)
+            offers = observe()
+            assert {o['cluster_id'] for o in offers} == {root,domain,person}
+            activity.select(VAULT,offers,enqueue=[domain,person],skip=[])
+            assert [x['cluster_id'] for x in state()['review_queue']] == [domain,person]
+            assert totals() and not totals(domain) and not totals(person)
+            assert [x['hub_id'] for x in observe()] == [root]
+            from osk import hub_review
+            job = state()['review_queue'][1]
+            brief = hub_review.brief(VAULT, job)
+            assert brief['tree'][0]['hub_id'] == person
+            assert 'observation' in str(brief) and 'About Me' not in str(brief) and '-law' not in str(brief)
+            idx = graph.Index(VAULT)
+            rejected(lambda: hub_review.read_context(idx,job['key'],p/'About Me.md'))
+            rejected(lambda: hub_review.read_context(idx,job['key'],d/'data.md'))
+            body = law.read_text(encoding='utf8')
+            law.write_text(body.replace('Active · Profile review','Stopped'),encoding='utf8')
+            rejected(lambda: hub_review.brief(VAULT,job))
+            rejected(lambda: hub_review.read_context(idx,job['key'],p/'observation.md'))
+            rejected(lambda: hub_review.submit(VAULT,job,brief,{'keep':[{'hub_id':person,'reason':'stop'}]},model='test'))
+            assert state()['review_queue'][1] == job
+            law.write_text(body,encoding='utf8')
+            external(p/'another observation.md')
+            external(d/'more data.md')
+            node('still outside')
+            observe()
+            assert totals()['2026-09-08'] == 1 and not totals(domain) and not totals(person)
+        """)
+
+    def test_failed_counter_save_does_not_turn_a_committed_write_into_a_retry(self):
+        self.case("""
+            from unittest.mock import patch
+            observe()
+            with patch.object(organization,'save_state',side_effect=OSError('storage full')):
+                item = node('committed')
+            assert item['ok'] and 'activity_warning' in item
+            assert not totals()
+            observe()
+            observe()
+            assert totals() == {'2026-09-01':1}
+            with patch.object(node_moves,'_to_trash',side_effect=OSError('cannot remove')):
+                try:
+                    node_moves.delete_node(VAULT, 'committed', item['new_hash'])
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError('expected failure')
+            assert (home/'committed.md').is_file()
+            assert state()['last_node_locations'][item['id']] == root
+            observe()
+            assert totals() == {'2026-09-01':1}
+        """)
+
+    def test_rejected_work_is_observed_as_a_disappearance(self):
+        self.case("""
+            from osk import approval_acts, approvals, region_tree
+            observe()
+            reg = '00_Scope/W1'
+            approval_acts.protect(VAULT, reg, 'Fixture')
+            note = node('provisional')
+            approval_acts.revert(VAULT,reg,approvals.approved_hash(VAULT,reg),
+                                 region_tree.working_tree_hash(VAULT,reg),'Fixture')
+            assert totals() == {'2026-09-01':1}
+            observe()
+            observe()
+            assert totals() == {'2026-09-01':2}
+            assert note['id'] not in state()['last_node_locations']
+        """)
+
+    def test_meta_input_shows_recent_titles_but_not_notes_or_unrelated_history(self):
+        self.case("""
+            folder = home/'branch'
+            hid = external(folder/'branch.md')
+            external(folder/'private topic.md')
+            observe()
+            for name in ('old note', 'first', 'second'):
+                p = home/(name+'.md')
+                external(p)
+                stamp = '2026-08-31' if name=='old note' else '2026-09-01'
+                p.write_text(p.read_text(encoding='utf8').replace('2026-08-01', stamp)
+                             .replace('260801-',stamp.replace('-','')[2:]+'-')+'PRIVATE BODY',encoding='utf8')
+            observe()
+            (home/'old note.md').unlink()
+            observe()
+            day(5)
+            offered = activity.meta_input(VAULT, title_budget=6)['candidates']
+            row, = offered
+            assert row['hub_id'] == root and row['cluster_id'] == root
+            assert row['created'] == 3 and row['deleted'] == 1
+            assert row['direct_count'] == 2 and row['recent_count'] == 2
+            assert len(row['recent_titles']) == 1
+            assert row['children'][0]['name'] == 'branch'
+            data = json.dumps(row)
+            assert all(x not in data for x in ('PRIVATE BODY','private topic','old note','structure_history'))
+            activity.select(VAULT,offered,enqueue=[root],skip=[])
+            assert set(state()['review_queue'][0]) == {'cluster_id','key'}
+            assert not activity.meta_input(VAULT, title_budget=6)
+        """)
+
+    def test_score_is_cumulative_for_finished_days_only(self):
+        self.case("""
+            hist = {'2026-09-01': 1, '2026-09-02': 3, '2026-09-05': 90}
+            assert activity.score(hist, date(2026,9,1)) == 1
+            assert activity.score(hist, date(2026,9,4)) == 7
+            assert activity.score({'2026-09-02': 49}, date(2026,9,1)) == 0
+            assert activity.score({'2026-09-02': 49}, date(2026,9,2)) == 7
+            assert activity.score({'2026-09-01': 1}, date(2026,9,30)) == 30
+        """)
+
+    def test_meta_skip_enqueue_and_complete_boundaries(self):
+        self.case("""
+            sub = home/'branch'
+            hub = external(sub/'branch.md')
+            observe()
+            node('old')
+            day(8)
+            offered = observe()
+            fresh = node('fresh')
+            external(sub/'sibling.md')
+            observe()
+            activity.select(VAULT, offered, enqueue=[], skip=[root])
+            assert totals() == totals(hub) == {'2026-09-08': 1}
+            day(15)
+            offered = observe()
+            assert {item['hub_id'] for item in offered} == {root,hub}
+            rejected(lambda: activity.select(VAULT, offered, enqueue=[root], skip=[root]))
+            activity.select(VAULT, offered, enqueue=[root], skip=[])
+            entry, = state()['review_queue']
+            assert set(entry) == {'cluster_id','key'} and entry['cluster_id'] == root
+            node('while queued')
+            external(sub/'while waiting.md')
+            assert not totals() and not totals(hub)
+            from osk import hub_review
+            offered_tree = hub_review.brief(VAULT, entry)
+            def complete():
+                hub_review.submit(VAULT,entry,offered_tree,{'keep':[{'hub_id':root,'reason':'distinct topics'}]},model='test')
+            external(home/'duplicate.md', fresh['id'])
+            rejected(complete)
+            assert state()['review_queue'] == [entry]
+            (home/'duplicate.md').unlink()
+            complete()
+            assert observe() == [] and not state()['review_queue']
+            assert not totals() and not totals(hub)
+            node('after')
+            assert totals() == {'2026-09-15': 1}
+            day(22)
+            activity.select(VAULT, observe(), enqueue=[root], skip=[])
+            assert state()['review_queue'][0]['key'] != entry['key']
+            rejected(complete)
+            assert len(state()['review_queue']) == 1
+        """)
+
+
+    def test_meta_selection_private_context_tracks_only_decided_candidates(self):
+        self.case("""
+            from osk import hub_review
+            observe()
+            node('one')
+            day(8)
+            offer = activity.meta_input(VAULT)
+            assert offer['candidates'][0]['hub_id'] == root
+            decision = {'enqueue': [], 'skip': [root], 'observations': {root: 'previous topic'},
+                        'common': 'private trend'}
+            before = state()
+            for invalid in (dict(decision,reason='do this'), dict(decision,skip=[root,root]),
+                            dict(decision,observations={'unknown':'invented'}), dict(decision,skip=[{}])):
+                rejected(lambda: hub_review.apply_selection(VAULT,offer,invalid))
+                assert state() == before
+            hub_review.apply_selection(VAULT,offer,decision)
+            assert not totals() and not activity.meta_input(VAULT)
+            node('two')
+            day(15)
+            later = activity.meta_input(VAULT)
+            assert later['common'] == 'private trend'
+            assert later['candidates'][0]['previous'] == {
+                'through':'2026-09-07','outcome':'skip','observation':'previous topic'}
+            hub_review.apply_selection(VAULT,later,{'enqueue':[],'skip':[]})
+            assert activity.meta_input(VAULT) == later
+        """)
+
+    def test_assigned_history_is_projected_by_hub_and_revoked_on_completion(self):
+        self.case("""
+            import os
+            from osk import hub_review
+            branch = home/'branch'
+            hid = external(branch/'branch.md')
+            other = external(home/'other'/'other.md')
+            leaf = external(branch/'note.md')
+            observe()
+            node('seed')
+            day(8)
+            activity.select(VAULT,observe(),enqueue=[root],skip=[])
+            job, = state()['review_queue']
+            s = state()
+            s['structure_history'] = [
+                {'id':'D1','hub_id':root,'kind':'split','reason':'whole decision',
+                 'results':[{'hub_id':hid,'reason':'one branch','moved_ids':[leaf]},
+                            {'hub_id':other,'reason':'sibling reason','moved_ids':[]}]},
+                {'id':'D2','hub_id':hid,'kind':'keep','reason':'only in child'}]
+            organization.save_state(VAULT,s)
+            brief = hub_review.brief(VAULT,job)
+            assert [row['id'] for row in brief['structure_history']] == ['D1']
+            assert 'only in child' not in json.dumps(brief)
+            assert all(n in json.dumps(brief) for n in (leaf, 'note', 'seed', other))
+            os.environ.update(OSK_GROWTH_WORKER='1', OSK_HUB_REVIEW=job['key'])
+            import mcp_server as server
+            assert [tool['name'] for tool in server.published_tools()] == ['read_node']
+            read = server.read_node(hid)
+            history = read['structure_history']
+            assert [row['id'] for row in history] == ['D1','D2']
+            assert 'one branch' in str(history) and 'only in child' in str(history)
+            assert 'sibling reason' not in str(history) and 'whole decision' not in str(history)
+            assert 'structure_history' not in server.read_node(leaf)
+            assert 'error' in server.read_node('W2')
+            for invalid in ([], [{'hub_id':hid,'reason':'child only'}],
+                            [{'hub_id':leaf,'reason':'not a hub'}], [{'hub_id':root,'reason':' '}],
+                            [{'hub_id':root,'reason':'one'}, {'hub_id':root,'reason':'duplicate'}]):
+                rejected(lambda: hub_review.submit(VAULT,job,brief,{'keep':invalid},model='model-a'))
+            assert state()['review_queue'] == [job]
+            hub_review.submit(VAULT,job,brief,{'keep':[{'hub_id':root,'reason':'separate topics',
+                              'question':'same readers?'}]},model='model-a')
+            last = state()['structure_history'][-1]
+            assert last['model']=='model-a' and last['question']=='same readers?' and last['at']
+            assert not state()['review_queue'] and 'error' in server.read_node(hid)
+            rejected(lambda: hub_review.submit(VAULT,job,brief,{'keep':[{'hub_id':root,'reason':'replayed'}]},
+                                               model='model-a'))
+            assert len(state()['structure_history']) == 3
+            os.environ.pop('OSK_HUB_REVIEW')
+            import importlib
+            importlib.reload(server)
+            plain = server.read_node(hid)
+            assert 'structure_history' not in plain
+            assert plain['body']==read['body'] and plain['hash']==read['hash']
+        """)
+
+    def test_daily_selection_and_organization_use_independent_workers(self):
+        self.case("""
+            import textwrap
+            from unittest.mock import patch
+            from osk import growth_daily, growth_ledger, growth_status
+            observe()
+            node('all titles shown')
+            day(8)
+            worker = textwrap.dedent('''
+                import json,os,sys
+                import mcp_server
+                data=json.loads(sys.stdin.read().splitlines()[-1])
+                if os.environ['OSK_HUB_REVIEW']=='meta':
+                    assert not mcp_server.published_tools()
+                    assert len(data['candidates'])==1 and 'structure_history' not in str(data)
+                    candidate=data['candidates'][0]
+                    print(json.dumps({'osk_meta':{'enqueue':[candidate['cluster_id']],'skip':[],
+                          'observations':{candidate['hub_id']:'META_PRIVATE'}}}))
+                else:
+                    assert [t['name'] for t in mcp_server.published_tools()]==['read_node']
+                    assert 'all titles shown' in str(data)
+                    assert all(k not in str(data) for k in ('recent_titles','score','META_PRIVATE','through','created'))
+                    result = {'osk_organization':{'keep':[{'hub_id':data['hub_id'],'reason':'KEPT_PRIVATE'}]}}
+                    print(json.dumps({'type':'assistant','message':{'model':'responding-model'}}))
+                    print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':json.dumps(result)}))
+            ''')
+            with (patch.object(organization,'pending',return_value=[]),
+                  patch.dict(growth_daily.QUEUES,light=('organization_jobs',))):
+                result = growth_daily.daily(VAULT,[[sys.executable,'-c',worker,'--model','alias']],invocation='manual')
+            assert result['ok'] and result['done']['light']==2,result
+            runs = [row for row in growth_ledger.ledger_records(VAULT) if row['kind']=='run']
+            assert [r['review_role'] for r in runs] == ['meta','organization']
+            assert all(r['ok'] and r['selected']==1 for r in runs) and not state()['review_queue']
+            assert state()['structure_history'][-1]['model']=='responding-model'
+            assert state()['structure_history'][-1]['reason']=='KEPT_PRIVATE'
+            ledger = growth_ledger.ledger_records(VAULT)
+            excluded,_,_ = growth_daily._spent_today(ledger,result['day'])
+            assert 'meta' in excluded
+            log = str(ledger)
+            from datetime import timedelta
+            report = growth_status.report(VAULT,until=(datetime.now(core.KST)+timedelta(minutes=1)).isoformat())
+            assert [r['review_role'] for r in report['runs']['items']]==['meta','organization']
+            assert 'META_PRIVATE' not in log+str(report) and 'KEPT_PRIVATE' not in log+str(report)
+            assert not list((VAULT.root/'.osk/growth/runs').glob('*'))
+        """)
+
+    def test_failed_meta_does_not_block_waiting_clusters_or_leak_the_answer(self):
+        self.case("""
+            from osk import growth, growth_daily, growth_ledger
+            domain = external(VAULT.root/VAULT.domain/'Science'/'Science.md')
+            observe()
+            external(VAULT.root/VAULT.domain/'Science'/'data.md')
+            node('one')
+            observe()
+            day(8)
+            activity.select(VAULT,observe(),enqueue=[domain],skip=[])
+            waiting, = state()['review_queue']
+            args = dict(queues=['organization_jobs'],capture=False,limit=1,
+                        daily={'day':'2026-09-08','kind':'light'})
+            from unittest.mock import patch
+            with patch('osk.worker_usage.limited',return_value=True):
+                refused = growth.run(VAULT,[sys.executable,'-c','raise SystemExit(1)'],**args)
+            assert refused['state']=='limited'
+            args['exclude'],done,_ = growth_daily._spent_today(growth_ledger.ledger_records(VAULT),'2026-09-08')
+            assert not args['exclude'] and not done['light']
+            failed = growth.run(VAULT,[sys.executable,'-c',"print('SECRET invalid packet')"],**args)
+            assert not failed['ok'] and failed['review_role']=='meta',failed
+            assert 'SECRET' not in str(growth_ledger.ledger_records(VAULT))
+            assert totals() and state()['review_queue']==[waiting]
+            errors = []
+            assert growth_daily._after_batch('light',failed,{'light':0},set(),{},errors) is None
+            assert errors
+            args['exclude'],_,_ = growth_daily._spent_today(growth_ledger.ledger_records(VAULT),'2026-09-08')
+            packet = {'osk_organization':{'keep':[{'hub_id':domain,'reason':'distinct entrances'}]}}
+            done = growth.run(VAULT,[sys.executable,'-c','print('+repr(json.dumps(packet))+')'],**args)
+            assert done['ok'] and done['progress']['made']==[waiting['key']],done
+            assert totals() and not state()['review_queue']
+        """)
+
+    def test_timeout_and_unconfirmed_changes_rotate_and_survive_daily_restart(self):
+        self.case("""
+            from osk import growth, growth_daily, growth_ledger
+            from unittest.mock import patch
+            d = VAULT.root/VAULT.domain
+            second, third = [external(d/name/(name+'.md')) for name in ('Science','Tools')]
+            observe()
+            node('one')
+            for name in ('Science','Tools'):
+                external(d/name/(name+' data.md'))
+                wire(name,name+' data')
+            observe()
+            day(8)
+            activity.select(VAULT,observe(),enqueue=[root,second,third],skip=[])
+            a,b,c = state()['review_queue']
+            def run(worker):
+                excluded,_,_ = growth_daily._spent_today(growth_ledger.ledger_records(VAULT),'2026-09-08')
+                return growth.run(VAULT,[sys.executable,'-c',worker],queues=['organization_jobs'],
+                                  daily={'day':'2026-09-08','kind':'light'},capture=False,limit=1,exclude=excluded)
+            def timed_out(vault,command,text,env,cwd,timeout,directory):
+                (directory/'stdout.txt').touch()
+                return 'worker timed out',-1,None
+            with patch('osk.worker_usage.limited',return_value=True):
+                refused = run('raise SystemExit(1)')
+            assert refused['state']=='limited' and state()['review_queue']==[a,b,c]
+            with patch.object(growth,'_launch',timed_out):
+                slow = run('pass')
+            assert state()['review_queue']==[b,c,a] and slow['progress']['none']==[a['key']]
+            assert growth_daily._after_batch('light',slow,{'light':0},set(),{},[]) is None
+            pending = run("print('"+json.dumps({'osk_organization':{'defer':True}})+"')")
+            assert not pending['ok'] and state()['review_queue']==[c,a,b]
+            invalid = run("print('"+json.dumps({'osk_organization':{'split':[]}})+"')")
+            assert not invalid['ok'] and state()['review_queue']==[a,b,c]
+            assert not state().get('structure_history')
+            excluded,done,_ = growth_daily._spent_today(growth_ledger.ledger_records(VAULT),'2026-09-08')
+            assert excluded=={a['key'],b['key'],c['key']} and done['light']==3
+        """)
+
+    def test_fair_turn_for_repairs(self):
+        self.case("""
+            from osk import growth, growth_ledger, growth_daily, hub_review
+            from unittest.mock import patch
+            domain = VAULT.root/VAULT.domain
+            names = ('Science','Tools','Methods')
+            roots = [external(domain/name/(name+'.md')) for name in names]
+            external(VAULT.root/VAULT.scope/'FixMe'/'FixMe.md')
+            wire('FixMe','MissingDoc')
+            observe()
+            for name in names:
+                external(domain/name/(name+' data.md'))
+                wire(name,name+' data')
+            observe()
+            day(8)
+            activity.select(VAULT,observe(),enqueue=roots,skip=[])
+            assert organization.pending(VAULT)[0]['references']
+            # Three of the six daily slots go to conversation review. All three clusters defer.
+            def batch(vault,command,kind,size,*,until,**args):
+                if kind=='scope':
+                    return {'kind':'run','ok':True,'state':'complete','selected':1,'manifest':'scope',
+                            'returncode':0,'progress':{'made':['scope'],'none':[]}}
+                if kind=='recheck':
+                    return {'state':'skipped'}
+                return growth.run(vault,command,queues=growth_daily.LIGHT,limit=size,**args)
+            picked=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                if hub_review.ENV in env:
+                    picked.append(json.loads(text.splitlines()[-1])['hub_id'])
+                    answer=json.dumps({'osk_organization':{'defer':True}})
+                else:
+                    plan=[p for p in growth_ledger.ledger_records(VAULT) if p['kind']=='plan'][-1]
+                    fix,=plan['organization_jobs']
+                    picked.append(fix['scope'])
+                    write.update_node(VAULT,'FixMe',old_text='- [[MissingDoc]]',new_text='')
+                    organization.review(VAULT,fix['key'],'FixMe','complete','removed broken link',
+                                        after=organization.snapshot(VAULT,'FixMe')['snapshot'],checked=[])
+                    answer=''
+                (directory/'stdout.txt').write_text(answer)
+                return None,0,None
+            with (patch.object(growth_daily,'_batch',batch),patch.object(growth,'_launch',launch),
+                  patch.object(growth_daily,'_week_limit',return_value=({'at':'now','limit':6},False)),
+                  patch.object(growth_daily,'_capture_first',return_value=({'captures':[]},[]))):
+                result=growth_daily._run_day(VAULT,[[sys.executable,'-c','pass']],invocation='unknown',backlog=False)
+            assert result['done']['light']==3 and picked==[roots[0],'FixMe',roots[1]],picked
+            assert not organization.pending(VAULT)
+            assert [j['cluster_id'] for j in state()['review_queue']]==[roots[2],roots[0],roots[1]]
+        """)
+
+    def test_daily_status_accounts_for_local_refusals(self):
+        self.case("""
+            from osk import growth_ledger,growth_daily
+            from datetime import timezone
+            now=datetime.now(timezone.utc).isoformat()
+            daily={'day':now[:10],'kind':'light'}
+            local={'kind':'run','manifest':'local','ok':False,'state':'incomplete','review_role':'organization',
+                   'returncode':0,'error':'Invalid or stale review result','selected':1,'at':now,
+                   'progress':{'none':['k'],'made':[]}}
+            rows=[{'rid':'normal','kind':'plan','daily':daily,'at':now},
+                  {'kind':'run','manifest':'normal','ok':True,'returncode':0,'state':'complete','at':now},
+                  {'rid':'local','kind':'plan','daily':daily,'at':now},local]
+            assert growth_daily._after_batch('light',local,{'light':0},set(),{},[]) is None
+            assert growth_ledger.daily_active(VAULT,rows=rows)
+            local['state']='fault'
+            assert not growth_ledger.daily_active(VAULT,rows=rows)
+        """)
+
+
+CHANGES = """
+from osk import hub_review
+from unittest.mock import patch
+observe()
+a,b,c,d = [node(name)['id'] for name in ('Alpha','Beta','Gamma','Delta')]
+day(8)
+activity.select(VAULT,observe(),enqueue=[root],skip=[])
+job, = state()['review_queue']
+def brief():
+    return hub_review.brief(VAULT,job)
+def submit(before, **packet):
+    return hub_review.submit(VAULT,job,before,packet,model='gpt-6-astra')
+def cluster_keep(view):
+    return [dict(hub_id=view['hub_id'],reason='The remaining titles and branches answer distinct questions')]
+def confirm(result, **more):
+    if not more:
+        more['keep']=cluster_keep(result)
+    return submit(result,confirm=result['pending']['id'],assessment='Each topic has one usable entrance',**more)
+def branch(name,*ids):
+    return {'title':name,'summary':name+' topics','reason':'why '+name,'moved_ids':list(ids)}
+def split(hid,*branches):
+    return {'kind':'split','hub_id':hid,'reason':'distinct reader questions','results':list(branches)}
+def transfer(kind,hid,dest,*ids,**opts):
+    return dict(kind=kind,hub_id=hid,target_id=dest,reason='one topic',moved_ids=list(ids),**opts)
+def lookup(nid):
+    return graph.Index(VAULT).by_id[nid][0]
+def links(nid):
+    return contract.parse(lookup(nid)).wikilinks()
+def history():
+    return state().get('structure_history',[])
+def finished_changes():
+    *changes,kept=history()
+    assert kept['kind']=='keep' and kept['hub_id']==job['cluster_id']
+    return changes
+def files():
+    return {p.relative_to(home):p.read_bytes() for p in home.rglob('*.md')}
+def stop(*names):
+    real=node_moves.review_move_locked
+    def move(idx,src,target):
+        if not names or src.stem in names: raise PermissionError('file in use')
+        real(idx,src,target)
+    return patch.object(node_moves,'review_move_locked',side_effect=move)
+def dropped(reason):
+    view=brief()
+    assert 'unconfirmed' in view and reason in view['abandoned']['reason'],view.get('abandoned')
+    assert not {'moves','edits'} & state()['pending_structure'][job['key']].keys()
+    assert 'abandoned' not in brief(), 'Report the cause once'
+    return view
+"""
+
+
+PROFILE_CHANGE = r"""
+from osk import person_review
+folder = VAULT.root / VAULT.person / 'User Profile'
+hub = external(folder/'User Profile.md')
+law = folder/'User Profile-law.md'
+external(law)
+law.write_text(law.read_text(encoding='utf8').split('# User Profile-law')[0]
+               + 'Active · Profile review\nDo not read, move or modify Restricted, even during organization review.\n',
+               encoding='utf8')
+observe()
+ids = [external(folder/(n+'.md')) for n in ('Restricted','OpenTopic')]
+for nid in ids:
+    wire('User Profile', lookup(nid).stem)
+observe()
+day(15)
+offer = activity.meta_input(VAULT)
+assert person_review.active_profile(VAULT) and hub in {row['cluster_id'] for row in offer['candidates']}
+activity.select(VAULT,observe(),enqueue=[hub],skip=[])
+job = state()['review_queue'][-1]
+"""
+
+
+class HubChangeTests(OrganizationCase):
+    def case(self, code):
+        super().case(ACTIVITY + CHANGES + textwrap.dedent(code))
+
+    def profile_case(self, code):
+        self.case(PROFILE_CHANGE + textwrap.dedent(code))
+
+    def test_meta_can_notice_repeated_work_without_a_new_candidate(self):
+        self.case("""
+            from osk import growth, growth_ledger
+            def run(n, *workers):
+                day(n)
+                calls=iter(workers)
+                with patch.object(growth,'_launch',lambda *args: next(calls)(*args)):
+                    return growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                      daily={'day':activity.today().isoformat(),'kind':'light'},capture=False)
+            def change(vault,cmd,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                assert env[hub_review.ENV]==job['key'] and 'review_runs' not in data
+                assert 'PRIVATE_META' not in text
+                p=data.get('pending')
+                if not p:
+                    reply={'change':split(root,branch('Build',a,b))}
+                elif p['kind']=='split':
+                    reply={'confirm':p['id'],'assessment':'PRIVATE_ASSESS','change':
+                           transfer('reassign',root,p['results'][0]['hub_id'],c)}
+                elif p['moved_ids']==[c]:
+                    reply={'confirm':p['id'],'assessment':'related','change':
+                           transfer('reassign',root,p['target_id'],d)}
+                else:
+                    reply={'confirm':p['id'],'assessment':'related','keep':cluster_keep(data)}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':reply}))
+                return None,0,None
+            def timeout(vault,cmd,text,env,cwd,seconds,directory):
+                (directory/'stdout.txt').write_text(json.dumps({'type':'item.completed','item':
+                  {'type':'mcp_tool_call','tool':'read_node','status':'completed','arguments':{'name':'PRIVATE_READ'}}}))
+                return 'worker timed out',-1,None
+            first=run(8,change,change,timeout)
+            assert first['state']=='incomplete' and len(history())==1
+            second=run(9,change,timeout)
+            assert second['state']=='incomplete' and len(history())==2
+            assert not activity.meta_input(VAULT)
+            day(10)
+            offer=activity.meta_input(VAULT)
+            assert offer['candidates']==[]
+            report,=offer['review_runs']
+            assert report['cluster_id']==root and len(report['runs'])==2
+            one,two=report['runs']
+            assert (one['calls'],one['split'],one['moved'],one['single_reassign'])==(3,1,2,0)
+            assert (two['calls'],two['reassign'],two['moved'],two['single_reassign'])==(2,1,1,1)
+            assert one['reads']==two['reads']==1 and one['timeout'] and two['pending']
+            assert all(x not in str(offer) for x in (job['key'],'Build','PRIVATE_ASSESS',a,b,c,d))
+            before=state()
+            for bad in ({'skip':[root]},{'enqueue':[root]},{'review_observations':{a:'irrelevant'}}):
+                rejected(lambda: hub_review.apply_selection(VAULT,offer,{'enqueue':[],'skip':[],**bad}))
+            assert state()==before
+            def assess(vault,cmd,text,env,cwd,seconds,directory):
+                assert env[hub_review.ENV]=='meta' and 'over-review' in text
+                assert json.loads(text.splitlines()[-1])==offer
+                (directory/'stdout.txt').write_text(json.dumps({'osk_meta':{'enqueue':[],'skip':[],
+                      'review_observations':{root:'PRIVATE_META'}}}))
+                return None,0,None
+            assert run(10,assess)['review_role']=='meta'
+            assert state()['review_queue']==[job] and len(history())==2 and not totals()
+            assert not activity.meta_input(VAULT) and 'PRIVATE_META' not in str(brief())
+            assert run(11,change)['ok'] and not state()['review_queue']
+            day(12)
+            final=activity.meta_input(VAULT)
+            detail,=final['review_runs']
+            assert detail['previous']=='PRIVATE_META' and detail['runs'][-1]['complete']
+            assert sum(r['moved'] for r in detail['runs'])==4
+            assert sum(r['single_reassign'] for r in detail['runs'])==2
+            hub_review.apply_selection(VAULT,final,dict(enqueue=[],skip=[],review_observations={root:'trend'}))
+            assert not activity.meta_input(VAULT)
+            ledger=str(growth_ledger.ledger_records(VAULT))
+            assert all(x not in ledger for x in ('PRIVATE_META','PRIVATE_ASSESS','PRIVATE_READ','Build'))
+            node('Fresh')
+            day(19)
+            later=activity.meta_input(VAULT)
+            assert 'review_runs' not in later and later['candidates'][0]['previous_review']=='trend'
+            hub_review.apply_selection(VAULT,later,dict(enqueue=[root],skip=[]))
+            assert state()['review_queue'][0]['key']!=job['key'] and not activity.meta_input(VAULT)
+        """)
+
+    def test_meta_effort_uses_confirmed_moves_and_counts_only_repeated_single_routes(self):
+        self.case("""
+            first=submit(brief(),change=split(root,branch('Build',a),branch('Tests',b)))
+            dest=first['pending']['results'][0]['hub_id']
+            second=confirm(first,change=transfer('reassign',root,dest,c))
+            third=confirm(second,change=transfer('reassign',root,dest,d))
+            seen={p['pending']['id'] for p in (first,second,third)}
+            partial=hub_review.run_counts(state(),job['key'],seen)
+            assert partial['split']==1 and partial['moved']==3 and partial['pending']
+            assert partial['single_reassign']==1 and not partial['repeated_route']
+            confirm(third)
+            final=hub_review.run_counts(state(),job['key'],seen)
+            assert final['moved']==4 and not final['pending']
+            assert final['single_reassign']==2 and final['repeated_route']==1
+            last=hub_review.run_counts(state(),job['key'],{third['pending']['id']})
+            assert last['moved']==1 and not last['repeated_route']
+        """)
+
+    def test_meta_selects_only_new_candidates_alongside_running_reviews(self):
+        self.case("""
+            from osk import growth
+            domain=VAULT.root/VAULT.domain/'Science'
+            other=external(domain/'Science.md')
+            external(domain/'Data.md')
+            wire('Science','Data')
+            observe()
+            reply=json.dumps({'osk_organization':{'defer':True}})
+            for n in (8,9):
+                day(n)
+                result=growth.run(VAULT,[sys.executable,'-c','print('+repr(reply)+')'],
+                                  queues=['organization_jobs'],capture=False,limit=1,
+                                  daily={'day':activity.today().isoformat(),'kind':'light'})
+                assert result['progress']['none']==[job['key']],result
+            day(15)
+            offer=activity.meta_input(VAULT)
+            candidate,=offer['candidates']
+            report,=offer['review_runs']
+            assert candidate['cluster_id']==other and report['cluster_id']==root
+            rejected(lambda:hub_review.apply_selection(VAULT,offer,
+                     dict(enqueue=[other],skip=[],review_observations={other:'wrong audience'})))
+            assert state()['review_queue']==[job] and activity.meta_input(VAULT)==offer
+            hub_review.apply_selection(VAULT,offer,dict(enqueue=[other],skip=[],
+                                       review_observations={root:'no confirmed changes'}))
+            old,new=state()['review_queue']
+            assert old==job and new['cluster_id']==other and not activity.meta_input(VAULT)
+            assert 'no confirmed changes' not in str(hub_review.brief(VAULT,new))+str(brief())
+        """)
+
+    def test_confirming_a_branch_does_not_finish_the_cluster(self):
+        self.case("""
+            view=submit(brief(),change=split(root,branch('Build',a,b)))
+            branch_id=view['pending']['results'][0]['hub_id']
+            checked=dict(confirm=view['pending']['id'],assessment='Build is easy to find')
+            rejected(lambda: submit(view,**checked))
+            rejected(lambda: submit(view,**checked,keep=[dict(hub_id=branch_id,reason='Build is clear')]))
+            assert state()['review_queue']==[job] and not history()
+            assert brief()['pending']==view['pending']
+            reason='Gamma and Delta answer distinct questions and are visible alongside Build'
+            assert submit(view,**checked,keep=[dict(hub_id=root,reason=reason)]) is None
+            split_event,kept=history()
+            assert split_event['assessment']==checked['assessment'] and split_event['kind']=='split'
+            assert kept['kind']=='keep' and kept['hub_id']==root and kept['reason']==reason
+            assert not state()['review_queue'] and not state()['pending_structure']
+        """)
+
+    def test_one_split_per_decision_followup_lineage_and_branch_visibility(self):
+        self.case("""
+            original = {i:lookup(i).read_bytes() for i in (a,b,c,d)}
+            before = brief()
+            change = split(root,branch('Build',a,b),branch('Tests',c,d))
+            first = submit(before,change=change)
+            assert lookup(a).parent==home/'Build' and lookup(d).parent==home/'Tests'
+            assert links(root).count('Build')==1 and 'Alpha' not in links(root)
+            assert not history() and state()['review_queue']==[job]
+            x,y = [v['hub_id'] for v in first['pending']['results']]
+            assert set(links(x))=={'Alpha','Beta'}
+            replay = submit(before,change=change)
+            assert replay['pending']['id']==first['pending']['id'] and not history()
+            rejected(lambda: submit(before,change=split(root,branch('Other',a))))
+            rejected(lambda: submit(first,keep=[{'hub_id':root,'reason':'not verified'}]))
+            rejected(lambda: submit(first,confirm='wrong',assessment='wrong decision'))
+            second = confirm(first,change=split(x,branch('Backend',a)))
+            assert len(history())==1 and len(history()[0]['results'])==2
+            assert lookup(b).parent==home/'Build' and lookup(a).parent==home/'Build'/'Backend'
+            assert all(lookup(i).read_bytes()==original[i] for i in original)
+            assert submit(before,change=change)['pending']['id']==second['pending']['id']
+            assert len(history())==1
+            assert confirm(second) is None
+            one,two,kept = history()
+            assert kept['kind']=='keep' and kept['hub_id']==root
+            assert one['id']!=two['id'] and one['results'][0]['hub_id']==two['hub_id']==x
+            assert one['model']=='gpt-6-astra' and one['at'] and one['assessment']
+            assert not state()['review_queue'] and not observe() and not totals()
+            day(9)
+            node('New article')
+            day(16)
+            activity.select(VAULT,observe(),enqueue=[root],skip=[])
+            job, = state()['review_queue']
+            assert [e['id'] for e in brief()['structure_history']]==[one['id'],kept['id']]
+            context = hub_review.read_context(graph.Index(VAULT),job['key'],lookup(x))['structure_history']
+            assert [e['id'] for e in context]==[one['id'],two['id']]
+            assert 'why Build' in str(context[0]) and 'why Tests' not in str(context[0])
+            assert one['reason'] not in str(context[0]) and 'assessment' not in context[0]
+        """)
+
+    def test_validate_all_branches_and_current_ownership_before_writing(self):
+        self.case("""
+            before = brief()
+            original = files()
+            for bad in [split(root,branch('All',a,b,c,d)), split(root,branch('Empty')),
+                        split(root,branch('First',a),branch('Last',a)),
+                        split(root,branch('First',a),branch('Last','missing')),
+                        split(root,branch('First',a),branch('Alpha',b)),
+                        split(root,branch('First',a),branch('../elsewhere',b)),
+                        split(root,branch('First',a),branch('first',b)),
+                        transfer('merge',root,a,b,retire='note'),transfer('reassign',root,root,a)]:
+                rejected(lambda: submit(before,change=bad))
+                assert files()==original and state()['review_queue']==[job] and not history()
+                assert 'pending' not in brief()
+            other = external(VAULT.root/VAULT.domain/'World'/'World.md')
+            rejected(lambda: submit(brief(),change=transfer('reassign',root,other,a)))
+            new = submit(before,change=split(root,branch('Build',a)))
+            child = new['pending']['results'][0]['hub_id']
+            rejected(lambda: confirm(new,change=transfer('reassign',root,child,a)))
+            assert lookup(a).parent==home/'Build'
+        """)
+
+    def test_reassign_entire_subtree_then_merge_into_sibling_keep_original(self):
+        self.case("""
+            one = submit(brief(),change=split(root,branch('Build',a,b),branch('Tests',c)))
+            x,y = [r['hub_id'] for r in one['pending']['results']]
+            two = confirm(one,change=split(x,branch('More',b)))
+            z = two['pending']['results'][0]['hub_id']
+            before = lookup(b).read_bytes()
+            three = confirm(two,change=transfer('reassign',x,y,z))
+            assert lookup(b)==home/'Tests'/'More'/'Beta.md' and lookup(b).read_bytes()==before
+            assert 'More' not in links(x) and links(y).count('More')==1
+            assert three['pending']['moved_ids']==[z]
+            old = lookup(y).read_bytes()
+            four = confirm(three,change=transfer('merge',y,x,c,z,retire='note'))
+            assert not (home/'Tests').exists()
+            assert lookup(y)==home/'Build'/'Tests.md' and lookup(y).read_bytes()==old
+            assert lookup(b)==home/'Build'/'More'/'Beta.md'
+            assert 'Tests' not in links(root) and set(links(x))=={'Alpha','Gamma','More','Tests'}
+            assert 'Tests' not in [h['title'] for h in four['tree']]
+            confirm(four)
+            assert [e['kind'] for e in history()]==['split','split','reassign','merge','keep']
+            merge=finished_changes()[-1]
+            assert merge['retire']=='note' and merge['target_id']==x
+            assert not state()['review_queue'] and not observe()
+        """)
+
+    def test_archive_pure_index_only_after_accounting_for_all_members_and_refs(self):
+        self.case("""
+            one = submit(brief(),change=split(root,branch('Temporary',a,b)))
+            x = one['pending']['results'][0]['hub_id']
+            old = lookup(x).read_bytes()
+            before = files()
+            rejected(lambda: confirm(one,change=transfer('merge',x,root,a,retire='archive')))
+            assert files()==before
+            wire('Delta','Temporary')
+            before = files()
+            merge = transfer('merge',x,root,a,b,retire='archive')
+            rejected(lambda: submit(brief(),change=merge))
+            assert files()==before
+            write.update_node(VAULT,'Delta',body='Unrelated fact',expect_hash=core.sha256_file(lookup(d)))
+            after = submit(brief(),change=merge)
+            assert x not in graph.Index(VAULT).by_id and not (home/'Temporary').exists()
+            assert (VAULT.root/after['pending']['archive']).read_bytes()==old
+            assert 'Temporary' not in links(root) and {'Alpha','Beta'}<=set(links(root))
+            confirm(after)
+            assert finished_changes()[-1]['retire']=='archive' and not observe()
+        """)
+
+    def test_interruption_after_a_move_recovers_only_remaining_and_requires_confirmation(self):
+        self.case("""
+            import os
+            before = brief()
+            real = os.replace
+            def interrupt(src,dst,*args,**kwargs):
+                if Path(src).name=='Beta.md':
+                    raise OSError('injected interruption')
+                return real(src,dst,*args,**kwargs)
+            with patch.object(os,'replace',side_effect=interrupt):
+                try:
+                    submit(before,change=split(root,branch('Interrupted',a,b)))
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError('did not exercise interruption')
+            assert lookup(a).parent.name=='Interrupted' and lookup(b).parent==home
+            assert not history() and state()['review_queue']==[job]
+            with patch.object(os,'replace',wraps=real) as ops:
+                resumed=brief()
+                assert not any(Path(call.args[0]).name=='Alpha.md' for call in ops.call_args_list)
+            assert lookup(b).parent.name=='Interrupted' and not history()
+            assert brief()['pending']['id']==resumed['pending']['id']
+            confirm(resumed)
+            assert len(finished_changes())==1 and not state()['review_queue']
+            rejected(lambda: confirm(resumed))
+            assert len(finished_changes())==1
+        """)
+
+    def test_changed_placement_or_broken_link_cannot_be_confirmed(self):
+        self.case("""
+            one = submit(brief(),change=split(root,branch('Build',a,b)))
+            child = one['pending']['results'][0]['hub_id']
+            path = lookup(child)
+            original = path.read_bytes()
+            path.write_bytes(original.replace(b'- [[Alpha]]',b''))
+            rejected(lambda: confirm(one))
+            path.write_bytes(original+b'\\n- [[Alpha]]\\n')
+            rejected(lambda: confirm(one))
+            path.write_bytes(original)
+            moved = lookup(a)
+            moved.rename(home/moved.name)
+            rejected(lambda: confirm(one))
+            assert not history() and state()['review_queue']==[job]
+            (home/moved.name).rename(moved)
+            confirm(one)
+            assert len(finished_changes())==1
+        """)
+
+
+    def test_daily_worker_observes_result_before_acceptance_and_uses_one_slot(self):
+        self.case("""
+            import textwrap
+            from osk import growth, growth_ledger
+            worker = textwrap.dedent('''
+                import sys,json
+                data=json.loads(sys.stdin.read().splitlines()[-1])
+                if 'pending' not in data:
+                    answer={'change':{'kind':'split','hub_id':data['hub_id'],'reason':'two purposes',
+                            'results':[{'title':'One','summary':'First entry','reason':'why one',
+                            'moved_ids':[data['tree'][0]['items'][0]['id']]}]}}
+                else:
+                    assert len(data['tree'])==2 and data['pending']['kind']=='split'
+                    assert data['tree'][1]['title']=='One'
+                    answer={'confirm':data['pending']['id'],'assessment':'private navigation check',
+                            'keep':[{'hub_id':data['hub_id'],'reason':'private cluster decision'}]}
+                print(json.dumps({'osk_organization':answer}))
+            ''')
+            run = growth.run(VAULT,[sys.executable,'-c',worker,'--model','gpt-6-astra'],
+                             queues=['organization_jobs'],capture=False,limit=1,
+                             daily={'day':'2026-09-08','kind':'light'})
+            assert run['ok'] and run['selected']==1 and run['progress']['made']==[job['key']],run
+            change,=finished_changes()
+            assert change['assessment']=='private navigation check'
+            ledger=str(growth_ledger.ledger_records(VAULT))
+            assert 'private navigation check' not in ledger and 'private cluster decision' not in ledger
+            assert not state()['review_queue']
+        """)
+
+    def test_recheck_read_tree_and_preserve_an_unrelated_edit(self):
+        self.case("""
+            before = brief()
+            write.update_node(VAULT,'Delta',body='Updated',expect_hash=core.sha256_file(lookup(d)))
+            after = submit(before,change=split(root,branch('Build',a,b)))
+            child = after['pending']['results'][0]['hub_id']
+            confirm(after,change=transfer('reassign',root,child,d))
+            assert 'Updated' in contract.parse(lookup(d)).body
+            confirm(brief())
+            assert len(finished_changes())==2
+        """)
+
+    def test_reject_stale_source_and_protect_substantial_hub_text(self):
+        self.case("""
+            one = submit(brief(),change=split(root,branch('Build',a,b)))
+            x = one['pending']['results'][0]['hub_id']
+            rejected(lambda: confirm(one,change=transfer('reassign',root,x,a)))
+            old = brief()
+            node_moves.move_node(VAULT,'Gamma',core.posix_rel(home/'Build',VAULT.root))
+            rejected(lambda: submit(old,change=transfer('reassign',x,root,c)))
+            path=lookup(x)
+            write.update_node(VAULT,'Build',body=contract.parse(path).body+'\\nUnique observations.',
+                              expect_hash=core.sha256_file(path))
+            before=files()
+            rejected(lambda: submit(brief(),change=transfer('merge',x,root,a,b,c,retire='archive')))
+            assert files()==before
+        """)
+
+    def test_new_articles_during_confirmation_do_not_strand_the_queued_cluster(self):
+        self.case("""
+            one = submit(brief(),change=split(root,branch('Build',a,b)))
+            node('Joined meanwhile')
+            assert confirm(one) is None
+            assert not state()['review_queue'] and not observe()
+            assert not state().get('pending_structure')
+        """)
+
+    def test_path_reference_would_break_and_is_rejected_before_any_writes(self):
+        self.case("""
+            before=brief()
+            path=lookup(d)
+            path.write_text(path.read_text(encoding='utf8')+'\\nSee [['+core.posix_rel(lookup(a),VAULT.root)+']].',encoding='utf8')
+            idx=graph.Index(VAULT)
+            assert idx.locate(idx.node(path).wikilinks()[-1])[0]==lookup(a)
+            original=files()
+            rejected(lambda: submit(before,change=split(root,branch('Build',a,b))))
+            assert files()==original and not state().get('pending_structure')
+        """)
+
+    def test_subtree_move_cannot_hide_an_unexpected_move_or_become_a_cycle(self):
+        self.case("""
+            one = submit(brief(),change=split(root,branch('Build',a,b)))
+            x = one['pending']['results'][0]['hub_id']
+            two = confirm(one,change=split(x,branch('Core',a)))
+            y = two['pending']['results'][0]['hub_id']
+            original=files()
+            rejected(lambda: confirm(two,change=transfer('reassign',root,y,x)))
+            assert files()==original and not state().get('pending_structure')
+            three = submit(brief(),change=split(root,branch('Branches',x)))
+            z=three['pending']['results'][0]['hub_id']
+            assert lookup(a)==home/'Branches'/'Build'/'Core'/'Alpha.md'
+            assert three['pending']['results'][0]['moved_ids']==[x]
+            node_moves.move_node(VAULT,'Delta',core.posix_rel(lookup(z).parent,VAULT.root))
+            rejected(lambda: confirm(three))
+            assert len(history())==2
+        """)
+
+    def test_resume_does_not_write_under_a_source_that_left_the_assignment(self):
+        self.case("""
+            first = submit(brief(),change=split(root,branch('Build',a,b)))
+            child = first['pending']['results'][0]['hub_id']
+            with patch.object(write,'create_node_locked',side_effect=OSError('stop before creating hub')):
+                try:
+                    confirm(first,change=split(child,branch('Front',a)))
+                except OSError:
+                    pass
+            assert job['key'] in state()['pending_structure']
+            outside = home.parent/'Another'
+            external(outside/'Another.md')
+            (home/'Build').rename(outside/'Build')
+            dropped('destination is unreachable')
+            assert not (outside/'Build'/'Front').exists()
+            assert len(history()) == 1
+            (outside/'Build').rename(home/'Build')
+            view = brief()
+            assert 'unconfirmed' in view and not (home/'Build'/'Front').exists()
+            confirm(submit(view,change=split(child,branch('Front',a))))
+            assert lookup(a).parent == home/'Build'/'Front' and len(finished_changes()) == 2
+        """)
+
+    def test_interrupted_apply_revalidates_destination_before_moving_more(self):
+        self.case("""
+            original=brief()
+            with patch.object(node_moves,'review_move_locked',side_effect=OSError('stop')):
+                try:
+                    submit(original,change=split(root,branch('Planned',a,b)))
+                except OSError:
+                    pass
+            target=home/'Planned'/'Planned.md'
+            target.rename(home/'replacement.md')
+            external(target)
+            dropped('Split destination changed')
+            assert lookup(a).parent==lookup(b).parent==home and not history()
+        """)
+
+    def test_apply_does_not_depend_on_an_unrelated_missing_listing(self):
+        self.case("""
+            external(home/'Not yet linked.md')
+            one = submit(brief(),change=split(root,branch('Build',a,b)))
+            confirm(one)
+            assert lookup(a).parent==home/'Build' and len(finished_changes())==1
+            assert 'Not yet linked' not in links(root)
+        """)
+
+    def test_same_change_in_domain_and_active_profile_excludes_law_and_portrait(self):
+        self.case("""
+            from osk import person_review
+            for space,title in [(VAULT.domain,'Science'),(VAULT.person,'User Profile')]:
+                folder=VAULT.root/space/title
+                hub=external(folder/(title+'.md'))
+                if space==VAULT.person:
+                    law=folder/(title+'-law.md')
+                    external(law)
+                    law.write_text(law.read_text(encoding='utf8').split('# User Profile-law')[0]
+                                   +'Active · Profile review'+chr(10),encoding='utf8')
+                    protected = external(folder/'About Me.md')
+                    portrait=lookup(protected).read_bytes()
+                observe()
+                ids=[external(folder/(title+n+'.md')) for n in ('first','second')]
+                for nid in ids:
+                    wire(title,lookup(nid).stem)
+                observe()
+                day(15 if space==VAULT.domain else 22)
+                activity.select(VAULT,observe(),enqueue=[hub],skip=[])
+                job=state()['review_queue'][-1]
+                if space==VAULT.person:
+                    rejected(lambda: submit(brief(),change=split(hub,branch('Other',protected))))
+                    rejected(lambda: submit(brief(),change=split(hub,branch('About Me (osk)',ids[0]))))
+                target=title+' group'
+                one=submit(brief(),change=split(hub,branch(target,ids[0])))
+                assert lookup(ids[0]).parent==folder/target
+                confirm(one)
+                if space==VAULT.person:
+                    assert lookup(protected).read_bytes()==portrait and person_review.active_profile(VAULT)
+                assert not totals(hub)
+            assert [e['kind'] for e in history()]==['split','keep','split','keep']
+            assert len(state()['review_queue'])==1
+        """)
+
+    def test_new_hub_is_visible_by_id_in_the_same_mutation(self):
+        self.case("""
+            with nodefile.mutation(VAULT):
+                idx=graph.Index(VAULT)
+                assert root in idx.by_id
+                made=write.create_node_locked(VAULT,'Branch','topic','topic','agent',
+                                              space=core.posix_rel(home/'Branch',VAULT.root),_idx=idx)
+                assert idx.by_id[made['id']][0]==home/'Branch'/'Branch.md'
+                assert idx.nodes['Branch']==idx.by_id[made['id']]
+        """)
+
+    def test_archiving_does_not_break_a_parent_predicate(self):
+        self.case("""
+            one=submit(brief(),change=split(root,branch('Index',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            p=lookup(root)
+            data=contract.parse(p)
+            p.write_bytes(nodefile.render(dict(data.meta, **{'derived-from':x}),data.body))
+            before=files()
+            rejected(lambda: confirm(one,change=transfer('merge',x,root,a,b,retire='archive')))
+            assert before==files()
+            kept=submit(brief(),change=transfer('merge',x,root,a,b,retire='note'))
+            confirm(kept)
+            assert lookup(x)==home/'Index.md'
+            assert contract.parse(p).edges('derived-from')==[x]
+        """)
+
+    def test_reassignment_resumes_only_at_the_same_destination(self):
+        self.case("""
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            with patch.object(node_moves,'review_move_locked',side_effect=OSError('stop')):
+                try:
+                    confirm(one,change=transfer('reassign',root,x,c))
+                except OSError:
+                    pass
+            holder=home/'Other'
+            external(holder/'Other.md')
+            (home/'Build').rename(holder/'Build')
+            external(home/'Build'/'Build.md')
+            rejected(brief)
+            assert lookup(c).parent==home
+            assert len(history())==1
+        """)
+
+    def test_blocked_resume_is_local_but_a_storage_failure_stops_the_queue(self):
+        self.case("""
+            from osk import growth, growth_daily
+            results = []
+            def run():
+                result = growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                    daily={'day':'2026-09-08','kind':'light'},capture=False,limit=1)
+                assert not result['ok'] and result['progress']['none']==[job['key']]
+                results.append(result)
+                return growth_daily._after_batch('light',result,{'light':0},set(),{},[])
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                answer = {'change':split(root,branch('Build',a,b))}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':answer}))
+                return None,0,None
+            with patch.object(growth,'_launch',launch), patch.object(node_moves,'review_move_locked',
+                                                                    side_effect=OSError('disk full')):
+                assert run()=='worker_fault'
+            # The half-written table of contents belongs to recovery, not ordinary repair.
+            assert not organization.pending(VAULT,['W1'])
+            assert organization.plan(VAULT,'W1')['status']!='complete'
+            target=home/'Build'/'Build.md'
+            target.rename(home/'replacement.md')
+            external(target)
+            def reassess(vault,command,text,env,cwd,timeout,directory):
+                data = json.loads(text.splitlines()[-1])
+                assert 'unconfirmed' in data and 'abandoned' not in data
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':{'defer':True}}))
+                return None,0,None
+            with patch.object(growth,'_launch',side_effect=reassess) as agent:
+                assert run() is None
+            assert agent.call_count==1 and 'abandoned' not in results[0]
+            assert results[1]['abandoned']['remaining']==2,results[1]
+            assert not history() and state()['review_queue']==[job]
+        """)
+
+    def test_limit_during_followup_keeps_the_attempt_and_next_day_resumes(self):
+        self.case("""
+            from osk import growth, growth_daily, growth_ledger
+            stages=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                stages.append((env['OSK_HUB_REVIEW'],data))
+                if len(stages)==1:
+                    reply={'change':split(root,branch('Build',a,b))}
+                elif len(stages)==2:
+                    (directory/'stdout.txt').write_text('denied')
+                    return None,1,None
+                else:
+                    reply={'confirm':data['pending']['id'],'assessment':'One entrance','keep':cluster_keep(data)}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':reply}))
+                return None,0,None
+            def run(day):
+                return growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  daily={'day':day,'kind':'light'},capture=False,limit=1)
+            with patch.object(growth,'_launch',launch):
+                with patch('osk.worker_usage.limited',return_value=True):
+                    attempted=run('2026-09-08')
+                excluded,done,_=growth_daily._spent_today(growth_ledger.ledger_records(VAULT),'2026-09-08')
+                assert attempted['state']=='incomplete' and job['key'] in excluded and done['light']==1
+                assert not history() and len(stages)==2
+                assert run('2026-09-09')['ok']
+            assert len(finished_changes())==1 and not state()['review_queue']
+            assert stages[1][1]['pending']==stages[2][1]['pending']
+            assert {k for k,_ in stages}=={job['key']}
+        """)
+
+    def test_person_exclusion(self):
+        self.profile_case(r"""
+            from osk import growth, growth_ledger
+            statute=contract.parse(law).body
+            assert 'Do not read' not in hub_review.prompt(offer,meta=True)
+            seen=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                assert data['profile_law']==statute
+                assert text.index('profile_law') < text.index('"tree"')
+                assert 'exclusion' in text.lower()
+                assert '-law' not in str(data['tree'])
+                assert hub_review.read_context(graph.Index(VAULT),env[hub_review.ENV],lookup(ids[1]))=={}
+                seen.append(data)
+                # The reviewer interprets the user's own wording and acts on the allowed topic only.
+                if 'pending' not in data:
+                    result={'change':split(hub,branch('Groups',ids[1]))}
+                else:
+                    result={'confirm':data['pending']['id'],'assessment':'Allowed topic has a clear entrance','keep':cluster_keep(data)}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':result}))
+                return None,0,None
+            with patch.object(growth,'_launch',launch):
+                run=growth._hub_batch(VAULT,[sys.executable,'-c','pass'],None,None,120,{'rid':'test'},None,job=job)
+            assert run['ok'] and len(seen)==2
+            assert lookup(ids[0]).parent==folder and lookup(ids[1]).parent==folder/'Groups'
+            assert 'Do not read' not in str(growth_ledger.ledger_records(VAULT))+str(state())
+        """)
+
+    def test_no_preview_outside_assignment(self):
+        self.case(r"""
+            import os
+            os.environ.update(OSK_GROWTH_WORKER='1', OSK_HUB_REVIEW=job['key'])
+            import mcp_server as m
+            folder=VAULT.root/VAULT.domain/'External'
+            other=external(folder/'External.md')
+            out=write.create_node(VAULT,'Outside Note','out-of-cluster confidential summary','Detailed just in Domain','gpt-6-astra',space=core.posix_rel(folder,VAULT.root))
+            wire('W1','Outside Note')
+
+            assert 'error' in m.read_node(out['id'])
+            payload = m.read_node(root)
+            assert 'body' in payload and 'Outside Note' in payload['body']
+            assert 'out-of-cluster confidential summary' not in str(payload),payload
+            assert 'out-of-cluster confidential summary' not in str(m.read_node(root,view='0:4000'))
+        """)
+
+    def test_existing_unresolved_entrance(self):
+        self.case(r"""
+            wire('W1', 'Build')
+            original=files()
+            try:
+                one=submit(brief(),change=split(root,branch('Build',a,b)))
+            except ValueError:
+                assert original==files() and not state().get('pending_structure'), (links(root),lookup(a))
+            else:
+                confirm(one)
+                assert links(root).count('Build')==1
+        """)
+
+    def test_storage_failure_stops_light_queue(self):
+        self.case(r"""
+            from osk import growth, growth_daily, growth_ledger
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                packet=json.loads(text.splitlines()[-1])
+                if "pending" in packet:
+                    answer={'confirm':packet['pending']['id'],'assessment':'looked good','keep':cluster_keep(packet)}
+                else:
+                    answer={'change':split(root,branch('NewPlace',a,b))}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':answer}))
+                return None,0,None
+            commands=[[sys.executable,'-c','pass'],[sys.executable,'-c','pass']]
+            attempts=[]
+            def batch(vault, command, kind, size, *, until, **args):
+                if kind !='light': return {'state':'skipped'}
+                attempts.append((args['daily']['provider'],args['exclude']))
+                return growth.run(vault, command, queues=['organization_jobs'], limit=size, **args)
+            def move(idx,src,target):
+                if len(attempts)==1: raise OSError("locked file")
+                return realmove(idx,src,target)
+            realmove=node_moves.review_move_locked
+            with (patch.object(growth_daily,'_by_provider',return_value={'provider1':commands[0],'provider2':commands[1]}),
+                  patch.object(growth_daily,'_week_limit',return_value=({'at':'datetime','limit':6},True)),
+                  patch.object(growth_daily,'_capture_first',return_value=({'captures':[]},[])),
+                  patch.object(growth_daily,'_batch',batch),patch.object(growth,'_launch',launch),
+                  patch.object(node_moves,'review_move_locked',side_effect=move)):
+                result=growth_daily._run_day(VAULT,commands, invocation='unknown', backlog=False)
+
+            _, counted, _ = growth_daily._spent_today(growth_ledger.ledger_records(VAULT),result['day'])
+            assert result['done']['light']==counted['light']==1, (result['done'],counted,attempts)
+            assert state()['review_queue']==[job] and not history()
+        """)
+
+    def test_new_path_link_during_interruption(self):
+        self.case(r"""
+            with patch.object(node_moves,'review_move_locked',side_effect=OSError('locked file')):
+                try: submit(brief(),change=split(root,branch('Build',a,b)))
+                except OSError: pass
+            path=core.posix_rel(lookup(b),VAULT.root)
+            write.update_node(VAULT,'Delta',body='See [['+path+']]',expect_hash=core.sha256_file(lookup(d)))
+
+            assert graph.Index(VAULT).locate(path)
+            view=dropped('path link would break')
+            assert not history() and lookup(b).parent==home
+            assert graph.Index(VAULT).locate(contract.parse(lookup(d)).wikilinks()[0]), 'New link was broken'
+            x=next(h['hub_id'] for h in view['tree'] if h['title']=='Build')
+            confirm(submit(view,change=transfer('reassign',root,x,a)))
+            assert lookup(a).parent.name=='Build' and lookup(b).parent==home and len(finished_changes())==1
+        """)
+
+    def test_edited_after_arrival(self):
+        self.case(r"""
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            p=lookup(a)
+            assert write.update_node(VAULT,p.stem,body='Ordinary new evidence',expect_hash=core.sha256_file(p))['ok']
+            confirm(brief())
+            assert len(finished_changes())==1 and 'Ordinary new evidence' in contract.parse(p).body
+        """)
+
+    def test_deleted_unmoved_sibling(self):
+        self.case(r"""
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            assert node_moves.delete_node(VAULT,'Delta',expect_hash=core.sha256_file(lookup(d)))['ok']
+            confirm(brief())
+            assert len(finished_changes())==1
+        """)
+
+    def test_codex_review_cwd(self):
+        self.case("""
+            from osk import growth
+            folder=VAULT.root/VAULT.domain/'Other'
+            other=external(folder/'Other.md')
+            observe()
+            external(folder/'Topic.md')
+            wire('Other','Topic')
+            observe()
+            day(15)
+            captured=[]
+            def capture(vault,command,text,env,cwd,timeout,directory):
+                with growth._launch_cwd(vault,command,cwd) as actual:
+                    captured.append((env[hub_review.ENV],command,actual))
+                packet=({'osk_meta':{'enqueue':[],'skip':[other]}} if env[hub_review.ENV]=='meta'
+                        else {'osk_organization':{'defer':True}})
+                (directory/'stdout.txt').write_text(json.dumps(packet))
+                return None,0,None
+            command=['codex','exec','--json','--sandbox','read-only','--model','gpt-6.2-sol','-']
+            with (patch.object(growth.worker_process,'check_command',return_value={'ok':True,'executable':'codex'}),
+                  patch.object(growth.worker_preflight,'codex_layers',return_value={}) as layers,
+                  patch.object(growth,'_launch',capture)):
+                for explicit in (None,None,folder):
+                    growth.run(VAULT,command,cwd=explicit,worker_env={},queues=['organization_jobs'],
+                               capture=False,limit=1,daily={'day':'2026-09-15','kind':'light'})
+            assert [k for k,_,_ in captured]==['meta',job['key'],job['key']]
+            for (_,args,actual),config in zip(captured,layers.call_args_list,strict=True):
+                assert '--ephemeral' in args
+                assert growth.adapters.codex.review_cwd(args,actual)==Path(config.args[1])
+            assert [p for _,_,p in captured]==[VAULT.root,VAULT.root,folder]
+        """)
+
+    def test_preflight_existing_hub(self):
+        self.case(r"""
+            p=lookup(root)
+            original=p.read_text(encoding="utf8")
+            p.write_text(original.replace(chr(10)+'---'+chr(10), chr(10)+'tags: [topic]'+chr(10)+'---'+chr(10), 1),encoding="utf8")
+            assert 'tags' in contract.parse(p).meta
+            original_files=files()
+            rejected(lambda:submit(brief(),change=split(root,branch('Build',a,b))))
+            assert files()==original_files and not state().get('pending_structure'),(lookup(a), (home/'Build').exists())
+        """)
+
+    def test_interrupted_then_new_listing(self):
+        self.case(r"""
+            with patch.object(node_moves,'review_move_locked',side_effect=OSError('locked')):
+                try: submit(brief(),change=split(root,branch('Build',a,b)))
+                except OSError: pass
+
+            node('Epsilon')
+            confirm(brief())
+            assert 'Epsilon' in links(root)
+            assert len(finished_changes())==1 and lookup(b).parent.name=='Build'
+        """)
+
+    def test_profile_revision_changes_during_a_review(self):
+        self.profile_case(r"""
+            from osk import growth
+            def revise(vault,command,text,env,cwd,timeout,directory):
+                key=env[hub_review.ENV]
+                assert 'Do not read' in text
+                law.write_text(law.read_text(encoding='utf8')+'Also skip OpenTopic.\n',encoding='utf8')
+                assert person_review.active_profile(VAULT)
+                rejected(lambda: hub_review.read_context(graph.Index(VAULT),key,lookup(ids[1])))
+                packet={'change':split(hub,branch('Details',ids[1]))}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
+                return None,0,None
+            with patch.object(growth,'_launch',revise):
+                result=growth._hub_batch(VAULT,[sys.executable,'-c','pass'],None,None,120,{'rid':'test'},None,job=job)
+            assert not result['ok'] and job in state()['review_queue']
+            assert 'Also skip OpenTopic.' in brief()['profile_law']
+            assert not history() and not (folder/'Details').exists()
+        """)
+
+    def test_correction_stays_in_the_same_private_assignment(self):
+        self.case(r"""
+            from osk import growth,growth_ledger
+            p=lookup(root)
+            s=contract.parse(p).body.replace('- [[Alpha]]','- [[Alpha]] — notes')
+            write.update_node(VAULT,'W1',body=s,expect_hash=core.sha256_file(p))
+            answers=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                answers.append(data)
+                if len(answers)==1:
+                    packet={'change':split(root,branch('Build',a,b))}
+                else:
+                    assert 'annotated' in data['rejected'].lower()
+                    assert 'pending' not in data
+                    packet={'keep':[{'hub_id':root,'reason':'keep the explanation'}]}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
+                return None,0,None
+            with patch.object(growth,'_launch',launch):
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  capture=False,limit=1,daily={'day':'2026-09-08','kind':'light'})
+            assert result['ok'] and len(answers)==2 and result['selected']==1
+            assert history()[0]['kind']=='keep' and lookup(a).parent==home
+            stats=result['organization_effort']
+            assert stats['calls']==2 and not stats['split'] and not stats['moved']
+            day(9)
+            assert not activity.meta_input(VAULT)
+            assert answers[-1]['rejected'] not in str(growth_ledger.ledger_records(VAULT))
+        """)
+
+    def test_hub_drafter_and_review_model_are_separate(self):
+        self.case(r"""
+            one=hub_review.submit(VAULT,job,brief(),{'change':split(root,branch('Build',a,b))},model='claude-opus-5-6')
+            x=one['pending']['results'][0]['hub_id']
+            two=hub_review.submit(VAULT,job,one,{'confirm':one['pending']['id'],'assessment':'useful',
+                                  'change':split(root,branch('Design',c))},model='unknown')
+            y=two['pending']['results'][0]['hub_id']
+            confirm(two)
+            assert contract.parse(lookup(x)).meta['drafter']=='opus-5.6'
+            assert contract.parse(lookup(y)).meta['drafter']=='agent'
+            assert [h['model'] for h in finished_changes()]==['claude-opus-5-6','unknown']
+        """)
+
+    def test_light_plan_reconciles_once_without_new_candidates(self):
+        self.case(r"""
+            from osk import growth
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':{'defer':True}}))
+                return None,0,None
+            with patch.object(growth,'_launch',launch),patch.object(activity,'_reconcile',wraps=activity._reconcile) as observe_calls:
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,
+                                  limit=1,daily={'day':'2026-09-08','kind':'light'})
+                assert result['review_role']=='organization'
+                assert observe_calls.call_count==1,observe_calls.call_count
+        """)
+
+    def test_resume_uses_live_prose_and_only_stores_membership(self):
+        self.case(r"""
+            p=lookup(root)
+            private='Text unrelated to the job'
+            write.update_node(VAULT,'W1',body=private+chr(10)+contract.parse(p).body,expect_hash=core.sha256_file(p))
+            with patch.object(node_moves,'review_move_locked',side_effect=OSError('locked')):
+                try: submit(brief(),change=split(root,branch('Build',a,b)))
+                except OSError: pass
+            record=state()['pending_structure'][job['key']]
+            assert private not in str(record) and 'patches' not in record
+            one=brief()
+            assert 'moves' not in state()['pending_structure'][job['key']]
+            x=one['pending']['results'][0]['hub_id']
+            two=confirm(one,change=split(root,branch('Second',c)))
+            y=two['pending']['results'][0]['hub_id']
+            three=confirm(two,change=transfer('reassign',root,y,x))
+            article=external(lookup(x).parent/'Additional.md')
+            wire('Build','Additional')
+            confirm(brief())
+            assert lookup(article).parent.parent==lookup(y).parent
+            assert private in contract.parse(p).body and len(finished_changes())==3
+        """)
+
+    def test_correction_is_bounded_and_does_not_leak_context(self):
+        self.case(r"""
+            from osk import growth, growth_ledger
+            other=external(VAULT.root/VAULT.domain/'Other'/'Other.md')
+            outside=external(lookup(other).parent/'Occupied.md')
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                if 'rejected' in data:
+                    assert 'unique title' in data['rejected'] and 'Occupied' not in data['rejected']
+                answer={'change': split(root,branch('Occupied',a))}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':answer}))
+                return None,0,None
+            with patch.object(growth,'_launch',side_effect=launch) as mocked:
+                run=growth._hub_batch(VAULT,[sys.executable,'-c','pass'],None,None,90,{'rid':'test'},None,job=job)
+            assert mocked.call_count==2 and run['state']=='incomplete'
+            assert state()['review_queue']==[job] and not history()
+            assert 'Occupied' not in str(growth_ledger.ledger_records(VAULT))
+        """)
+
+    def test_preflight_unresolved_path_to_future_hub(self):
+        self.case(r"""
+            future=home/'Build'/'Build.md'
+            wire('W1',core.posix_rel(future,VAULT.root))
+            original=files()
+            try:
+                one=submit(brief(),change=split(root,branch('Build',a)))
+            except ValueError:
+                assert original==files() and not state().get('pending_structure')
+            else:
+                confirm(one)
+                assert len(finished_changes())==1
+        """)
+
+    def test_review_without_candidates_still_records_today(self):
+        self.case(r"""
+            from osk import growth
+            folder=VAULT.root/VAULT.domain/'Other'
+            other=external(folder/'Other.md')
+            observe()
+            external(folder/'Article.md')
+            run=growth.run(VAULT,[sys.executable,'-c','print(\'{"osk_organization":{"defer":true}}\')'],
+                           queues=['organization_jobs'],capture=False,limit=1,daily={'day':'2026-09-08','kind':'light'})
+            assert run['review_role']=='organization'
+            assert totals(other)=={'2026-09-08':1},state()
+        """)
+
+    def test_profile_interruption_uses_fresh_law_before_any_more_moves(self):
+        self.profile_case(r"""
+            with patch.object(node_moves,'review_move_locked',side_effect=OSError('locked')):
+                try: submit(brief(),change=split(hub,branch('Details',ids[1])))
+                except OSError: pass
+            law.write_text(law.read_text(encoding='utf8')+'Keep the new grouping if helpful.\n',encoding='utf8')
+            current=brief()
+            assert 'Keep the new grouping' in current['profile_law'] and 'pending' not in current
+            assert lookup(ids[1]).parent==folder and not history()
+            proposal=current['interrupted']
+            rejected(lambda: submit(current,confirm=proposal['id'],assessment='not applied'))
+            review=submit(current,resume=proposal['id'])
+            assert review['pending']['id']==proposal['id'] and lookup(ids[1]).parent.name=='Details'
+            confirm(review)
+            assert len(finished_changes())==1
+        """)
+
+    def test_merge_cannot_retire_an_interrupted_hub_with_new_members(self):
+        self.case(r"""
+            first=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=first['pending']['results'][0]['hub_id']
+            with patch.object(node_moves,'review_move_locked',side_effect=OSError('locked')):
+                try: confirm(first,change=transfer('merge',x,root,a,b,retire='note'))
+                except OSError: pass
+            p=lookup(x).parent/'New.md'
+            extra=external(p)
+            wire('Build','New')
+            view=brief()
+            assert view['added_ids']==[extra]
+            rejected(lambda: submit(view,resume=view['interrupted']['id']))
+            rejected(lambda: submit(view,change=transfer('merge',x,root,a,b,retire='note')))
+            assert lookup(x).parent==lookup(extra).parent and placement.is_hub(lookup(x))
+            assert lookup(a).parent==lookup(b).parent==p.parent and len(history())==1
+        """)
+
+    def test_replay_checks_survive_a_copied_input_without_retaining_queue_keys(self):
+        self.case(r"""
+            first=brief()
+            again=json.loads(json.dumps(first))
+            change=split(root,branch('Build',a,b))
+            arrived=submit(first,change=change)
+            assert submit(again,change=change)['pending']==arrived['pending']
+            second=confirm(arrived,change=split(root,branch('Design',c)))
+            assert submit(again,change=change)['pending']==second['pending']
+            rejected(lambda: submit(again,change=split(root,branch('Modified',a,b))))
+            confirm(second)
+            assert len(finished_changes())==2 and job['key'] not in str(history())
+        """)
+
+    def test_future_member_path(self):
+        self.case("""
+            one=submit(brief(),change=split(root,branch('Build',a)))
+            x=one['pending']['results'][0]['hub_id']
+            dst=home/'Build'/'Beta.md'
+            ref=core.posix_rel(dst,VAULT.root)
+            wire('Build',ref)
+            two=confirm(one,change=transfer('reassign',root,x,b))
+            assert lookup(b)==dst and links(x)==['Alpha',ref],links(x)
+            wire('Build','Gamma')
+            wire('Build',core.posix_rel(home/'Build'/'Gamma.md',VAULT.root))
+            original=files()
+            rejected(lambda: confirm(two,change=transfer('reassign',root,x,c)))
+            assert files()==original and len(history())==2 and not state().get('pending_structure')
+        """)
+
+    def test_incompatible_confirmation_cannot_spend_days_without_a_reviewer(self):
+        self.case("""
+            from osk import growth
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            node_moves.move_node(VAULT,'Delta',core.posix_rel(home/'Build',VAULT.root))
+            rejected(lambda: confirm(one))
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                assert 'pending' not in data and data['unconfirmed']==one['pending']['id']
+                assert any(item['id']==d for item in data['tree'][1]['items'])
+                answer={'keep':[{'hub_id':root,'reason':'Current layout includes Delta'}]}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':answer}))
+                return None,0,None
+            day(9)
+            with patch.object(growth,'_launch',side_effect=launch) as agent:
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  daily={'day':'2026-09-09','kind':'light'},capture=False,limit=1)
+            assert result['ok'] and agent.call_count==1, result
+            assert [e['kind'] for e in history()]==['keep'] and lookup(d).parent==home/'Build'
+            assert not state()['review_queue'] and not state().get('pending_structure')
+            node('Next')
+            assert totals()=={'2026-09-09':1}
+        """)
+
+    def test_reassessment_preserves_evidence_until_a_replacement_is_accepted(self):
+        self.case("""
+            from osk import growth
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            node_moves.delete_node(VAULT,'Alpha',core.sha256_file(lookup(a)))
+            old=state()['pending_structure']
+            rejected(lambda: confirm(one))
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                assert data['unconfirmed']==one['pending']['id']
+                packet={'defer':True} if 'rejected' in data else {'change':split(root,branch('Bad/Name',c))}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
+                return None,0,None
+            with patch.object(growth,'_launch',side_effect=launch) as agent:
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  daily={'day':'2026-09-09','kind':'light'},capture=False,limit=1)
+            assert result['state']=='incomplete' and agent.call_count==2, result
+            assert state()['pending_structure']==old and not history()
+            two=submit(brief(),change=split(root,branch('More',c)))
+            confirm(two)
+            assert [e['id'] for e in finished_changes()]==[two['pending']['id']]
+        """)
+
+    def _title_feedback(self, title, setup=''):
+        self.case(setup + f"""
+            from osk import growth
+            calls=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                calls.append(data)
+                if len(calls)==1:
+                    answer=dict(change=split(root,branch({title!r},a,b)))
+                else:
+                    assert 'title' in data['rejected'].lower()
+                    answer=dict(keep=[dict(hub_id=root,reason='sufficient')])
+                (directory/'stdout.txt').write_text(json.dumps(dict(osk_organization=answer)))
+                return None,0,None
+            with patch.object(growth,'_launch',launch):
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  capture=False,limit=1,daily=dict(day='2026-09-08',kind='light'))
+            assert result['ok'] and len(calls)==2 and lookup(a).parent==home
+            assert [e['kind'] for e in history()]==['keep']
+        """)
+
+    def test_invalid_split_title_feedback(self):
+        self._title_feedback('Coding/Tests')
+
+    def test_occupied_sibling_feedback(self):
+        self._title_feedback('tools', """
+            external(home/'Tools'/'Tools.md')
+            wire('W1','Tools')
+        """)
+
+    def test_archive_with_backlinks_feedback(self):
+        self.case("""
+            from osk import growth
+            one=submit(brief(),change=split(root,branch('Temporary',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            wire('Delta','Temporary')
+            calls=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                calls.append(data)
+                if len(calls)==1:
+                    packet={'confirm':one['pending']['id'],'assessment':'tested',
+                            'change':transfer('merge',x,root,a,b,retire='archive')}
+                elif len(calls)==2:
+                    assert 'note' in data['rejected'] and 'Delta' not in data['rejected']
+                    packet={'change':transfer('merge',x,root,a,b,retire='note')}
+                else:
+                    packet={'confirm':data['pending']['id'],'assessment':'Original note retained','keep':cluster_keep(data)}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
+                return None,0,None
+            with patch.object(growth,'_launch',launch):
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  capture=False,limit=1,daily={'day':'2026-09-08','kind':'light'})
+            assert result['ok'] and len(calls)==3 and lookup(x)==home/'Temporary.md'
+            assert [e['kind'] for e in history()]==['split','merge','keep']
+        """)
+
+    def test_locked_assignment_state_does_not_lose_run_record(self):
+        self.profile_case("""
+            from osk import growth,growth_ledger
+            queue=state()['review_queue']
+            assert queue[0]['cluster_id']==root and len(queue)==2
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                obj={'keep':[{'hub_id':root,'reason':'Good as is'}]}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':obj}))
+                return None,0,None
+            real_write=nodefile.write_file
+            writes=[]
+            def locked(path, data, *args, **kwargs):
+                if path.name.startswith('osk-organization-'):
+                    writes.append(path)
+                    raise PermissionError('org state in use')
+                return real_write(path,data,*args,**kwargs)
+            with patch.object(growth,'_launch',launch), patch.object(nodefile,'write_file',locked):
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  capture=False,limit=1,daily={'day':'2026-09-15','kind':'light'})
+            assert result['state']=='fault' and state()['review_queue']==queue and len(writes)==1
+            assert [e['kind'] for e in growth_ledger.ledger_records(VAULT)]==['plan','run']
+        """)
+
+    def test_empty_hub_retirement(self):
+        self.case("""
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            rejected(lambda: confirm(one,change=transfer('merge',x,root,retire='archive')))
+            two=submit(brief(),change=transfer('reassign',x,root,a,b))
+            three=confirm(two,change=transfer('merge',x,root,retire='archive'))
+            assert x not in graph.Index(VAULT).by_id
+            confirm(three)
+            assert finished_changes()[-1]['moved_ids']==[] and 'Build' not in links(root)
+        """)
+
+    def test_folder_metadata(self):
+        self.case("""
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            folder=home/'Build'
+            junk=folder/'.DS_Store'
+            junk.write_text('metadata')
+            attachment=folder/'notes.txt'
+            attachment.write_text('user data')
+            change=transfer('merge',x,root,a,b,retire='archive')
+            rejected(lambda: confirm(one,change=change))
+            assert attachment.read_text()=='user data' and lookup(a).parent==folder
+            attachment.unlink()
+            two=submit(brief(),change=change)
+            assert x not in graph.Index(VAULT).by_id and junk.read_text()=='metadata'
+            attachment.write_text('new data')
+            rejected(lambda: confirm(two,change=split(root,branch('Build',a,b))))
+            assert attachment.read_text()=='new data'
+            attachment.unlink()
+            three=submit(brief(),change=split(root,branch('Build',a,b)))
+            assert lookup(a).parent==folder and junk.read_text()=='metadata'
+            confirm(three)
+        """)
+
+    def test_scope_memory_path(self):
+        self.case("""
+            from osk import scope_memory
+            ref=core.posix_rel(lookup(a),VAULT.root)[:-3]
+            scope_memory.replace(VAULT,'test',text=f'Check [[{ref}]]',space='00_Scope/W1')
+            assert graph.Index(VAULT).locate(ref)[0]==lookup(a)
+            original=files()
+            rejected(lambda: submit(brief(),change=split(root,branch('Build',a,b))))
+            assert files()==original and not state().get('pending_structure')
+            scope_memory.replace(VAULT,'test',space='00_Scope/W1',edits=[{'old_text':ref,'new_text':'Alpha'}])
+            confirm(submit(brief(),change=split(root,branch('Build',a,b))))
+            assert graph.Index(VAULT).locate('Alpha')[0]==lookup(a)
+        """)
+
+    def test_unreachable_destination(self):
+        self.case(r"""
+            x=external(home/'Build'/'Build.md')
+            before=files()
+            rejected(lambda: submit(brief(),change=transfer('reassign',root,x,b)))
+            assert files()==before and not state().get('pending_structure')
+            assert 'Beta' in links(root)
+        """)
+
+    def test_disconnected_before_confirmation(self):
+        self.case(r"""
+            x=external(home/'Build'/'Build.md')
+            wire('W1','Build')
+            v=submit(brief(),change=transfer('reassign',root,x,b))
+            write.update_node(VAULT,'W1',old_text='- [[Build]]',new_text='',expect_hash=core.sha256_file(lookup(root)))
+            rejected(lambda: confirm(v))
+            assert not history() and brief().get('unconfirmed')==v['pending']['id']
+        """)
+
+    def test_unreadable_title(self):
+        self.case(r"""
+            name='Python `asyncio`'
+            before=files()
+            rejected(lambda: submit(brief(),change=split(root,branch(name,a,b))))
+            assert 'pending' not in brief()
+            count=contract.parse(lookup(root)).body.count('[['+name+']]')
+            assert files()==before and not state().get('pending_structure'), (count,links(root))
+        """)
+
+    def test_unclosed_code_fence(self):
+        self.case(r"""
+            one=submit(brief(),change=split(root,branch('Build',a)))
+            x=one['pending']['results'][0]['hub_id']
+            write.update_node(VAULT,'Build',body=contract.parse(lookup(x)).body+'\n\n```python\nprint(1)',expect_hash=core.sha256_file(lookup(x)))
+            before=files()
+            rejected(lambda: confirm(one,change=transfer('reassign',root,x,b)))
+            assert files()==before and not state().get('pending_structure')
+        """)
+
+    def test_future_path_visible_to_repairs(self):
+        self.case(r"""
+            one=submit(brief(),change=split(root,branch('Build',a)))
+            x=one['pending']['results'][0]['hub_id']
+            ref=core.posix_rel(home/'Build'/'Beta.md',VAULT.root)
+            wire('Build',ref)
+            confirm(confirm(one,change=transfer('reassign',root,x,b)))
+            issues=organization.snapshot(VAULT,'W1')['issues']
+            assert not issues,issues
+            write.node_placement(VAULT,lookup(b),graph.Index(VAULT))
+            assert links(x)==['Alpha',ref]
+        """)
+
+    def test_create_below_future_path(self):
+        self.case(r"""
+            one=submit(brief(),change=split(root,branch("Build",a),branch("Other",b)))
+            x,y=[v['hub_id'] for v in one["pending"]["results"]]
+            ref=core.posix_rel(home/'Build'/'Other'/'Other.md',VAULT.root)
+            wire("Build",ref)
+            two=confirm(one,change=transfer('reassign',root,x,y))
+            confirm(two)
+            write.create_node(VAULT,'Fresh','Fresh','test','gpt-6-astra',space='00_Scope/W1/Build/Other')
+            assert links(x)==['Alpha',ref],links(x)
+        """)
+
+    def test_direct_id_listing(self):
+        self.case(r"""
+            write.update_node(VAULT,'W1',old_text='[[Alpha]]',new_text='[['+a+']]',expect_hash=core.sha256_file(lookup(root)))
+            before=brief()
+            assert not organization.snapshot(VAULT,'W1')['issues']
+            confirm(submit(before,change=split(root,branch('Build',a,b))))
+            assert before['tree'][0]['items'][0]['id']==a
+            assert a not in links(root) and len(finished_changes())==1
+        """)
+
+    def test_protect_after_interruption(self):
+        self.case(r"""
+            from osk import approval_acts,approvals
+            one=submit(brief(),change=split(root,branch('Build',a),branch('Tests',b)))
+            x,y=[r['hub_id'] for r in one['pending']['results']]
+            reg='00_Scope/W1/Tests'
+            with patch.object(node_moves,'review_move_locked',side_effect=PermissionError('locked directory')):
+                try: confirm(one,change=transfer('reassign',root,x,y))
+                except PermissionError: pass
+            assert state()['pending_structure'][job['key']]['moves']
+            approval_acts.protect(VAULT,reg,'preserve this subtree')
+            before=files()
+            dropped('Check protection')
+            assert files()==before and approvals.containing_regions(VAULT,lookup(y))==[reg]
+        """)
+
+    def test_process_failure_vs_refusal(self):
+        self.case(r"""
+            from osk import growth, growth_daily, growth_ledger
+            cmd = [sys.executable,'-c','raise SystemExit(1)']
+            result = growth.run(VAULT,cmd,queues=['organization_jobs'],capture=False,limit=1,
+                                daily={'day':date.today().isoformat(),'kind':'light'})
+            assert result['returncode']==1 and not result['ok']
+            assert growth_daily._after_batch('light',result,{'light':0},set(),{},[])=='worker_fault'
+            assert not growth_ledger.daily_active(VAULT) and state()['review_queue']==[job]
+        """)
+
+    def test_interrupted_merge_with_new_note(self):
+        self.case(r"""
+            from osk import growth
+            first=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=first['pending']['results'][0]['hub_id']
+            with patch.object(node_moves,'review_move_locked',side_effect=PermissionError('locked')):
+                try: confirm(first,change=transfer('merge',x,root,a,b,retire='note'))
+                except PermissionError: pass
+            extra=write.create_node(VAULT,'New','New','inbox','gpt-6-astra',space='00_Scope/W1/Build')
+            before=state()['pending_structure']
+            calls=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                calls.append(json.loads(text.splitlines()[-1]))
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':{'defer':True}}))
+                return None,0,None
+            with patch.object(growth,'_launch',launch):
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  capture=False,limit=1,daily={'day':'2026-09-09','kind':'light'})
+            assert result['state']=='incomplete' and len(calls)==1
+            assert calls[0]['interrupted']['id']==before[job['key']]['event']['id']
+            assert 'pending' not in calls[0] and extra['id'] in str(calls[0])
+            assert before==state()['pending_structure'] and len(history())==1
+            assert lookup(extra['id']).parent==lookup(x).parent==home/'Build'
+        """)
+
+    def test_private_feedback_context(self):
+        self.case(r"""
+            from osk import growth,growth_ledger
+            ref=core.posix_rel(lookup(a),VAULT.root)
+            write.update_node(VAULT,'Delta',body='Path [['+ref+']]',expect_hash=core.sha256_file(lookup(d)))
+            calls=[]
+            change=split(root,branch('Build',a,b))
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                calls.append(data)
+                packet={'defer':True} if 'rejected' in data else {'change':change}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
+                return None,0,None
+            with patch.object(growth,'_launch',launch),patch('osk.worker_usage.limited') as limited:
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  capture=False,limit=1,daily={'day':'2026-09-08','kind':'light'})
+            assert result['state']=='incomplete' and not limited.called
+            assert len(calls)==2 and 'rejected' in calls[1]
+            assert 'Build' not in str(growth_ledger.ledger_records(VAULT))
+            assert calls[1]['proposal']==change and a in calls[1]['rejected']
+            assert 'Delta' not in calls[1]['rejected'] and ref not in calls[1]['rejected']
+        """)
+
+    def test_first_move_fault_does_not_starve_next(self):
+        self.case(r"""
+            from osk import growth
+            target=VAULT.root/VAULT.domain/'Second'
+            second=external(target/'Second.md')
+            observe()
+            external(target/'Topic.md')
+            wire('Second','Topic')
+            observe()
+            day(15)
+            activity.select(VAULT,observe(),enqueue=[second],skip=[])
+            queue=state()['review_queue']
+            assert not organization.pending(VAULT)
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                answer={'change':split(root,branch('Build',a,b))} if data['hub_id']==root else {'defer':True}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':answer}))
+                return None,0,None
+            results=[]
+            with patch.object(growth,'_launch',launch),patch.object(node_moves,'review_move_locked',side_effect=PermissionError('locked')):
+                for n in (15,16):
+                    day(n)
+                    run=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                   daily={'day':'2026-09-%02d'%n,'kind':'light'},capture=False,limit=1)
+                    results.append((run['state'],run['progress']['none']))
+            assert results==[('fault',[queue[0]['key']]), ('incomplete',[queue[1]['key']])],results
+        """)
+
+    def test_unrelated_sibling_during_reassessment(self):
+        self.case(r"""
+            one=submit(brief(),change=split(root,branch('Build',a),branch('Docs',b)))
+            node_moves.move_node(VAULT,'Delta',core.posix_rel(home/'Build',VAULT.root))
+            view=brief()
+            assert 'unconfirmed' in view
+            write.create_node(VAULT,'New','New','inbox','gpt-6-astra',space='00_Scope/W1/Docs')
+            two=submit(view,change=split(root,branch('More',c)))
+            confirm(two)
+            assert [e['id'] for e in finished_changes()]==[two['pending']['id']]
+        """)
+
+    def test_cleanup_after_worker_exit(self):
+        self.case(r"""
+            from osk import growth, growth_ledger
+            import os
+            rmdir = os.rmdir
+            locked = []
+            def hold(directory, *args, **kwargs):
+                if Path(directory).name.startswith('osk-hub-'):
+                    locked.append(Path(directory))
+                    raise PermissionError('worker cwd still in use')
+                return rmdir(directory, *args, **kwargs)
+            packet = json.dumps({'osk_organization':{'defer':True}})
+            with patch.object(os,'rmdir',hold):
+                result=growth.run(VAULT,[sys.executable,'-c','print('+repr(packet)+')'],
+                                  queues=['organization_jobs'],capture=False,limit=1,daily={'day':'2026-09-08','kind':'light'})
+            assert locked and not any(p.is_file() for p in locked[0].rglob('*'))
+            assert result['state']=='incomplete' and [r['kind'] for r in growth_ledger.ledger_records(VAULT)]==['plan','run']
+        """)
+
+    def test_amend_interrupted_merge_after_one_arrival(self):
+        self.case(r"""
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            real=node_moves.review_move_locked
+            def stop(idx,src,dest):
+                if src.stem=='Beta':
+                    raise PermissionError('busy')
+                real(idx,src,dest)
+            with patch.object(node_moves,'review_move_locked',side_effect=stop):
+                try: confirm(one,change=transfer('merge',x,root,a,b,retire='note'))
+                except PermissionError: pass
+            assert lookup(a).parent==home and lookup(b).parent==home/'Build'
+            new=write.create_node(VAULT,'Extra','Extra','data','gpt-6-astra',space='00_Scope/W1/Build')['id']
+            saved=state()['pending_structure']
+            view=brief()
+            assert view['added_ids']==[new]
+            rejected(lambda: submit(view,keep=[{'hub_id':root,'reason':'Leave it'}]))
+            rejected(lambda: submit(view,change=transfer('merge',x,root,b,new,retire='note')))
+            assert state()['pending_structure']==saved
+            change=transfer('merge',x,root,a,b,new,retire='note')
+            with patch.object(node_moves,'review_move_locked',wraps=real) as ops:
+                arrived=submit(view,change=change)
+            assert not any(call.args[1].stem=='Alpha' for call in ops.call_args_list)
+            assert arrived['pending']['id']!=view['interrupted']['id']
+            confirm(arrived)
+            assert [r['kind'] for r in history()]==['split','merge','keep'] and finished_changes()[-1]['moved_ids']==[a,b,new]
+            for nid in (a,b,new,x):
+                assert lookup(nid).parent==home and links(root).count(lookup(nid).stem)==1
+            assert not state()['review_queue'] and not state().get('pending_structure')
+        """)
+
+    def _interrupted_branch(self, code):
+        self.case(r"""
+            real=node_moves.review_move_locked
+            with stop('Beta'):
+                try: submit(brief(),change=split(root,branch('Build',a,b)))
+                except PermissionError: pass
+            x=state()['pending_structure'][job['key']]['event']['results'][0]['hub_id']
+            p=lookup(x)
+            src=p.read_text(encoding='utf8')
+            assert '[[Beta]]' in src
+        """ + code)
+
+    def test_resume_split_rejects_a_duplicate_listing(self):
+        self._interrupted_branch(r"""
+            p.write_text(src+chr(10)+'- [[Beta]]'+chr(10),encoding='utf8')
+            before=files()
+            dropped('list a member twice')
+            assert lookup(b).parent==home and files()==before
+        """)
+
+    def test_resume_split_rechecks_created_branch(self):
+        self._interrupted_branch(r"""
+            p.write_text(src.replace('[[Beta]]','').rstrip()+chr(10)+'keep this sentence'+chr(10),encoding='utf8')
+            with patch.object(node_moves,'review_move_locked',wraps=real) as moves:
+                after=brief()
+            assert [call.args[1].stem for call in moves.call_args_list]==['Beta']
+            assert links(x).count('Beta')==1 and 'keep this sentence' in p.read_text(encoding='utf8')
+            confirm(after)
+            assert len(finished_changes())==1 and not state()['review_queue']
+        """)
+
+    def test_dotted_paths_before_and_after_organization(self):
+        self.case(r"""
+            version=node('v6.2-spec')['id']
+            ref=core.posix_rel(lookup(version),VAULT.root)[:-3]
+            wire('Delta',ref)
+            old=files()
+            rejected(lambda: submit(brief(),change=split(root,branch('Build',version))))
+            assert files()==old and graph.Index(VAULT).locate(ref)[0]==lookup(version)
+            write.update_node(VAULT,'Delta',body='See [[v6.2-spec]]',expect_hash=core.sha256_file(lookup(d)))
+            one=submit(brief(),change=split(root,branch('v6.2',a)))
+            x=one['pending']['results'][0]['hub_id']
+            entrance=core.posix_rel(lookup(x),VAULT.root)[:-3]
+            p=lookup(root)
+            p.write_text(p.read_text(encoding='utf8').replace('[[v6.2]]','[['+entrance+']]'),encoding='utf8')
+            ref=core.posix_rel(home/'v6.2'/'v6.2-spec',VAULT.root)
+            wire('v6.2',ref)
+            confirm(confirm(one,change=transfer('reassign',root,x,version)))
+            assert graph.Index(VAULT).locate(ref)[0]==lookup(version)
+            assert links(x)==['Alpha',ref]
+            write.create_node(VAULT,'Fresh','Fresh','ok','gpt-6-astra',space='00_Scope/W1/v6.2')
+            assert 'v6.2' not in links(root) and links(root).count(entrance)==1
+        """)
+
+    def test_locked_activity_before_meta_or_queue_selection(self):
+        self.case(r"""
+            from osk import growth,growth_daily,growth_ledger
+            more=VAULT.root/VAULT.domain/'Second'
+            second=external(more/'Second.md')
+            observe()
+            external(more/'Topic.md')
+            observe()
+            day(16)
+            assert any(item['hub_id']==second for item in observe())
+            queue=state()['review_queue']
+            external(home/'New.md')
+            real_write=nodefile.write_file
+            def locked(path,data,*args,**kwargs):
+                if path.name.startswith('osk-organization-'):
+                    raise PermissionError('private path')
+                return real_write(path,data,*args,**kwargs)
+            with patch.object(growth,'_launch') as launch,patch.object(nodefile,'write_file',locked):
+                for exclude in ([],[hub_review.META]):
+                    result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,
+                                      exclude=exclude,limit=1,daily={'day':'2026-09-16','kind':'light'})
+                    done,errors,skipped={'light':0},[],set()
+                    assert growth_daily._after_batch('light',result,done,skipped,{},errors)=='worker_fault'
+                    assert done=={'light':0} and not skipped and errors and 'private path' not in str(errors)
+                assert not launch.called and state()['review_queue']==queue
+                assert not growth_ledger.ledger_records(VAULT)
+            assert any(item['hub_id']==second for item in observe())
+        """)
+
+    def _moved_during_interruption(self, change, reason):
+        """The rest of a split can never arrive. Release the cluster on the next run and log why."""
+        self.case(r"""
+            from osk import growth, growth_ledger, growth_status
+            with stop('Beta'):
+                try: submit(brief(),change=split(root,branch('Build',a,b)))
+                except PermissionError: pass
+            event=state()['pending_structure'][job['key']]['event']
+            assert not organization.pending(VAULT,['W1'])
+        """ + change + f"""
+            reason={reason!r}
+        """ + r"""
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                assert data['unconfirmed']==event['id'] and 'abandoned' not in data and 'interrupted' not in data
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':answer(data)}))
+                return None,0,None
+            def run(n, exclude=()):
+                day(n)
+                with patch.object(growth,'_launch',side_effect=launch) as agent:
+                    result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,
+                                      limit=1,exclude=exclude,daily={'day':activity.today().isoformat(),'kind':'light'})
+                assert agent.call_count==1,result
+                return result
+            answer=lambda data: {'defer':True}
+            first=run(9)
+            assert first['abandoned']=={'decision':event['id'],'kind':'split','reason':reason,'arrived':1,'remaining':1}
+            repair,=organization.pending(VAULT,['W1'])  # Repairs resume and take the next turn.
+            answer=lambda data: {'keep':cluster_keep(data)}
+            second=run(10,[repair['key']])
+            assert second['ok'] and 'abandoned' not in second and not state()['review_queue']
+            assert not state()['pending_structure'] and [e['kind'] for e in history()]==['keep']
+            node('Later')
+            assert totals()=={'2026-09-10':1}
+            rows=[r for r in growth_ledger.ledger_records(VAULT) if r['kind']=='run']
+            assert 'Beta' not in str(rows) and 'Build' not in str(rows)
+            shown=growth_status._runs(growth_ledger.ledger_records(VAULT),None,growth_status._time('2100-01-01T00:00:00+09:00'))
+            assert [i['abandoned']['reason'] for i in shown['items'] if 'abandoned' in i]==[reason]
+        """)
+
+    def test_renamed_member_releases_an_interrupted_cluster(self):
+        self._moved_during_interruption("""
+            assert node_moves.rename_node(VAULT,'Beta','Beta renamed')['ok']
+        """, 'Unconfirmed move has a different origin')
+
+    def test_deleted_member_releases_an_interrupted_cluster(self):
+        self._moved_during_interruption("""
+            lookup(b).unlink()
+        """, 'Missing structural member')
+
+    def test_merge_with_new_and_missing_members_starts_over(self):
+        self.case(r"""
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            with stop('Beta'):
+                try: confirm(one,change=transfer('merge',x,root,a,b,retire='note'))
+                except PermissionError: pass
+            new=write.create_node(VAULT,'Extra','Extra','data','gpt-6-astra',space='00_Scope/W1/Build')['id']
+            assert brief()['added_ids']==[new]
+            lookup(b).unlink()
+            view=dropped('Missing structural member')
+            assert view['abandoned']['arrived']==1 and 'interrupted' not in view and 'added_ids' not in view
+            confirm(submit(view,change=transfer('merge',x,root,new,retire='note')))
+            assert lookup(new).parent==lookup(x).parent==home
+            assert [e['kind'] for e in finished_changes()]==['split','merge']
+        """)
+
+    def test_merge_with_new_member_and_attachment_starts_over(self):
+        self.case(r"""
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            with stop('Beta'):
+                try: confirm(one,change=transfer('merge',x,root,a,b,retire='note'))
+                except PermissionError: pass
+            write.create_node(VAULT,'Extra','Extra','data','gpt-6-astra',space='00_Scope/W1/Build')
+            (home/'Build'/'diagram.png').write_bytes(b'attachment')
+            view=dropped('Other files remain')
+            assert submit(view,keep=cluster_keep(view)) is None and not state()['review_queue']
+        """)
+
+    def test_profile_reviewer_is_not_asked_to_resume_a_missing_member(self):
+        self.profile_case(r"""
+            with stop():
+                try: submit(brief(),change=split(hub,branch('Details',ids[1])))
+                except PermissionError: pass
+            assert 'interrupted' in brief()
+            lookup(ids[1]).unlink()
+            view=dropped('Missing structural member')
+            assert 'interrupted' not in view and 'profile_law' in view
+        """)
+
+    def test_attachment_allows_informed_keep(self):
+        self.case(r"""
+            from osk import growth,growth_ledger
+            one=submit(brief(),change=split(root,branch('Build',a,b)))
+            x=one['pending']['results'][0]['hub_id']
+            file=home/'Build'/'private-diagram.png'
+            file.write_bytes(b'attachment')
+            change=transfer('merge',x,root,a,b,retire='archive')
+            calls=[]
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                calls.append(data)
+                if len(calls)==1:
+                    answer=dict(confirm=one['pending']['id'],assessment='Confirmed',change=change)
+                else:
+                    assert 'file' in data['rejected'].lower() and 'private-diagram' not in str(data)
+                    assert data['proposal']==change
+                    answer=dict(keep=[dict(hub_id=x,reason='Contains additional resources')]+cluster_keep(data))
+                (directory/'stdout.txt').write_text(json.dumps(dict(osk_organization=answer)))
+                return None,0,None
+            with patch.object(growth,'_launch',launch):
+                result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,limit=1,daily=dict(day='2026-09-08',kind='light'))
+            assert result['ok'] and len(calls)==2 and file.read_bytes()==b'attachment' and lookup(a).parent==home/'Build'
+            assert [(e['kind'],e['hub_id']) for e in history()]==[('split',root),('keep',x),('keep',root)]
+            assert not state()['review_queue']
+            assert 'private-diagram' not in str(growth_ledger.ledger_records(VAULT))
         """)
 
 

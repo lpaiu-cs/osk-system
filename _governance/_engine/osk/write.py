@@ -36,7 +36,7 @@ from pathlib import Path
 from .core import (ID_RE, TargetChangedError, ledger_append, ledger_read, mutation_lock, new_node_id, now_kst,
                    posix_rel, resolve_in_root, sha256_bytes, sha256_file)
 from . import (approvals, case_state, cluster_gate, contract, evictions, evidence, graph, node_checks, nodefile, prose, raw, rechecks,
-               workspaces, placement, person_review)
+               workspaces, placement, person_review, hub_activity)
 from .contract import as_list, stored_edges
 from .errors import WriteError
 from .naming import name_collision, nfc, portable_name_key, title_errors
@@ -76,6 +76,12 @@ def _append_hub_link(body: str, title: str) -> str:
     return f"{head}\n\n{link}\n\n{tail}\n" if head else f"{link}\n\n{tail}\n"
 
 
+def add_hub_links(body: str, titles: list[str]) -> str:
+    for title in titles:
+        body = _append_hub_link(body, title)
+    return body
+
+
 def _lead_hub_link(body: str, title: str) -> str:
     """Put the note the user reads above the first list or section, below the hub's introduction."""
     span = rechecks.evidence_span(body, rechecks.MIGRATION_HEADS)
@@ -100,7 +106,7 @@ def node_placement(vault: Vault, p: Path, idx, *, repair: bool = False, selected
                 and directory == vault.root / Path(selected["hub"]["path"]).parent
                 and hn.id != selected["hub"]["id"]):
             raise WriteError("hub identity changed; pending")
-        if child not in {nodefile.live_locate(vault, ref, idx) for ref in hn.wikilinks()}:
+        if child not in nodefile.linked_paths(idx, hn):
             if not repair:
                 raise WriteError("selected hub does not link to target; pending")
             # 이름으로 부른다 — id 핸들은 색인 전수 판독을 부른다(`live_locate`). 같은 잠금 안의 색인을 잇는다.
@@ -146,7 +152,7 @@ def _unwired(vault: Vault, path: Path, idx) -> list[dict]:
     d = path.parent.parent if placement.is_hub(path) else path.parent
     while len(d.relative_to(vault.root).parts) >= 2 and (hub := placement.hub_file(d)) is not None:
         try:
-            linked = child in {nodefile.live_locate(vault, r, idx) for r in contract.parse(hub).wikilinks()}
+            linked = child in nodefile.linked_paths(idx, contract.parse(hub))
         except (WriteError, OSError, ValueError):
             linked = False
         if not linked:
@@ -355,6 +361,14 @@ def _collect_create_validation(
     return dest, dest_dir, check_path, kind, meta, synced_body, date_adjusted, obs_norm, data, list(dict.fromkeys(errs)), primary
 
 
+def check_new_hub(idx, title, summary, body, drafter, space, _identity):
+    """Validate all split branches before writing the first one."""
+    *_, errors, primary = _collect_create_validation(
+        idx.vault, title, summary, body, drafter, None, space, None, None, idx, _identity=_identity)
+    if errors:
+        raise WriteError(primary or errors[0], errors)
+
+
 def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:
     """생성 전용 쓰기 — 기존 파일을 덮지 않고, 사라지거나 빈 디렉터리로 바뀐 군집도 쓰기 직전에 다시 확인한다."""
     if not path.parent.is_dir():
@@ -428,6 +442,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     _baseline(vault, idx)
     _create_node_bytes(vault, path, data)
     idx.register_new(path, kind)
+    activity = hub_activity.record_write(vault, idx, path, meta["id"], created=True)
     bound_now, receipt = None, {}
     if session and kind[0] == "scope":
         if bind_after_write(vault, receipt, session, kind[1]):
@@ -435,7 +450,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     result = {"ok": True, "name": title,
             "path": posix_rel(path, vault.root), "id": meta["id"],
             "new_hash": sha256_bytes(data),
-            "bound_scope": bound_now, **receipt, **_obs_notes(date_adjusted, obs_norm),
+            "bound_scope": bound_now, **receipt, **activity, **_obs_notes(date_adjusted, obs_norm),
             **node_checks.reference_feedback(vault, path, meta, body, idx)}
     result.update(rechecks.after_write(vault, idx, path, meta))
     return evictions.after_node_write(vault, result, settle, "node", title)

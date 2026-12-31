@@ -261,6 +261,14 @@ def _counted(kind: str, run: dict) -> int:
     return min(1, run.get("selected", 0)) if kind == "scope" else run.get("selected", 0)
 
 
+def _excluded_today(run: dict) -> list:
+    """Selection gets one attempt a day, even if its answer left some candidates undecided."""
+    progress = run.get("progress") or {}
+    if run.get("review_role") == "meta" and progress.get("made"):
+        return progress["made"]
+    return progress.get("none", [])
+
+
 def _after_batch(kind: str, result: dict, done: dict, exclude: set, streak: dict, errors: list) -> str | None:
     """묶음 하나가 끝난 뒤 그날 상태를 갱신하고, 그 큐를 멈출 까닭을 낸다(없으면 None). 작업자 이상(비정상
     종료·시한 초과·결과 묶음 거절·저장소 오류)이면 바로 멈춘다(#306 D2). 받지 못한 항목은 그 항목만 그날
@@ -268,9 +276,13 @@ def _after_batch(kind: str, result: dict, done: dict, exclude: set, streak: dict
     되풀이되면 하루 한도(적체 일괄 실행이면 대기열 전체)를 헛되이 쓴다(#420). 진척한 묶음이 나오면 다시 세고,
     오류 없는 무진척(보류)은 세지도 되돌리지도 않는다."""
     done[kind] += _counted(kind, result)
-    exclude.update(result["progress"]["none"])
+    exclude.update(_excluded_today(result))
     if growth_ledger.run_failed(result):
         errors.append({"manifest": result["manifest"], "state": result.get("state"), "error": result.get("error")})
+        # A stale assignment can fail before launch, a disk write after a successful exit.
+        # Only failures local to this selection or cluster let the light queue continue.
+        if growth_ledger.local_incomplete(result):
+            return None
         return "worker_fault"
     if result["progress"]["made"]:
         streak[kind] = 0
@@ -390,7 +402,7 @@ def _spent_today(rows: list[dict], day: str) -> tuple:
     plans = {r["rid"]: r for r in rows if r.get("kind") == "plan"}
     today = [(plans[r["manifest"]], r) for r in rows if r.get("kind") == "run" and r.get("manifest") in plans
              and (plans[r["manifest"]].get("daily") or {}).get("day") == day]
-    exclude = {k for _, r in today for k in (r.get("progress") or {}).get("none", [])}
+    exclude = {k for _, r in today for k in _excluded_today(r)}
     # 같은 날 다시 불려도(수동 실행·재시작) L과 벽시계 예산은 그날 전체의 것이다. 한도에 거절된
     # 묶음은 다른 공급자가 다시 돌았으니 작업 수에 넣지 않는다 — 쓴 시간은 넣는다. 적체 일괄 실행의
     # 묶음은 L과 예산에 넣지 않는다 — 넣으면 그날 정기 실행의 재검토·정돈 묶음이 차례를 잃는다(#312 리뷰).

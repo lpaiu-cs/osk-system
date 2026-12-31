@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import datetime
 import json
 
-from . import (core, epoch, organization, provenance, rechecks, evictions, distillation, harness, response_growth,
+from . import (core, epoch, hub_activity, organization, provenance, rechecks, evictions, distillation, harness, response_growth,
                conversation_capture, conversation_state, growth_ledger, growth_plan, raw, update_state,
                worker_metrics, review_recovery)
 from .vault import Vault
@@ -126,6 +126,7 @@ def _runs(rows: list[dict], since: datetime | None, until: datetime) -> dict:
         items.append({'rid': row['rid'], 'manifest': row.get('manifest'), 'at': row['at'],
                       'invocation': _invocation(plan), 'work_context': plan.get('work_context'),
                       'engine_rev': plan.get('engine_rev'), 'selected': selected,
+                      **{k: row[k] for k in ('review_role', 'abandoned') if row.get(k)},
                       'recorded_ok': row.get('ok'), 'state': row.get('state'),
                       'returncode': row.get('returncode'), 'error': row.get('error'),
                       'final_state': row.get('final_reviews', {}).get('state'), 'queues': queues,
@@ -172,7 +173,8 @@ def _recheck_history(rows: list[dict], since: datetime | None, until: datetime) 
 
 
 def _organization(vault: Vault, idx) -> dict:
-    scopes = organization.review_scopes(vault, idx, organization.load_state(vault))
+    state = organization.load_state(vault)
+    scopes = organization.review_scopes(vault, idx, state)
     items = []
     for scope in sorted(scopes):
         for job in organization.pending(vault, [scope], limit=1, idx=idx, record=False):
@@ -180,7 +182,8 @@ def _organization(vault: Vault, idx) -> dict:
                           'wiring_issues': len(job['issues']),
                           'reference_issues': len(job['references']),
                           'pending_moves': len(job['pending_moves'])})
-    return {'pending_scopes': len(items), 'remaining_units': sum(i['remaining'] for i in items),
+    return {**hub_activity.counts(idx, state),
+            'pending_scopes': len(items), 'remaining_units': sum(i['remaining'] for i in items),
             'units_in_pending_scopes': sum(i['total'] for i in items), 'items': items,
             'basis': 'current body ranges and structural receipts; not semantic verification'}
 

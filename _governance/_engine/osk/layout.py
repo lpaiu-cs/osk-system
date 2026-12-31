@@ -15,7 +15,7 @@ PREFIXES = ("00_", "= ", "")
 _NOT_DATA = {".gitkeep", ".ds_store", "thumbs.db", "desktop.ini"}
 
 
-def _is_data(entry: Path) -> bool:
+def is_data(entry: Path) -> bool:
     name = entry.name.lower()
     return not ((name in _NOT_DATA or name.startswith("._")) and entry.is_file())
 
@@ -37,7 +37,7 @@ def space_roots(root: Path) -> dict[str, str]:
         # An old updater may have installed empty skeletons alongside real data,
         # and a file manager may have left its metadata in them.
         populated = [name for name in existing
-                     if any(map(_is_data, (root / name).iterdir()))]
+                     if any(map(is_data, (root / name).iterdir()))]
         if len(populated) > 1:
             raise RuntimeError(f"Ambiguous Space roots for {kind}: {populated}; no data moved")
         roots[kind] = populated[0] if populated else (existing[0] if existing else "00_" + kind)
