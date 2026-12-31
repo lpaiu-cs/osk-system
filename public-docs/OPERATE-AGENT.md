@@ -800,12 +800,20 @@ it can register other detected apps. For example, use
 `setup.py --harness claude --apply --no-fork` for Claude Code alone.
 
 - Use `--fork` for background review and `--no-fork` for in-session review.
-  Background reviews and daily runs (`--schedule claude [--at HH:MM]`) use
-  the user's subscription.
+  The extra overdue chat review in Claude Code and Codex follows this setting.
+- From v7.3.0 the first installation of a new vault defaults to daily review
+  at 09:00 local time. Use `--no-schedule` to skip it during installation.
+  Connecting an existing vault or updating it preserves the current choice.
+  Keep the task on one device. Use `--schedule` to reuse an existing primary
+  command. For new commands, ask the user to choose `--schedule codex` (default
+  when both are available), `--schedule claude`, or `--schedule auto` to let
+  Claude cover Codex usage limits. Ask for each worker's model and effort
+  using the [installation options](INSTALL-AGENT.md#4-plan-the-installation).
+  Add `--at HH:MM` to choose a local time. Changing the task keeps command files.
 - With no remote, `--sync` only commits locally. With a remote, follow
   the [private destination checks](#add-a-private-remote-later) before applying.
-- To remove a daily run or sync service, use `setup.py --uninstall --<flag> --apply`,
-  for example `--uninstall --sync --apply`.
+- To remove only the daily task, use `setup.py --uninstall --schedule --apply`.
+  To remove only Git sync, use `setup.py --uninstall --sync --apply`.
 
 Omit `--apply` to preview. On the new installer, apply requested features
 once. Removing registrations retains its separate confirmation. Follow any

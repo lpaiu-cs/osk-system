@@ -92,6 +92,12 @@ def fake_clis(names=('claude', 'codex')):
             path.write_text(f'#!/bin/sh\nexec "{py}" "{bin_dir / "fake_cli.py"}" {name} "$@"\n',
                             encoding='utf-8')
             path.chmod(0o755)
+def native_codex():
+    # Keep the PATH shim for MCP setup. Daily workers need the native CLI for hook arguments.
+    if os.name == 'nt':
+        folder = Path(os.environ['LOCALAPPDATA']) / 'OpenAI/Codex/bin/test'
+        folder.mkdir(parents=True)
+        (folder/'codex.exe').touch()
 def calls():
     return [json.loads(l) for l in log.read_text(encoding='utf-8').splitlines()] if log.is_file() else []
 def read(path):
@@ -1230,7 +1236,7 @@ with (mock.patch.object(update_source, 'tag_exists', return_value=True),
 ''')
 
     def test_the_baseline_is_bound_to_the_update_plan(self):
-        self.check_case(r'''
+        self.check_case(FAKE_SERVICES + r'''
 fake_clis()
 (root / 'release.json').write_text(json.dumps({'version': 'v4.0.0', 'files': {}}), encoding='utf-8')
 ticket = core.local_lock_path(update.CONFIRMATION, VAULT.root)
@@ -1275,15 +1281,241 @@ with mock.patch.object(S.update, 'run', fake_run):
     b = rep['baseline']
     assert (b['state'], b['version'], b['review_id'], b['governance']) == ('record', 'v4.0.0', 'r2', 'establish'), b
     assert any('update.jsonl' in step for step in rep['human']), rep['human']
+    assert not Fake.rows and rep['schedule']['task']['action'] == 'add'
+    assert rep['schedule']['at'] == '09:00' and rep['schedule']['command']['harness'] == 'claude'
+    assert '--no-schedule' in S.text(rep) and '--uninstall --schedule' in S.text(rep)
     rep, code = S.run(VAULT, apply=True, only=['claude'])
     step = rep['steps'][0]
     assert code == 0 and step == {'step': 'baseline', 'ok': True, 'current': 'v4.0.0',
                                   'governance_protected': 'established'}, rep
     assert applied == ['r2'], applied
+    assert len(Fake.rows) == 1 and '09:00' in S.text(rep), rep
     assert ticket.read_bytes() == b'unrelated pending update'
 # Once recorded, the baseline is not planned again.
 rep, _ = S.run(VAULT, only=['claude'])
 assert rep['baseline'] == {'state': 'recorded', 'current': 'v4.0.0'}, rep['baseline']
+assert 'schedule' not in rep
+# An additional device has the same committed baseline but no local app selection.
+Fake.rows.clear()
+(root / S.app_selection.FILE).unlink()
+rep, code = S.run(VAULT, only=['claude'], apply=True)
+assert code == 0 and not Fake.rows and 'schedule' not in rep, rep
+''')
+
+    def test_first_daily_opt_out_and_wizard(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+fresh = {'state':'record', 'version':'v7.3.0', 'files':1}
+with mock.patch.object(S, '_baseline', return_value=fresh), \
+     mock.patch.object(S, '_record_baseline', return_value={'ok':True}), \
+     mock.patch.object(sys.stdin, 'isatty', return_value=True), mock.patch('builtins.print') as shown:
+    with mock.patch('builtins.input', side_effect=['off', 'n', 'n']):
+        assert S.main(['--interactive', '--harness', 'claude']) == 1
+    assert 'disabled' in str(shown.call_args_list).lower() and not Fake.rows
+    with mock.patch('builtins.input', side_effect=['', 'n', '', '', 'y']):
+        assert S.main(['--interactive', '--harness', 'claude']) == 0
+    assert len(Fake.rows) == 1 and '09:00' in str(shown.call_args_list)
+''')
+
+    def test_no_schedule_preserves_fork_and_stays_off_on_reinstall(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+def record(*args):
+    baseline()
+    return {'ok':True}
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}), \
+     mock.patch.object(S, '_record_baseline', record):
+    assert S.main(['--harness','claude','--no-schedule','--apply']) == 0
+assert not Fake.rows and not (root/'.osk'/'growth-command.json').exists()
+assert read(root/'.osk'/'response-growth.json')['claude']
+assert S.run(VAULT, apply=True, only=['claude'])[1] == 0 and not Fake.rows
+''')
+
+    def test_first_daily_unavailable_keeps_app_install_and_explicit_errors(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}), \
+     mock.patch.object(S, '_record_baseline', return_value={'ok':True}):
+    with mock.patch.object(services, 'backend', return_value=None):
+        p = S.plan(VAULT, only=['claude'])
+        assert p['ok'] and 'service manager' in p['schedule']['skipped'], p
+        assert not S.plan(VAULT, only=['claude'], schedule='claude')['ok']
+    # Claude is on PATH but was not selected for this install. Codex is unavailable.
+    with mock.patch.object(S, '_native_cli', return_value=None):
+        rep, code = S.run(VAULT, only=['codex-cli'], apply=True)
+    assert code == 0 and 'not registered' in S.text(rep) and '--schedule' in S.text(rep), rep
+    assert S.app_selection.read(VAULT) == ['codex-cli'] and not Fake.rows
+    assert not (root/'.osk'/'growth-command.json').exists()
+''')
+
+    def test_first_daily_reuses_existing_command_and_keeps_explicit_time(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+path = root / '.osk' / 'growth-command.json'
+path.parent.mkdir(exist_ok=True)
+import shutil
+content = json.dumps([shutil.which('codex'),'exec','-'])
+path.write_text(content, encoding='utf-8')
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}), \
+     mock.patch.object(S, '_record_baseline', return_value={'ok':True}):
+    plan = S.plan(VAULT, only=['codex-cli'])
+    assert plan['schedule']['command']['action'] == 'keep' and not Fake.rows
+    assert plan['schedule']['command_files'] == [str(path)]
+    assert 'claude_command' not in plan['schedule']
+    result, code = S.run(VAULT, only=['codex-cli'], apply=True, at='07:15')
+    assert code == 0 and len(Fake.rows) == 1 and '07:15' in S.text(result), result
+    assert not (path.parent/'growth-command-claude.json').exists()
+    assert path.read_text(encoding='utf-8') == content
+    baseline()
+    before = Fake.rows.copy()
+    assert S.run(VAULT, only=['codex-cli'], apply=True, no_schedule=True)[1] == 0
+    assert Fake.rows == before
+''')
+
+    def test_first_daily_missing_or_invalid_command_is_not_an_install_error(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+path = root / '.osk' / 'growth-command.json'
+path.parent.mkdir(exist_ok=True)
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}):
+    with mock.patch.object(S, '_native_cli', return_value=None):
+        p = S.plan(VAULT, only=['claude'])
+        assert p['ok'] and 'CLI' in p['schedule']['skipped'] and not path.exists()
+    p = S.plan(VAULT, only=['claude'], fork=False)
+    assert p['schedule']['command']['harness'] == 'claude' and p['fork']['enabled'] is False
+    assert not S.plan(VAULT, only=['claude'], at='29:30')['ok']
+    for invalid in ('{', '{}', '[null]', '[]'):
+        path.write_text(invalid, encoding='utf-8')
+        p = S.plan(VAULT, only=['claude'])
+        assert p['ok'] and p['schedule']['skipped'] and not Fake.rows, p
+        assert not S.plan(VAULT, only=['claude'], schedule='')['ok']
+        assert path.read_text(encoding='utf-8') == invalid
+''')
+
+    def test_daily_codex_standalone_and_user_settings(self):
+        self.check_case(FAKE_SERVICES + r'''
+import tomllib
+fake_clis()
+native_codex()
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}):
+    for apps in (['codex-desktop'], ['claude', 'codex-cli']):
+        p = S.plan(VAULT, only=apps, fork=False)
+        daily = p['schedule']
+        assert len(daily['command_files']) == 1 and not Fake.rows, daily
+        argv = daily['command']['argv']
+        assert argv[1:4] == ['exec','--json','--ignore-user-config'] and argv[-1] == '-'
+        assert argv[argv.index('--model')+1] == 'gpt-6.2-sol'
+        assert harness.get('codex').subscription_only(argv)
+        cfg = tomllib.loads(chr(10).join(v for k,v in zip(argv,argv[1:]) if k == '-c'))
+        assert cfg['model_reasoning_effort'] == 'high' and cfg['approval_policy'] == 'on-request'
+        assert cfg['forced_login_method'] == 'chatgpt' and cfg['sandbox_mode'] == 'read-only'
+        assert cfg['hooks'] == S.worker_preflight.CODEX_FORK_HOOKS
+        mcp, = cfg['mcp_servers'].values()
+        assert mcp['args'] == [server.as_posix()] and mcp['env']['OSK_VAULT_ROOT'] == root.as_posix()
+    (codex_home/'config.toml').write_text('model="my-model"\nmodel_reasoning_effort="medium"\n', encoding='utf-8')
+    argv = S.plan(VAULT, only=['codex'])['schedule']['command']['argv']
+    assert 'my-model' in argv and 'model_reasoning_effort="medium"' in argv
+    assert not (root/'.osk'/'growth-command.json').exists()
+''')
+
+    def test_daily_usage_choice_and_per_app_overrides(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+native_codex()
+os.environ.pop('CLAUDE_CODE_EFFORT_LEVEL', None)
+os.environ.pop('ANTHROPIC_MODEL', None)
+baseline()
+# The chosen effort goes into the worker's own env. `--effort` would lose to the user's variable.
+def chosen(argv):
+    assert '--effort' not in argv and argv[-2] == '--model'
+    return argv[-1], json.loads(argv[argv.index('--settings')+1])['env']['CLAUDE_CODE_EFFORT_LEVEL']
+plan = S.plan(VAULT, schedule='auto')['schedule']
+assert len(plan['command_files']) == 2 and not Fake.rows
+assert chosen(plan['claude_command']['argv']) == ('claude-sonnet-5-6','xhigh')
+(claude_home/'settings.json').write_text('{"model":"sonnet[1m]","effortLevel":"low","ultracode":true}', encoding='utf-8')
+argv = S.plan(VAULT, schedule='claude')['schedule']['command']['argv']
+assert chosen(argv) == ('sonnet[1m]','low')
+(claude_home/'settings.json').write_text('{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"high"},"ultracode":true}', encoding='utf-8')
+assert chosen(S.plan(VAULT, schedule='claude')['schedule']['command']['argv'])[1] == 'high'
+argv = S.plan(VAULT, schedule='claude', reviews={'claude':('sonnet','low')})['schedule']['command']['argv']
+assert chosen(argv) == ('sonnet','low') and harness.get('claude').subscription_only(argv)
+assert json.loads(argv[argv.index('--settings')+1])['ultracode'] is False
+assert read(claude_home/'settings.json')['ultracode'] is True
+assert not S.plan(VAULT, schedule='claude', reviews={'codex':('other','low')})['ok']
+assert not S.plan(VAULT, schedule='codex', reviews={'codex':('other','bad')})['ok']
+assert S.main(['--apply','--schedule','auto','--codex-review','mine','medium',
+               '--claude-review','opus','high']) == 0
+primary = root/'.osk'/'growth-command.json'
+assert 'mine' in read(primary) and 'model_reasoning_effort="medium"' in read(primary)
+assert chosen(read(primary.with_name('growth-command-claude.json'))) == ('opus','high')
+assert len(S.plan(VAULT, schedule='codex')['schedule']['command_files']) == 1
+assert not S.plan(VAULT, schedule='claude')['ok']
+assert not S.plan(VAULT, schedule='codex', reviews={'codex':('replace','high')})['ok']
+assert 'mine' in read(primary)
+''')
+
+    def test_daily_wizard_accepts_review_settings(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+baseline()
+with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
+     mock.patch('builtins.input', side_effect=['claude','n','sonnet','medium','y']), mock.patch('builtins.print'):
+    assert S.main(['--interactive','--harness','claude','--harness','codex-cli']) == 0
+argv = read(root/'.osk'/'growth-command.json')
+assert argv[-2:] == ['--model','sonnet'] and '"CLAUDE_CODE_EFFORT_LEVEL":"medium"' in argv[argv.index('--settings')+1]
+''')
+
+    def test_first_daily_uses_claude_when_codex_cannot_run(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+check = S.worker_process.check_command
+def refuse(vault, argv, **kw):
+    # As with an npm codex.cmd on Windows, whose arguments cmd.exe would change.
+    if 'exec' in argv: return {'ok':False, 'executable':argv[0], 'violations':['use the native CLI']}
+    return check(vault, argv, **kw)
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}), \
+     mock.patch.object(S.worker_process, 'check_command', refuse):
+    p = S.plan(VAULT, only=['claude','codex-cli'])
+    assert p['schedule']['command']['harness'] == 'claude' and len(p['schedule']['command_files']) == 1, p['schedule']
+    assert 'because Codex is unavailable' in S.text(S.report(p)) and 'native CLI' in S.text(S.report(p))
+    only = S.plan(VAULT, only=['codex-cli'])
+    assert only['ok'] and 'native CLI' in only['schedule']['skipped'] and 'claude' not in str(only['schedule'])
+    assert not S.plan(VAULT, only=['claude','codex-cli'], schedule='codex')['ok']
+''')
+
+    def test_failed_registration_explains_how_to_retry(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+def record(*args):
+    baseline()
+    return {'ok':True}
+def install(**options):
+    with mock.patch.object(Fake, 'install', side_effect=OSError('Access is denied')):
+        return S.run(VAULT, only=['claude'], apply=True, **options)
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}), mock.patch.object(S, '_record_baseline', record):
+    rep, code = install()
+said = S.text(rep)
+# The user did not ask for the default, so the app install stands. The next install is no longer the first.
+assert code == 0 and rep['ok'] and not Fake.rows and S.app_selection.read(VAULT) == ['claude'], said
+assert 'not registered — OSError: Access is denied' in said and '--schedule claude' in said, said
+assert 'at 09:00 local time' not in said, said
+rep, code = install(schedule='claude')
+assert code == 1 and not rep['ok'] and 'not registered' in S.text(rep), S.text(rep)
+rep, code = S.run(VAULT, only=['claude'], apply=True, schedule='claude')
+assert code == 0 and len(Fake.rows) == 1 and 'not registered' not in S.text(rep), S.text(rep)
+''')
+
+    def test_reregistering_one_subscription_says_the_fallback_goes(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+native_codex()
+baseline()
+assert S.run(VAULT, apply=True, schedule='auto')[1] == 0
+said = lambda **k: S.text(S.report(S.plan(VAULT, **k)))
+assert 'Use --schedule auto to keep both' in said(schedule='', at='07:00')
+assert 'to keep both' not in said(schedule='auto', at='07:00')
+assert S.run(VAULT, apply=True, schedule='codex')[1] == 0
+assert 'to keep both' not in said(schedule='codex', at='07:00')     # already gone
 ''')
 
     def test_a_confirmed_plan_merges_into_the_newest_settings(self):
@@ -1747,7 +1979,8 @@ assert code == 0 and rep['schedule']['command']['action'] == 'add' and not Fake.
 assert argv[1] == '-p' and argv[argv.index('--permission-mode') + 1] == 'dontAsk', argv
 assert argv[argv.index('--allowedTools') + 1] == 'mcp__osk-system' and '--strict-mcp-config' in argv, argv
 assert json.loads(argv[argv.index('--settings') + 1]) == {
-    'forceLoginMethod': 'claudeai', 'maxEffortLevel': 'xhigh'}, argv
+    'forceLoginMethod': 'claudeai', 'maxEffortLevel': 'xhigh', 'ultracode': False,
+    'env': {'CLAUDE_CODE_EFFORT_LEVEL': 'xhigh'}}, argv
 assert argv[argv.index('--tools') + 1] == '', argv          # no built-in tool, whatever settings allow
 assert harness.get('claude').subscription_only(argv), argv  # the runner applies the fork's credentials
 server_entry = json.loads(argv[argv.index('--mcp-config') + 1])['mcpServers']['osk-system']
@@ -1766,13 +1999,11 @@ rep, code = S.run(VAULT, apply=True, schedule='claude', at='09:30')
 assert code == 0 and Fake.rows[f'osk-growth-{services.tag(VAULT)}']['definition']['at'] == '09:30', rep
 rep, _ = S.run(VAULT, schedule='claude', at='25:00')
 assert not rep['ok'] and 'HH:MM' in rep['errors'][0], rep
-# setup writes no daily command for Codex; the user's own command file is used as it is.
+# A custom command is kept. Only auto requests the second provider.
 command_file.unlink()
-rep, code = S.run(VAULT, apply=True, schedule='codex')
-assert code == 1 and not rep['ok'] and 'does not create' in rep['errors'][0] and not command_file.exists(), rep
 import shutil
 command_file.write_text(json.dumps([shutil.which('codex'), 'exec', '-']), encoding='utf-8')
-rep, _ = S.run(VAULT, schedule='codex')
+rep, _ = S.run(VAULT, schedule='auto')
 assert rep['ok'] and rep['schedule']['command']['action'] == 'keep', rep
 # A Codex command gets the Claude worker that runs the day Codex is exhausted (#175): a second
 # command file, registered with the first for the day's batches.
@@ -1781,17 +2012,17 @@ spare = rep['schedule']['claude_command']
 assert spare['action'] == 'add' and harness.get('claude').subscription_only(spare['argv']), spare
 assert rep['schedule']['command_files'] == [str(command_file), str(spare_file)], rep['schedule']
 assert 'Fallback Claude worker when Codex runs out of quota' in S.text(rep), S.text(rep)
-rep, code = S.run(VAULT, apply=True, schedule='codex')
+rep, code = S.run(VAULT, apply=True, schedule='auto')
 assert code == 0 and rep['ok'] and read(spare_file) == spare['argv'] and read(command_file)[1] == 'exec', rep
 assert Fake.rows[f'osk-growth-{services.tag(VAULT)}']['definition']['argv'][-5:] == [
     '--command-file', str(command_file), '--command-file', str(spare_file), '--daily'], Fake.rows
-rep, _ = S.run(VAULT, schedule='codex')
+rep, _ = S.run(VAULT, schedule='auto')
 assert rep['schedule']['claude_command'] == {'action': 'keep', 'file': str(spare_file)}, rep['schedule']
 # The user later points the daily command at their own worker: the Claude file left behind is not
 # registered, or Claude would run before that worker.
 codex_argv = read(command_file)
 command_file.write_text(json.dumps([sys.executable, '-c', 'pass']), encoding='utf-8')
-rep, _ = S.run(VAULT, schedule='codex')
+rep, _ = S.run(VAULT, schedule='')
 assert rep['ok'] and 'claude_command' not in rep['schedule'], rep['schedule']
 assert rep['schedule']['command_files'] == [str(command_file)], rep['schedule']
 command_file.write_text(json.dumps(codex_argv), encoding='utf-8')
@@ -1921,6 +2152,8 @@ assert any(str(second) in s for s in rep['human']), rep['human']
 selected = rep['sync']['targets_id']
 # A change after the preview and terminal approval also prevents writing the new destinations.
 def changed(prompt):
+    if prompt.startswith("Daily review"):
+        return ""
     git('remote', 'set-url', 'origin', str(second))
     return 'y'
 with mock.patch.object(sys.stdin, 'isatty', return_value=True), mock.patch('builtins.input', side_effect=changed), \

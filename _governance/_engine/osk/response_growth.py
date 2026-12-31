@@ -787,8 +787,8 @@ def command(vault: Vault, source: dict, executable: str, env: dict, *, recovery:
                 '--disable-slash-commands', '--model', model, '--settings', worker_preflight.AGY_FORK_SETTINGS]
     if harness == 'codex':
         if recovery:
-            return [executable, 'exec', '--json', '--ignore-user-config', '--model', model,
-                    *worker_preflight.codex_recovery_args(source, sys.executable, server, str(vault.root)), '-']
+            return worker_preflight.codex_standalone(executable, sys.executable, server, str(vault.root),
+                                                     model, source['effort'], source=source)
         # Validated persistent fallback. The worker first tries an in-memory app-server
         # fork so retries and the scope brief can share the same child.
         return [executable, 'exec', 'fork', '--json', '--model', model,

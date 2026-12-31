@@ -7,6 +7,55 @@ import unittest
 
 
 class WorkerCases:
+    def test_daily_codex_requires_subscription_before_launch(self):
+        self.check_case("""
+            import os
+            from unittest.mock import patch
+            from osk import setup, worker_preflight, worker_process
+            with patch.object(setup, '_native_cli', return_value='codex'):
+                cmd = setup._daily_command(VAULT, 'codex', ('gpt-6.2-sol', 'high'))['argv']
+            with patch.dict(os.environ, OPENAI_API_KEY='test'), \
+                 patch.object(worker_process, 'check_command', return_value={'ok': True, 'executable':'codex'}), \
+                 patch.object(worker_preflight, 'preflight', side_effect=ValueError('login required')) as check:
+                result = growth.run(VAULT, cmd)
+            assert result['state'] == 'unavailable' and result['error'] == 'login required', result
+            assert check.call_args.args[1] == {'harness': 'codex', 'cwd': str(VAULT.root)}
+            assert 'OPENAI_API_KEY' not in check.call_args.args[3]
+            assert not growth_ledger.ledger_path(VAULT).exists()
+            # Exercise the generated command through packet acceptance without using a subscription.
+            node('A')
+            launch = growth._launch
+            def fake(vault, command, text, env, *args):
+                assert command[-1] == '-' and 'gpt-6.2-sol' in command
+                assert any('OSK_GROWTH_WORKER' in part for part in command)
+                assert 'OPENAI_API_KEY' not in env
+                return launch(vault, [sys.executable, '-c', packet_worker(wrapper='codex')], text, env, *args)
+            with patch.object(worker_process, 'check_command', return_value={'ok': True, 'executable':'codex'}), \
+                 patch.object(worker_preflight, 'preflight', return_value='codex'), patch.object(growth, '_launch', fake):
+                result = growth.run(VAULT, cmd)
+            assert result['ok'] and result['state'] == 'complete' and result['provider'] == 'codex', result
+        """)
+
+    def test_a_hand_written_codex_command_keeps_its_own_terms(self):
+        self.check_case("""
+            import os
+            from unittest.mock import patch
+            from osk import harness, worker_preflight, worker_process
+            # The command SETUP documents. It carries no deny hook, so hook and project trust checks do not apply.
+            cmd = ['codex','exec','--json','--sandbox','read-only','-c','forced_login_method="chatgpt"',
+                   '-c','approval_policy="on-request"','--model','gpt-6.2-sol','-']
+            assert not harness.get('codex').subscription_only(cmd)
+            node('A')
+            launch = growth._launch
+            def fake(vault, command, text, env, *args):
+                return launch(vault, [sys.executable, '-c', packet_worker(wrapper='codex')], text, env, *args)
+            with patch.object(worker_process, 'check_command', return_value={'ok': True, 'executable':'codex'}), \
+                 patch.object(worker_preflight, 'preflight', side_effect=AssertionError('not for this command')), \
+                 patch.object(growth, '_launch', fake):
+                result = growth.run(VAULT, cmd)
+            assert result['ok'] and result['state'] == 'complete', result
+        """)
+
     def test_a_subscription_command_runs_only_on_a_confirmed_subscription(self):
         self.check_case("""
             import os
@@ -452,6 +501,7 @@ class WorkerCases:
             assert claude.subscription_only(argv), argv
             for settings in (argv[argv.index('--settings') + 1], worker_preflight.CLAUDE_FORK_SETTINGS):
                 assert json.loads(settings)['maxEffortLevel'] == 'xhigh', settings
+                assert json.loads(settings)['ultracode'] is False, settings
             # A command saved by an older setup gets the cap when it runs. Settings the user wrote do not change.
             def launched(settings):
                 saved = [settings if flag == '--settings' else arg for flag, arg in zip(['', *argv], argv)]
@@ -459,6 +509,7 @@ class WorkerCases:
                     growth.run(VAULT, saved, worker_env={}, capture=False)
                 return check.call_args.args[1], saved
             assert launched('{"forceLoginMethod":"claudeai"}')[0] == argv
+            assert launched('{"forceLoginMethod":"claudeai","maxEffortLevel":"xhigh"}')[0] == argv
             for own in ('{"forceLoginMethod":"claudeai","maxEffortLevel":"medium"}', 'my-settings.json'):
                 command, saved = launched(own)
                 assert command == saved and own in command, command
