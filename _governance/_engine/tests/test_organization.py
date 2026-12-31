@@ -1441,7 +1441,8 @@ class HubActivityTests(OrganizationCase):
             assert 'sibling reason' not in str(history) and 'whole decision' not in str(history)
             assert 'structure_history' not in server.read_node(leaf)
             assert 'error' in server.read_node('W2')
-            for invalid in ([], [{'hub_id':leaf,'reason':'not a hub'}], [{'hub_id':root,'reason':' '}],
+            for invalid in ([], [{'hub_id':hid,'reason':'child only'}],
+                            [{'hub_id':leaf,'reason':'not a hub'}], [{'hub_id':root,'reason':' '}],
                             [{'hub_id':root,'reason':'one'}, {'hub_id':root,'reason':'duplicate'}]):
                 rejected(lambda: hub_review.submit(VAULT,job,brief,{'keep':invalid},model='model-a'))
             assert state()['review_queue'] == [job]
@@ -1658,7 +1659,11 @@ def brief():
     return hub_review.brief(VAULT,job)
 def submit(before, **packet):
     return hub_review.submit(VAULT,job,before,packet,model='gpt-6-astra')
+def cluster_keep(view):
+    return [dict(hub_id=view['hub_id'],reason='The remaining titles and branches answer distinct questions')]
 def confirm(result, **more):
+    if not more:
+        more['keep']=cluster_keep(result)
     return submit(result,confirm=result['pending']['id'],assessment='Each topic has one usable entrance',**more)
 def branch(name,*ids):
     return {'title':name,'summary':name+' topics','reason':'why '+name,'moved_ids':list(ids)}
@@ -1672,6 +1677,10 @@ def links(nid):
     return contract.parse(lookup(nid)).wikilinks()
 def history():
     return state().get('structure_history',[])
+def finished_changes():
+    *changes,kept=history()
+    assert kept['kind']=='keep' and kept['hub_id']==job['cluster_id']
+    return changes
 def files():
     return {p.relative_to(home):p.read_bytes() for p in home.rglob('*.md')}
 """
@@ -1706,6 +1715,148 @@ class HubChangeTests(OrganizationCase):
     def profile_case(self, code):
         self.case(PROFILE_CHANGE + textwrap.dedent(code))
 
+    def test_meta_can_notice_repeated_work_without_a_new_candidate(self):
+        self.case("""
+            from osk import growth, growth_ledger
+            def run(n, *workers):
+                day(n)
+                calls=iter(workers)
+                with patch.object(growth,'_launch',lambda *args: next(calls)(*args)):
+                    return growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                      daily={'day':activity.today().isoformat(),'kind':'light'},capture=False)
+            def change(vault,cmd,text,env,cwd,timeout,directory):
+                data=json.loads(text.splitlines()[-1])
+                assert env[hub_review.ENV]==job['key'] and 'review_runs' not in data
+                assert 'PRIVATE_META' not in text
+                p=data.get('pending')
+                if not p:
+                    reply={'change':split(root,branch('Build',a,b))}
+                elif p['kind']=='split':
+                    reply={'confirm':p['id'],'assessment':'PRIVATE_ASSESS','change':
+                           transfer('reassign',root,p['results'][0]['hub_id'],c)}
+                elif p['moved_ids']==[c]:
+                    reply={'confirm':p['id'],'assessment':'related','change':
+                           transfer('reassign',root,p['target_id'],d)}
+                else:
+                    reply={'confirm':p['id'],'assessment':'related','keep':cluster_keep(data)}
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':reply}))
+                return None,0,None
+            def timeout(vault,cmd,text,env,cwd,seconds,directory):
+                (directory/'stdout.txt').write_text(json.dumps({'type':'item.completed','item':
+                  {'type':'mcp_tool_call','tool':'read_node','status':'completed','arguments':{'name':'PRIVATE_READ'}}}))
+                return 'worker timed out',-1,None
+            first=run(8,change,change,timeout)
+            assert first['state']=='incomplete' and len(history())==1
+            second=run(9,change,timeout)
+            assert second['state']=='incomplete' and len(history())==2
+            assert not activity.meta_input(VAULT)
+            day(10)
+            offer=activity.meta_input(VAULT)
+            assert offer['candidates']==[]
+            report,=offer['review_runs']
+            assert report['cluster_id']==root and len(report['runs'])==2
+            one,two=report['runs']
+            assert (one['calls'],one['split'],one['moved'],one['single_reassign'])==(3,1,2,0)
+            assert (two['calls'],two['reassign'],two['moved'],two['single_reassign'])==(2,1,1,1)
+            assert one['reads']==two['reads']==1 and one['timeout'] and two['pending']
+            assert all(x not in str(offer) for x in (job['key'],'Build','PRIVATE_ASSESS',a,b,c,d))
+            before=state()
+            for bad in ({'skip':[root]},{'enqueue':[root]},{'review_observations':{a:'irrelevant'}}):
+                rejected(lambda: hub_review.apply_selection(VAULT,offer,{'enqueue':[],'skip':[],**bad}))
+            assert state()==before
+            def assess(vault,cmd,text,env,cwd,seconds,directory):
+                assert env[hub_review.ENV]=='meta' and 'over-review' in text
+                assert json.loads(text.splitlines()[-1])==offer
+                (directory/'stdout.txt').write_text(json.dumps({'osk_meta':{'enqueue':[],'skip':[],
+                      'review_observations':{root:'PRIVATE_META'}}}))
+                return None,0,None
+            assert run(10,assess)['review_role']=='meta'
+            assert state()['review_queue']==[job] and len(history())==2 and not totals()
+            assert not activity.meta_input(VAULT) and 'PRIVATE_META' not in str(brief())
+            assert run(11,change)['ok'] and not state()['review_queue']
+            day(12)
+            final=activity.meta_input(VAULT)
+            detail,=final['review_runs']
+            assert detail['previous']=='PRIVATE_META' and detail['runs'][-1]['complete']
+            assert sum(r['moved'] for r in detail['runs'])==4
+            assert sum(r['single_reassign'] for r in detail['runs'])==2
+            hub_review.apply_selection(VAULT,final,dict(enqueue=[],skip=[],review_observations={root:'trend'}))
+            assert not activity.meta_input(VAULT)
+            ledger=str(growth_ledger.ledger_records(VAULT))
+            assert all(x not in ledger for x in ('PRIVATE_META','PRIVATE_ASSESS','PRIVATE_READ','Build'))
+            node('Fresh')
+            day(19)
+            later=activity.meta_input(VAULT)
+            assert 'review_runs' not in later and later['candidates'][0]['previous_review']=='trend'
+            hub_review.apply_selection(VAULT,later,dict(enqueue=[root],skip=[]))
+            assert state()['review_queue'][0]['key']!=job['key'] and not activity.meta_input(VAULT)
+        """)
+
+    def test_meta_effort_uses_confirmed_moves_and_counts_only_repeated_single_routes(self):
+        self.case("""
+            first=submit(brief(),change=split(root,branch('Build',a),branch('Tests',b)))
+            dest=first['pending']['results'][0]['hub_id']
+            second=confirm(first,change=transfer('reassign',root,dest,c))
+            third=confirm(second,change=transfer('reassign',root,dest,d))
+            seen={p['pending']['id'] for p in (first,second,third)}
+            partial=hub_review.run_counts(state(),job['key'],seen)
+            assert partial['split']==1 and partial['moved']==3 and partial['pending']
+            assert partial['single_reassign']==1 and not partial['repeated_route']
+            confirm(third)
+            final=hub_review.run_counts(state(),job['key'],seen)
+            assert final['moved']==4 and not final['pending']
+            assert final['single_reassign']==2 and final['repeated_route']==1
+            last=hub_review.run_counts(state(),job['key'],{third['pending']['id']})
+            assert last['moved']==1 and not last['repeated_route']
+        """)
+
+    def test_meta_selects_only_new_candidates_alongside_running_reviews(self):
+        self.case("""
+            from osk import growth
+            domain=VAULT.root/VAULT.domain/'Science'
+            other=external(domain/'Science.md')
+            external(domain/'Data.md')
+            wire('Science','Data')
+            observe()
+            reply=json.dumps({'osk_organization':{'defer':True}})
+            for n in (8,9):
+                day(n)
+                result=growth.run(VAULT,[sys.executable,'-c','print('+repr(reply)+')'],
+                                  queues=['organization_jobs'],capture=False,limit=1,
+                                  daily={'day':activity.today().isoformat(),'kind':'light'})
+                assert result['progress']['none']==[job['key']],result
+            day(15)
+            offer=activity.meta_input(VAULT)
+            candidate,=offer['candidates']
+            report,=offer['review_runs']
+            assert candidate['cluster_id']==other and report['cluster_id']==root
+            rejected(lambda:hub_review.apply_selection(VAULT,offer,
+                     dict(enqueue=[other],skip=[],review_observations={other:'wrong audience'})))
+            assert state()['review_queue']==[job] and activity.meta_input(VAULT)==offer
+            hub_review.apply_selection(VAULT,offer,dict(enqueue=[other],skip=[],
+                                       review_observations={root:'no confirmed changes'}))
+            old,new=state()['review_queue']
+            assert old==job and new['cluster_id']==other and not activity.meta_input(VAULT)
+            assert 'no confirmed changes' not in str(hub_review.brief(VAULT,new))+str(brief())
+        """)
+
+    def test_confirming_a_branch_does_not_finish_the_cluster(self):
+        self.case("""
+            view=submit(brief(),change=split(root,branch('Build',a,b)))
+            branch_id=view['pending']['results'][0]['hub_id']
+            checked=dict(confirm=view['pending']['id'],assessment='Build is easy to find')
+            rejected(lambda: submit(view,**checked))
+            rejected(lambda: submit(view,**checked,keep=[dict(hub_id=branch_id,reason='Build is clear')]))
+            assert state()['review_queue']==[job] and not history()
+            assert brief()['pending']==view['pending']
+            reason='Gamma and Delta answer distinct questions and are visible alongside Build'
+            assert submit(view,**checked,keep=[dict(hub_id=root,reason=reason)]) is None
+            split_event,kept=history()
+            assert split_event['assessment']==checked['assessment'] and split_event['kind']=='split'
+            assert kept['kind']=='keep' and kept['hub_id']==root and kept['reason']==reason
+            assert not state()['review_queue'] and not state()['pending_structure']
+        """)
+
     def test_one_split_per_decision_followup_lineage_and_branch_visibility(self):
         self.case("""
             original = {i:lookup(i).read_bytes() for i in (a,b,c,d)}
@@ -1729,7 +1880,8 @@ class HubChangeTests(OrganizationCase):
             assert submit(before,change=change)['pending']['id']==second['pending']['id']
             assert len(history())==1
             assert confirm(second) is None
-            one,two = history()
+            one,two,kept = history()
+            assert kept['kind']=='keep' and kept['hub_id']==root
             assert one['id']!=two['id'] and one['results'][0]['hub_id']==two['hub_id']==x
             assert one['model']=='gpt-6-astra' and one['at'] and one['assessment']
             assert not state()['review_queue'] and not observe() and not totals()
@@ -1738,7 +1890,7 @@ class HubChangeTests(OrganizationCase):
             day(16)
             activity.select(VAULT,observe(),enqueue=[root],skip=[])
             job, = state()['review_queue']
-            assert [e['id'] for e in brief()['structure_history']]==[one['id']]
+            assert [e['id'] for e in brief()['structure_history']]==[one['id'],kept['id']]
             context = hub_review.read_context(graph.Index(VAULT),job['key'],lookup(x))['structure_history']
             assert [e['id'] for e in context]==[one['id'],two['id']]
             assert 'why Build' in str(context[0]) and 'why Tests' not in str(context[0])
@@ -1786,8 +1938,9 @@ class HubChangeTests(OrganizationCase):
             assert 'Tests' not in links(root) and set(links(x))=={'Alpha','Gamma','More','Tests'}
             assert 'Tests' not in [h['title'] for h in four['tree']]
             confirm(four)
-            assert [e['kind'] for e in history()]==['split','split','reassign','merge']
-            assert history()[-1]['retire']=='note' and history()[-1]['target_id']==x
+            assert [e['kind'] for e in history()]==['split','split','reassign','merge','keep']
+            merge=finished_changes()[-1]
+            assert merge['retire']=='note' and merge['target_id']==x
             assert not state()['review_queue'] and not observe()
         """)
 
@@ -1810,7 +1963,7 @@ class HubChangeTests(OrganizationCase):
             assert (VAULT.root/after['pending']['archive']).read_bytes()==old
             assert 'Temporary' not in links(root) and {'Alpha','Beta'}<=set(links(root))
             confirm(after)
-            assert history()[-1]['retire']=='archive' and not observe()
+            assert finished_changes()[-1]['retire']=='archive' and not observe()
         """)
 
     def test_interruption_after_a_move_recovers_only_remaining_and_requires_confirmation(self):
@@ -1837,9 +1990,9 @@ class HubChangeTests(OrganizationCase):
             assert lookup(b).parent.name=='Interrupted' and not history()
             assert brief()['pending']['id']==resumed['pending']['id']
             confirm(resumed)
-            assert len(history())==1 and not state()['review_queue']
+            assert len(finished_changes())==1 and not state()['review_queue']
             rejected(lambda: confirm(resumed))
-            assert len(history())==1
+            assert len(finished_changes())==1
         """)
 
     def test_changed_placement_or_broken_link_cannot_be_confirmed(self):
@@ -1859,7 +2012,7 @@ class HubChangeTests(OrganizationCase):
             assert not history() and state()['review_queue']==[job]
             (home/moved.name).rename(moved)
             confirm(one)
-            assert len(history())==1
+            assert len(finished_changes())==1
         """)
 
 
@@ -1877,15 +2030,18 @@ class HubChangeTests(OrganizationCase):
                 else:
                     assert len(data['tree'])==2 and data['pending']['kind']=='split'
                     assert data['tree'][1]['title']=='One'
-                    answer={'confirm':data['pending']['id'],'assessment':'private navigation check'}
+                    answer={'confirm':data['pending']['id'],'assessment':'private navigation check',
+                            'keep':[{'hub_id':data['hub_id'],'reason':'private cluster decision'}]}
                 print(json.dumps({'osk_organization':answer}))
             ''')
             run = growth.run(VAULT,[sys.executable,'-c',worker,'--model','gpt-6-astra'],
                              queues=['organization_jobs'],capture=False,limit=1,
                              daily={'day':'2026-09-08','kind':'light'})
             assert run['ok'] and run['selected']==1 and run['progress']['made']==[job['key']],run
-            assert len(history())==1 and history()[0]['assessment']=='private navigation check'
-            assert 'private navigation check' not in str(growth_ledger.ledger_records(VAULT))
+            change,=finished_changes()
+            assert change['assessment']=='private navigation check'
+            ledger=str(growth_ledger.ledger_records(VAULT))
+            assert 'private navigation check' not in ledger and 'private cluster decision' not in ledger
             assert not state()['review_queue']
         """)
 
@@ -1898,7 +2054,7 @@ class HubChangeTests(OrganizationCase):
             confirm(after,change=transfer('reassign',root,child,d))
             assert 'Updated' in contract.parse(lookup(d)).body
             confirm(brief())
-            assert len(history())==2
+            assert len(finished_changes())==2
         """)
 
     def test_reject_stale_source_and_protect_substantial_hub_text(self):
@@ -1974,7 +2130,7 @@ class HubChangeTests(OrganizationCase):
             assert len(history()) == 1
             (outside/'Build').rename(home/'Build')
             confirm(brief())
-            assert lookup(a).parent == home/'Build'/'Front' and len(history()) == 2
+            assert lookup(a).parent == home/'Build'/'Front' and len(finished_changes()) == 2
         """)
 
     def test_interrupted_apply_revalidates_destination_before_moving_more(self):
@@ -1997,7 +2153,7 @@ class HubChangeTests(OrganizationCase):
             external(home/'Not yet linked.md')
             one = submit(brief(),change=split(root,branch('Build',a,b)))
             confirm(one)
-            assert lookup(a).parent==home/'Build' and len(history())==1
+            assert lookup(a).parent==home/'Build' and len(finished_changes())==1
             assert 'Not yet linked' not in links(root)
         """)
 
@@ -2032,7 +2188,8 @@ class HubChangeTests(OrganizationCase):
                 if space==VAULT.person:
                     assert lookup(protected).read_bytes()==portrait and person_review.active_profile(VAULT)
                 assert not totals(hub)
-            assert len(history())==2 and len(state()['review_queue'])==1
+            assert [e['kind'] for e in history()]==['split','keep','split','keep']
+            assert len(state()['review_queue'])==1
         """)
 
     def test_new_hub_is_visible_by_id_in_the_same_mutation(self):
@@ -2119,7 +2276,7 @@ class HubChangeTests(OrganizationCase):
                     (directory/'stdout.txt').write_text('denied')
                     return None,1,None
                 else:
-                    reply={'confirm':data['pending']['id'],'assessment':'One entrance'}
+                    reply={'confirm':data['pending']['id'],'assessment':'One entrance','keep':cluster_keep(data)}
                 (directory/'stdout.txt').write_text(json.dumps({'osk_organization':reply}))
                 return None,0,None
             def run(day):
@@ -2132,7 +2289,7 @@ class HubChangeTests(OrganizationCase):
                 assert attempted['state']=='incomplete' and job['key'] in excluded and done['light']==1
                 assert not history() and len(stages)==2
                 assert run('2026-09-09')['ok']
-            assert len(history())==1 and not state()['review_queue']
+            assert len(finished_changes())==1 and not state()['review_queue']
             assert stages[1][1]['pending']==stages[2][1]['pending']
             assert {k for k,_ in stages}=={job['key']}
         """)
@@ -2155,7 +2312,7 @@ class HubChangeTests(OrganizationCase):
                 if 'pending' not in data:
                     result={'change':split(hub,branch('Groups',ids[1]))}
                 else:
-                    result={'confirm':data['pending']['id'],'assessment':'Allowed topic has a clear entrance'}
+                    result={'confirm':data['pending']['id'],'assessment':'Allowed topic has a clear entrance','keep':cluster_keep(data)}
                 (directory/'stdout.txt').write_text(json.dumps({'osk_organization':result}))
                 return None,0,None
             with patch.object(growth,'_launch',launch):
@@ -2201,7 +2358,7 @@ class HubChangeTests(OrganizationCase):
             def launch(vault,command,text,env,cwd,timeout,directory):
                 packet=json.loads(text.splitlines()[-1])
                 if "pending" in packet:
-                    answer={'confirm':packet['pending']['id'],'assessment':'looked good'}
+                    answer={'confirm':packet['pending']['id'],'assessment':'looked good','keep':cluster_keep(packet)}
                 else:
                     answer={'change':split(root,branch('NewPlace',a,b))}
                 (directory/'stdout.txt').write_text(json.dumps({'osk_organization':answer}))
@@ -2242,7 +2399,7 @@ class HubChangeTests(OrganizationCase):
             assert graph.Index(VAULT).locate(contract.parse(lookup(d)).wikilinks()[0]), 'New link was broken'
             write.update_node(VAULT,'Delta',body='See [[Beta]]',expect_hash=core.sha256_file(lookup(d)))
             confirm(brief())
-            assert lookup(b).parent.name=='Build' and len(history())==1
+            assert lookup(b).parent.name=='Build' and len(finished_changes())==1
         """)
 
     def test_edited_after_arrival(self):
@@ -2251,7 +2408,7 @@ class HubChangeTests(OrganizationCase):
             p=lookup(a)
             assert write.update_node(VAULT,p.stem,body='Ordinary new evidence',expect_hash=core.sha256_file(p))['ok']
             confirm(brief())
-            assert len(history())==1 and 'Ordinary new evidence' in contract.parse(p).body
+            assert len(finished_changes())==1 and 'Ordinary new evidence' in contract.parse(p).body
         """)
 
     def test_deleted_unmoved_sibling(self):
@@ -2259,7 +2416,7 @@ class HubChangeTests(OrganizationCase):
             one=submit(brief(),change=split(root,branch('Build',a,b)))
             assert node_moves.delete_node(VAULT,'Delta',expect_hash=core.sha256_file(lookup(d)))['ok']
             confirm(brief())
-            assert len(history())==1
+            assert len(finished_changes())==1
         """)
 
     def test_codex_review_cwd(self):
@@ -2314,7 +2471,7 @@ class HubChangeTests(OrganizationCase):
             node('Epsilon')
             confirm(brief())
             assert 'Epsilon' in links(root)
-            assert len(history())==1 and lookup(b).parent.name=='Build'
+            assert len(finished_changes())==1 and lookup(b).parent.name=='Build'
         """)
 
     def test_profile_revision_changes_during_a_review(self):
@@ -2359,6 +2516,10 @@ class HubChangeTests(OrganizationCase):
                                   capture=False,limit=1,daily={'day':'2026-09-08','kind':'light'})
             assert result['ok'] and len(answers)==2 and result['selected']==1
             assert history()[0]['kind']=='keep' and lookup(a).parent==home
+            stats=result['organization_effort']
+            assert stats['calls']==2 and not stats['split'] and not stats['moved']
+            day(9)
+            assert not activity.meta_input(VAULT)
             assert answers[-1]['rejected'] not in str(growth_ledger.ledger_records(VAULT))
         """)
 
@@ -2372,7 +2533,7 @@ class HubChangeTests(OrganizationCase):
             confirm(two)
             assert contract.parse(lookup(x)).meta['drafter']=='opus-5.6'
             assert contract.parse(lookup(y)).meta['drafter']=='agent'
-            assert [h['model'] for h in history()]==['claude-opus-5-6','unknown']
+            assert [h['model'] for h in finished_changes()]==['claude-opus-5-6','unknown']
         """)
 
     def test_light_plan_reconciles_once_without_new_candidates(self):
@@ -2408,7 +2569,7 @@ class HubChangeTests(OrganizationCase):
             wire('Build','Additional')
             confirm(brief())
             assert lookup(article).parent.parent==lookup(y).parent
-            assert private in contract.parse(p).body and len(history())==3
+            assert private in contract.parse(p).body and len(finished_changes())==3
         """)
 
     def test_correction_is_bounded_and_does_not_leak_context(self):
@@ -2441,7 +2602,7 @@ class HubChangeTests(OrganizationCase):
                 assert original==files() and not state().get('pending_structure')
             else:
                 confirm(one)
-                assert len(history())==1
+                assert len(finished_changes())==1
         """)
 
     def test_review_without_candidates_still_records_today(self):
@@ -2471,7 +2632,7 @@ class HubChangeTests(OrganizationCase):
             review=submit(current,resume=proposal['id'])
             assert review['pending']['id']==proposal['id'] and lookup(ids[1]).parent.name=='Details'
             confirm(review)
-            assert len(history())==1
+            assert len(finished_changes())==1
         """)
 
     def test_merge_cannot_retire_an_interrupted_hub_with_new_members(self):
@@ -2503,7 +2664,7 @@ class HubChangeTests(OrganizationCase):
             assert submit(again,change=change)['pending']==second['pending']
             rejected(lambda: submit(again,change=split(root,branch('Modified',a,b))))
             confirm(second)
-            assert len(history())==2 and job['key'] not in str(history())
+            assert len(finished_changes())==2 and job['key'] not in str(history())
         """)
 
     def test_future_member_path(self):
@@ -2566,7 +2727,7 @@ class HubChangeTests(OrganizationCase):
             assert state()['pending_structure']==old and not history()
             two=submit(brief(),change=split(root,branch('More',c)))
             confirm(two)
-            assert [e['id'] for e in history()]==[two['pending']['id']]
+            assert [e['id'] for e in finished_changes()]==[two['pending']['id']]
         """)
 
     def _title_feedback(self, title, setup=''):
@@ -2616,14 +2777,14 @@ class HubChangeTests(OrganizationCase):
                     assert 'note' in data['rejected'] and 'Delta' not in data['rejected']
                     packet={'change':transfer('merge',x,root,a,b,retire='note')}
                 else:
-                    packet={'confirm':data['pending']['id'],'assessment':'Original note retained'}
+                    packet={'confirm':data['pending']['id'],'assessment':'Original note retained','keep':cluster_keep(data)}
                 (directory/'stdout.txt').write_text(json.dumps({'osk_organization':packet}))
                 return None,0,None
             with patch.object(growth,'_launch',launch):
                 result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
                                   capture=False,limit=1,daily={'day':'2026-09-08','kind':'light'})
             assert result['ok'] and len(calls)==3 and lookup(x)==home/'Temporary.md'
-            assert [e['kind'] for e in history()]==['split','merge']
+            assert [e['kind'] for e in history()]==['split','merge','keep']
         """)
 
     def test_locked_assignment_state_does_not_lose_run_record(self):
@@ -2658,7 +2819,7 @@ class HubChangeTests(OrganizationCase):
             three=confirm(two,change=transfer('merge',x,root,retire='archive'))
             assert x not in graph.Index(VAULT).by_id
             confirm(three)
-            assert history()[-1]['moved_ids']==[] and 'Build' not in links(root)
+            assert finished_changes()[-1]['moved_ids']==[] and 'Build' not in links(root)
         """)
 
     def test_folder_metadata(self):
@@ -2770,7 +2931,7 @@ class HubChangeTests(OrganizationCase):
             assert not organization.snapshot(VAULT,'W1')['issues']
             confirm(submit(before,change=split(root,branch('Build',a,b))))
             assert before['tree'][0]['items'][0]['id']==a
-            assert a not in links(root) and len(history())==1
+            assert a not in links(root) and len(finished_changes())==1
         """)
 
     def test_protect_after_interruption(self):
@@ -2885,7 +3046,7 @@ class HubChangeTests(OrganizationCase):
             write.create_node(VAULT,'New','New','inbox','gpt-6-astra',space='00_Scope/W1/Docs')
             two=submit(view,change=split(root,branch('More',c)))
             confirm(two)
-            assert [e['id'] for e in history()]==[two['pending']['id']]
+            assert [e['id'] for e in finished_changes()]==[two['pending']['id']]
         """)
 
     def test_cleanup_after_worker_exit(self):
@@ -2933,7 +3094,7 @@ class HubChangeTests(OrganizationCase):
             assert not any(call.args[1].stem=='Alpha' for call in ops.call_args_list)
             assert arrived['pending']['id']!=view['interrupted']['id']
             confirm(arrived)
-            assert [r['kind'] for r in history()]==['split','merge'] and history()[-1]['moved_ids']==[a,b,new]
+            assert [r['kind'] for r in history()]==['split','merge','keep'] and finished_changes()[-1]['moved_ids']==[a,b,new]
             for nid in (a,b,new,x):
                 assert lookup(nid).parent==home and links(root).count(lookup(nid).stem)==1
             assert not state()['review_queue'] and not state().get('pending_structure')
@@ -2962,7 +3123,7 @@ class HubChangeTests(OrganizationCase):
             assert [call.args[1].stem for call in moves.call_args_list]==['Beta']
             assert links(x).count('Beta')==1 and 'keep this sentence' in p.read_text(encoding='utf8')
             confirm(after)
-            assert len(history())==1 and not state()['review_queue']
+            assert len(finished_changes())==1 and not state()['review_queue']
         """)
 
     def test_dotted_paths_before_and_after_organization(self):
@@ -3034,13 +3195,14 @@ class HubChangeTests(OrganizationCase):
                 else:
                     assert 'file' in data['rejected'].lower() and 'private-diagram' not in str(data)
                     assert data['proposal']==change
-                    answer=dict(keep=[dict(hub_id=x,reason='Contains additional resources')])
+                    answer=dict(keep=[dict(hub_id=x,reason='Contains additional resources')]+cluster_keep(data))
                 (directory/'stdout.txt').write_text(json.dumps(dict(osk_organization=answer)))
                 return None,0,None
             with patch.object(growth,'_launch',launch):
                 result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,limit=1,daily=dict(day='2026-09-08',kind='light'))
             assert result['ok'] and len(calls)==2 and file.read_bytes()==b'attachment' and lookup(a).parent==home/'Build'
-            assert [e['kind'] for e in history()]==['split','keep'] and not state()['review_queue']
+            assert [(e['kind'],e['hub_id']) for e in history()]==[('split',root),('keep',x),('keep',root)]
+            assert not state()['review_queue']
             assert 'private-diagram' not in str(growth_ledger.ledger_records(VAULT))
         """)
 

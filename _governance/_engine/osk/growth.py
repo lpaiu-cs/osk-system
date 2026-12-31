@@ -936,7 +936,11 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
         env.pop(name, None)
     status = "incomplete"
     attempted = False
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
+    calls = reads = 0
+    reviewed = set()
+    timed_out = False
     usage = window = error = code = cleanup = None
     can_rotate = True
     with tempfile.TemporaryDirectory(prefix="osk-hub-", ignore_cleanup_errors=True) as tmp:
@@ -945,14 +949,23 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
         try:
             if job:
                 data = hub_review.brief(vault, job)
+                members = sum(len(h["items"]) for h in data["tree"]) - len(data["tree"]) + 1
             while data:
                 left = deadline - time.monotonic()
                 if left <= 0:
+                    timed_out = True
                     error = "Hub review deadline expired"
                     break
                 env[hub_review.ENV] = key + (":" + data["law_hash"] if "law_hash" in data else "")
                 error, code, cleanup = _launch(vault, command, hub_review.prompt(data, meta=meta),
                                                env, cwd or directory, left, directory)
+                if job:
+                    calls += 1
+                    # _launch returns an exit code with an error only after a process timeout.
+                    timed_out = bool(error and code is not None)
+                    reads += sum(name == "read_node" for name, _, _ in worker_metrics.iter_mcp_calls([output]))
+                    if "pending" in data:
+                        reviewed.add(data["pending"]["id"])
                 usage = (worker_usage.with_followup(usage, output, command) if usage is not None else
                          worker_usage.usage(output, command, cold_first=True))
                 window = worker_usage.weekly_window(output) or window
@@ -1010,6 +1023,11 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
               **({"seven_day": window} if window else {}),
               "progress": {"made": [key] if complete else [], "none": [key] if unfinished else []}}
     with core.mutation_lock(vault):
+        if job and calls and status not in ("limited", "fault", "unavailable"):
+            counts = hub_review.run_counts(organization.load_state(vault), key, reviewed)
+            record["organization_effort"] = dict(counts, members=members, calls=calls, reads=reads,
+                                                  seconds=round(time.monotonic() - started, 1),
+                                                  timeout=timed_out)
         core.ledger_append(growth_ledger.ledger_path(vault), record)
     return record
 

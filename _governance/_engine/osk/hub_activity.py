@@ -6,7 +6,7 @@ from math import fsum, sqrt
 from pathlib import Path
 from uuid import uuid4
 
-from . import core, graph, organization, person_review, placement
+from . import core, graph, growth_ledger, organization, person_review, placement
 from .vault import Vault
 
 THRESHOLD = 7
@@ -194,6 +194,33 @@ def initialize(vault: Vault) -> None:
         initialize_locked(vault, graph.Index(vault))
 
 
+def _review_runs(vault, context, through):
+    """Group only local assignments, including their last run after queue removal."""
+    tracked = {r["key"]: cid for cid, r in context.get("reviews", {}).items() if "key" in r}
+    if not tracked:
+        return []
+    rows = growth_ledger.ledger_records(vault)
+    days = {r["rid"]: r["daily"]["day"] for r in rows
+            if r.get("kind") == "plan" and (r.get("daily") or {}).get("day")}
+    grouped = {}
+    for row in rows:
+        if row.get("review_role") != "organization" or not (effort := row.get("organization_effort")):
+            continue
+        progress = row["progress"]
+        key, = progress["made"] or progress["none"]
+        day = days.get(row["manifest"])
+        if key in tracked and day and day <= through:
+            grouped.setdefault(tracked[key], []).append({**effort, "day": day, "complete": row["ok"]})
+    reports = []
+    for cluster, runs in grouped.items():
+        prior = context["reviews"][cluster]
+        runs.sort(key=lambda r: r["day"])
+        if runs[0]["day"] == runs[-1]["day"] or runs[-1]["day"] <= prior.get("through", ""):
+            continue
+        reports.append({"cluster_id": cluster, "runs": runs, "previous": prior.get("observation", "")})
+    return reports
+
+
 def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
     """Private input for meta selection. Never put these rows in the daily worker plan."""
     with core.mutation_lock(vault):
@@ -201,14 +228,17 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
         # A scan can only add events dated today. If no stored score qualifies through
         # yesterday, let the ordinary daily planner reconcile with its own index.
         through = today() - timedelta(days=1)
-        if not any(_total_score(days, through) >= THRESHOLD for days in state.get("activity", {}).values()):
+        context = state.get("meta_context", {})
+        reports = _review_runs(vault, context, through.isoformat())
+        if not reports and not any(_total_score(days, through) >= THRESHOLD
+                                   for days in state.get("activity", {}).values()):
             return {}
         idx = graph.Index(vault)
         roots, through = _observe(vault, idx, state)
         rows = _candidates(state, roots, through)
-        if not rows:
+        reports = [r for r in reports if roots.get(r["cluster_id"]) == r["cluster_id"]]
+        if not rows and not reports:
             return {}
-        context = state.get("meta_context", {})
         members = {row["hub_id"]: [] for row in rows}
         for nid, hid in state["last_node_locations"].items():
             if hid in members:
@@ -226,6 +256,8 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
             previous = context.get("hubs", {}).get(hid)
             if previous:
                 row["previous"] = previous
+            if prior := context.get("reviews", {}).get(row["cluster_id"], {}).get("observation"):
+                row["previous_review"] = prior
             days = state["activity"][hid]
             counts = [n for key, n in days.items() if key <= row["through"]]
             recent = sorted(((str(idx.node(p).meta.get("created", "")), p.stem) for p in members[hid]),
@@ -242,22 +274,24 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
                        summary=idx.node(path).meta.get("summary", ""), direct_count=len(members[hid]),
                        created=sum(n["created"] for n in counts), deleted=sum(n["deleted"] for n in counts),
                        children=children[hid], recent_count=len(titles), recent_titles=shown)
-        return {"common": context.get("common", ""), "candidates": rows}
+        return {"common": context.get("common", ""), "candidates": rows,
+                **({"review_runs": reports} if reports else {})}
 
 
 def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[str],
-           observations: dict | None = None, common: str | None = None) -> None:
+           observations: dict | None = None, common: str | None = None,
+           reports=(), review_observations: dict | None = None) -> None:
     """Apply the meta reviewer's response to the engine's original offer."""
     decisions = enqueue + skip
     if (len(set(decisions)) != len(decisions)
             or not set(decisions) <= {item["cluster_id"] for item in offered}):
         raise ValueError("Only offered clusters may be selected once")
-    if not decisions:
+    if not decisions and not reports:
         return
     with core.mutation_lock(vault):
         state = organization.load_state(vault)
         context = state.setdefault("meta_context", {})
-        if common is not None:
+        if decisions and common is not None:
             context["common"] = common
         roots = _reconcile(state, graph.Index(vault), today().isoformat())
         if set(decisions) & _queued(state):
@@ -282,6 +316,17 @@ def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[
         for hid in list(days):
             if roots[hid] in enqueue:
                 del days[hid]
+        for report in reports:
+            cluster = report["cluster_id"]
+            if roots.get(cluster) != cluster:
+                raise ValueError("Review is no longer in scope")
+            prior = context["reviews"][cluster]
+            last = report["runs"][-1]
+            prior["through"] = last["day"]
+            if cluster in (review_observations or {}):
+                prior["observation"] = review_observations[cluster]
+            if last["complete"]:
+                prior.pop("key", None)
         state.setdefault("review_queue", []).extend(
             {"cluster_id": cluster, "key": uuid4().hex} for cluster in enqueue)
         organization.save_state(vault, state)
