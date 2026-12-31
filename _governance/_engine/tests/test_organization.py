@@ -1883,6 +1883,57 @@ class HubChangeTests(OrganizationCase):
                 assert not activity.meta_input(VAULT)
         """)
 
+    def _finished_review(self, code):
+        """Tracked on the first day, completed on the next. The last run is reported the day after."""
+        self.case("""
+            from osk import growth_ledger
+            def idle(n):
+                day(n)
+                with (patch.object(graph,'Index',side_effect=AssertionError('idle inventory')),
+                      patch.object(growth_ledger,'ledger_records',side_effect=AssertionError('idle ledger scan'))):
+                    assert not activity.meta_input(VAULT)
+            def tracked():
+                return list(state()['meta_context']['reviews'])
+            def later(vault,cmd,text,env,cwd,seconds,directory):
+                (directory/'stdout.txt').write_text(json.dumps({'osk_organization':{'defer':True}}))
+                return None,0,None
+            assert run_daily(8,later)['state']=='incomplete' and tracked()==[root]
+        """ + code)
+
+    def test_completed_review_waits_for_its_report(self):
+        self._finished_review("""
+            assert run_daily(9,finish_daily)['ok']
+            assert not activity.meta_input(VAULT) and tracked()==[root]
+            day(10)
+            report,=activity.meta_input(VAULT)['review_runs']
+            assert report['runs'][-1]['complete'] and tracked()==[root]
+        """)
+
+    def test_vanished_cluster_leaves_no_idle_scans(self):
+        self._finished_review("""
+            assert run_daily(9,finish_daily)['ok']
+            home.rename(VAULT.root/'removed')
+            day(10)
+            assert not activity.meta_input(VAULT) and not tracked()
+            idle(11)
+        """)
+
+    def test_unrecorded_completion_leaves_no_idle_scans(self):
+        self._finished_review("""
+            append=core.ledger_append
+            def fail(path,row):
+                if row.get('kind')=='run': raise PermissionError('ledger in use')
+                return append(path,row)
+            with patch.object(core,'ledger_append',side_effect=fail):
+                try: run_daily(9,finish_daily)
+                except PermissionError: pass
+                else: raise AssertionError('did not lose the record')
+            assert not state()['review_queue'] and tracked()==[root]
+            day(10)
+            assert not activity.meta_input(VAULT) and not tracked()
+            idle(11)
+        """)
+
     def test_no_standalone_meta_until_completion_then_use_observation_on_reselection(self):
         self.case("""
             from osk import growth_ledger

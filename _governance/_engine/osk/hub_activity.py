@@ -198,22 +198,26 @@ def initialize(vault: Vault) -> None:
 
 
 def _review_runs(vault, context, through):
-    """Group only local assignments, including their last run after queue removal."""
+    """Group local assignments. Also name those whose last run finished too recently to report."""
     tracked = {r["key"]: cid for cid, r in context.get("reviews", {}).items()}
     if not tracked:
-        return []
+        return [], set()
     rows = growth_ledger.ledger_records(vault)
     days = {r["rid"]: r["daily"]["day"] for r in rows
             if r.get("kind") == "plan" and (r.get("daily") or {}).get("day")}
-    grouped = {}
+    grouped, recent = {}, set()
     for row in rows:
         if row.get("review_role") != "organization" or not (effort := row.get("organization_effort")):
             continue
         progress = row["progress"]
         key, = progress["made"] or progress["none"]
         day = days.get(row["manifest"])
-        if key in tracked and day and day <= through:
+        if key not in tracked or not day:
+            continue
+        if day <= through:
             grouped.setdefault(tracked[key], []).append({**effort, "day": day, "complete": row["ok"]})
+        elif row["ok"]:
+            recent.add(tracked[key])
     reports = []
     for cluster, runs in grouped.items():
         prior = context["reviews"][cluster]
@@ -228,7 +232,7 @@ def _review_runs(vault, context, through):
             report["totals"].update(runs=len(runs), initial_members=runs[0]["members"],
                                     seconds=round(fsum(r["seconds"] for r in runs), 1))
         reports.append(report)
-    return reports
+    return reports, recent
 
 
 def _memo_path(vault, cluster):
@@ -283,8 +287,17 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
         idx = graph.Index(vault)
         roots, through = _observe(vault, idx, state)
         rows = _candidates(state, roots, through)
-        reports = [r for r in _review_runs(vault, context, through.isoformat())
-                   if roots.get(r["cluster_id"]) == r["cluster_id"] and (rows or r["runs"][-1]["complete"])]
+        reports, recent = _review_runs(vault, context, through.isoformat())
+        # A released review stays only while its last run can still be reported. Otherwise it would
+        # wake this scan forever, as when the cluster is gone or the completed run was never recorded.
+        ending = recent | {r["cluster_id"] for r in reports if r["runs"][-1]["complete"]}
+        stale = {cid for cid in released if cid not in ending or roots.get(cid) != cid}
+        for cid in stale:
+            del context["reviews"][cid]
+        if stale:
+            organization.save_state(vault, state)
+        reports = [r for r in reports if r["cluster_id"] not in stale and roots.get(r["cluster_id"]) == r["cluster_id"]
+                   and (rows or r["runs"][-1]["complete"])]
         if not rows and not reports:
             return {}
         members = {row["hub_id"]: [] for row in rows}
