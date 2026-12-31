@@ -217,7 +217,14 @@ def _review_runs(vault, context, through):
         runs.sort(key=lambda r: r["day"])
         if runs[0]["day"] == runs[-1]["day"] or runs[-1]["day"] <= prior.get("through", ""):
             continue
-        reports.append({"cluster_id": cluster, "runs": runs, "previous": prior.get("observation", "")})
+        report = {"cluster_id": cluster, "runs": runs[-2:], "previous": prior.get("observation", "")}
+        if len(runs) > 2:
+            fields = ("calls", "reads", "split", "merge", "reassign", "moved", "single_reassign",
+                      "repeated_route", "timeout", "budget_pause")
+            report["totals"] = {k: sum(r.get(k, 0) for r in runs) for k in fields}
+            report["totals"].update(runs=len(runs), initial_members=runs[0]["members"],
+                                    seconds=round(fsum(r["seconds"] for r in runs), 1))
+        reports.append(report)
     return reports
 
 
@@ -225,18 +232,20 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
     """Private input for meta selection. Never put these rows in the daily worker plan."""
     with core.mutation_lock(vault):
         state = organization.load_state(vault)
-        # A scan can only add events dated today. If no stored score qualifies through
-        # yesterday, let the ordinary daily planner reconcile with its own index.
+        # A scan adds events dated today. Only stored activity can qualify through yesterday.
         through = today() - timedelta(days=1)
         context = state.get("meta_context", {})
-        reports = _review_runs(vault, context, through.isoformat())
-        if not reports and not any(_total_score(days, through) >= THRESHOLD
-                                   for days in state.get("activity", {}).values()):
+        # Active work can accompany selection, but never wake the reviewer on its own.
+        queued = _queued(state)
+        released = any("key" in r and cid not in queued for cid, r in context.get("reviews", {}).items())
+        if not released and not any(_total_score(days, through) >= THRESHOLD
+                                    for days in state.get("activity", {}).values()):
             return {}
         idx = graph.Index(vault)
         roots, through = _observe(vault, idx, state)
         rows = _candidates(state, roots, through)
-        reports = [r for r in reports if roots.get(r["cluster_id"]) == r["cluster_id"]]
+        reports = [r for r in _review_runs(vault, context, through.isoformat())
+                   if roots.get(r["cluster_id"]) == r["cluster_id"] and (rows or r["runs"][-1]["complete"])]
         if not rows and not reports:
             return {}
         members = {row["hub_id"]: [] for row in rows}
@@ -274,7 +283,7 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
                        summary=idx.node(path).meta.get("summary", ""), direct_count=len(members[hid]),
                        created=sum(n["created"] for n in counts), deleted=sum(n["deleted"] for n in counts),
                        children=children[hid], recent_count=len(titles), recent_titles=shown)
-        return {"common": context.get("common", ""), "candidates": rows,
+        return {"candidates": rows, **({"common": context.get("common", "")} if rows else {}),
                 **({"review_runs": reports} if reports else {})}
 
 

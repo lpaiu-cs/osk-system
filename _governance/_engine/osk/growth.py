@@ -941,6 +941,8 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
     calls = reads = 0
     reviewed = set()
     timed_out = False
+    confirmation_seconds = None
+    budget_pause = False
     usage = window = error = code = cleanup = None
     can_rotate = True
     with tempfile.TemporaryDirectory(prefix="osk-hub-", ignore_cleanup_errors=True) as tmp:
@@ -951,7 +953,13 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                 data = hub_review.brief(vault, job)
                 members = sum(len(h["items"]) for h in data["tree"]) - len(data["tree"]) + 1
             while data:
-                left = deadline - time.monotonic()
+                call_start = time.monotonic()
+                left = deadline - call_start
+                # A pending change survives overnight. Give a fresh batch its first turn,
+                # then avoid launching a confirmation unlikely to finish in the time left.
+                if calls and "pending" in data and left < max(FOLLOWUP_FLOOR, confirmation_seconds or 0):
+                    budget_pause = True
+                    break
                 if left <= 0:
                     timed_out = True
                     error = "Hub review deadline expired"
@@ -961,11 +969,15 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                                                env, cwd or directory, left, directory)
                 if job:
                     calls += 1
+                    if "pending" in data:
+                        # Initial planning can be much slower. Estimate from verification turns only.
+                        elapsed = time.monotonic() - call_start
+                        confirmation_seconds = (elapsed if confirmation_seconds is None
+                                                else (confirmation_seconds + elapsed) / 2)
+                        reviewed.add(data["pending"]["id"])
                     # _launch returns an exit code with an error only after a process timeout.
                     timed_out = bool(error and code is not None)
                     reads += sum(name == "read_node" for name, _, _ in worker_metrics.iter_mcp_calls([output]))
-                    if "pending" in data:
-                        reviewed.add(data["pending"]["id"])
                 usage = (worker_usage.with_followup(usage, output, command) if usage is not None else
                          worker_usage.usage(output, command, cold_first=True))
                 window = worker_usage.weekly_window(output) or window
@@ -1028,6 +1040,8 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
             record["organization_effort"] = dict(counts, members=members, calls=calls, reads=reads,
                                                   seconds=round(time.monotonic() - started, 1),
                                                   timeout=timed_out)
+            if budget_pause:
+                record["organization_effort"]["budget_pause"] = True
         core.ledger_append(growth_ledger.ledger_path(vault), record)
     return record
 
