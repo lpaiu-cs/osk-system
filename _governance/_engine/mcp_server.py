@@ -476,7 +476,8 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
 
 def _hub_preview(idx, path: Path, body: str) -> dict:
     """허브 읽기 파생 표시(헌법 11조 4항) — 원본 `body`·`hash`를 바꾸지 않고 링크 옆에 요약을 펼친다."""
-    if not placement.is_hub(path):
+    # Preview expansion would read linked summaries outside the assignment.
+    if _hub_job or not placement.is_hub(path):
         return {}
     expanded = search_mod.expand_preview(idx, body)
     return {"preview": expanded} if expanded != body else {}

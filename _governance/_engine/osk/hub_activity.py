@@ -204,8 +204,13 @@ def scan(vault: Vault, *, record=False) -> list[dict]:
 def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
     """Private input for meta selection. Never put these rows in the daily worker plan."""
     with core.mutation_lock(vault):
-        idx = graph.Index(vault)
         state = organization.load_state(vault)
+        # A scan can only add events dated today. If no stored score qualifies through
+        # yesterday, let the ordinary daily planner reconcile with its own index.
+        through = today() - timedelta(days=1)
+        if not any(_total_score(days, through) >= THRESHOLD for days in state.get("activity", {}).values()):
+            return {}
+        idx = graph.Index(vault)
         roots, through = _observe(vault, idx, state, True)
         rows = _candidates(state, roots, through)
         if not rows:

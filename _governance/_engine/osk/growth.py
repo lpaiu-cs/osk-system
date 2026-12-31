@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from . import (codex_review, conversation_cite, conversation_state, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
-               hub_activity, hub_review, integration, organization, person_review, person_setup, person_synthesis, raw_view,
+               hub_activity, hub_changes, hub_review, integration, organization, person_review, person_setup, person_synthesis, raw_view,
                rechecks, conversation_review, review_feedback, scope_memory, worker_metrics, worker_preflight,
                worker_process, worker_usage)
 from ._portalock import lock_exclusive, unlock
@@ -936,7 +936,6 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
     command = adapters.claude.private_argv(adapters.codex.private_argv(command), tools=not meta)
     env = dict(os.environ if worker_env is None else worker_env, OSK_VAULT_ROOT=str(vault.root),
                PYTHONPATH=str(Path(__file__).resolve().parent.parent), OSK_GROWTH_WORKER="1")
-    env[hub_review.ENV] = key
     for name in (person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV):
         env.pop(name, None)
     status = "incomplete"
@@ -954,8 +953,9 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                 if left <= 0:
                     error = "Hub review deadline expired"
                     break
+                env[hub_review.ENV] = key + (":" + data["law_hash"] if "law_hash" in data else "")
                 error, code, cleanup = _launch(vault, command, hub_review.prompt(data, meta=meta),
-                                               env, directory if cwd is None else cwd, left, directory)
+                                               env, cwd or directory, left, directory)
                 usage = (worker_usage.with_followup(usage, output, command) if usage is not None else
                          worker_usage.usage(output, command, cold_first=True))
                 window = worker_usage.weekly_window(output) or window
@@ -971,14 +971,21 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                     break
                 if packet == {"defer": True}:
                     break
-                data = hub_review.submit(vault, job, data, packet, model=worker_usage.review_model(output, command))
+                try:
+                    data = hub_review.submit(vault, job, data, packet, model=worker_usage.review_model(output, command))
+                except hub_changes.Correction as exc:
+                    # Only an actionable proposal gets one correction within the same time budget.
+                    if "rejected" in data:
+                        raise
+                    data = hub_review.brief(vault, job)
+                    data["rejected"] = str(exc)
                 if data is None:
                     status = "complete"
         except ValueError:
             # Parser errors can quote the private answer. Do not copy them to shared logs.
             error = "Invalid or stale review result"
         except OSError:
-            status = "unavailable"
+            status = "fault"
             error = "Could not persist a hub review"
         # A denial before any answer is free. A follow-up already used this assignment.
         if (status == "incomplete" and not attempted and output.exists()
@@ -1015,7 +1022,9 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
     daily_hubs = bool(scope_job is None and daily and daily.get("kind") == "light" and not daily.get("backlog"))
     if worker_usage.provider(command) == "codex" and command[1:2] == ["exec"]:
         try:
-            config_cwd = adapters.codex.review_cwd(command, cwd or vault.root)
+            # The private worker must launch from the same base that resolved trust and MCP config.
+            cwd = cwd or vault.root
+            config_cwd = adapters.codex.review_cwd(command, cwd)
             layers = {} if "--ignore-user-config" in command else worker_preflight.codex_layers(
                 os.environ if worker_env is None else worker_env, str(config_cwd), trusted_only=True)
             forwarded = ("OSK_GROWTH_WORKER", person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV)
