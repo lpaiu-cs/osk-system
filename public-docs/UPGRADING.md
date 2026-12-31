@@ -34,6 +34,15 @@ ask your agent, “This folder has too many notes. Split it up.”
 **Your profile folder is included** if profile review is on. If you paused it, OSK
 leaves the folder alone.
 
+**New vaults start with the daily run on.** This applies only to the first device you
+set up. If you already use OSK, your current setting stays. Codex users can now turn on
+the daily run without writing the command file by hand.
+
+- If Claude takes over when Codex hits its limit, add `--schedule auto` when you register
+  the daily run again. A plain re-registration keeps only Codex. If you don't
+  re-register, nothing changes.
+- Reviews that run on Claude no longer use Ultracode. Your own chats keep your setting.
+
 **The daily limits haven't changed.** The number of jobs and the 90-minute cap are the
 same. On days when folders get reorganized, other work may wait until the next day.
 

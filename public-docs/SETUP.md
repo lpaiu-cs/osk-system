@@ -174,8 +174,10 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
   - 최초 릴리스 기준선을 기록하고 이 기기에 사용 앱 목록이 없을 때만 기본 등록한다.
     추가 기기에는 기준선 커밋까지 동기화한 뒤 연결한다. 재설치나 갱신으로 기존 선택을 바꾸지 않는다.
     기존 명령이 없으면 선택한 앱 중 CLI가 있는 Codex와 Claude Code를 확인한다.
-    둘 다 있으면 Codex 단독이 기본이다. 둘 다 쓰려면 사용량에 따른 전환을 선택한다.
-    명령이나 운영체제의 작업 관리자를 사용할 수 없으면 앱 설치를 계속하고 미등록 사유를 알린다.
+    둘 다 있으면 Codex 단독이 기본이다. Codex 명령을 쓸 수 없으면(예: Windows의 npm판 `codex.cmd`)
+    고른 앱 중 Claude로 등록하고 이유를 알린다. 둘 다 쓰려면 사용량에 따른 전환을 선택한다.
+    명령이나 운영체제의 작업 관리자를 사용할 수 없거나 등록이 거부되면 앱 설치를 계속하고 미등록 사유를
+    알린다. 다음 설치는 첫 설치가 아니므로 기본 등록을 다시 하지 않는다. 안내대로 `--schedule`로 켠다.
   - `--no-schedule` 또는 마법사의 `off`로 기본 등록을 건너뛴다. 이미 등록했다면
     `--uninstall --schedule --apply`로 해제한다. 어느 쪽도 대화별 백그라운드 검토와
     밀린 대화 한 건의 추가 검토 설정을 바꾸지 않는다.
@@ -188,7 +190,8 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
     `--schedule auto`에는 두 앱의 옵션을 함께 줄 수 있다. 생략한 값은 설치 시점의
     사용자 설정에서 가져오고, 거기에도 없으면 권장값을 쓴다. 검토 강도의 상한은 xhigh다.
   - 기존 `.osk/growth-command.json`은 `--schedule`로 그대로 등록한다. 두 구독을
-    계속 쓰려면 `--schedule auto`로 `.osk/growth-command-claude.json`도 등록한다.
+    계속 쓰려면 `--schedule auto`로 `.osk/growth-command-claude.json`도 등록한다. 다른 값으로 다시
+    등록해 Claude 전환이 빠지면 계획에서 알린다.
     설치기는 기존 명령을 덮지 않는다. 지정한 앱이 다르거나 기존 명령에 새 모델을
     지정하면 해당 파일을 확인하라고 알린다.
   - Codex는 밀린 대화 검토와 같은 독립 실행 방식을 쓴다. 읽기 전용으로 시작하고 이
@@ -1679,7 +1682,7 @@ no_value·deferred, 정돈·퇴출 판정, 재검토 상신)은 시간 초과로
 우선 격리 mini-vault에서 실제 도구 호출을 확인한 뒤 인스턴스에 등록한다.
 
 설치기가 만든 Codex와 Claude 명령은 구독 로그인만 쓴다. Codex는 ChatGPT 로그인과
-공급자, 도구 차단 훅을 확인한다. Claude는 `forceLoginMethod`를 `claudeai`로 고정한다. 실행기는 API 자격
+공급자, 도구 차단 훅을 확인한다. 도구 차단 훅 없이 직접 만든 명령은 이 확인을 거치지 않는다. Claude는 `forceLoginMethod`를 `claudeai`로 고정한다. 실행기는 API 자격
 변수(`ANTHROPIC_API_KEY` 등)를 걷고, 모델을 부르기 전에 claude.ai 구독 로그인(`auth
 status`), 설정의 `apiKeyHelper`·API 환경 키, 공급자 전환 변수를 확인한다. 확인하지 못하면
 계획도 모델 호출도 없이 `unavailable`로 끝난다 — API 과금으로 대체하지 않는다.
@@ -1723,6 +1726,8 @@ Codex의 ChatGPT 구독 로그인으로 실행할 때는 `codex login status`가
   엔진이 이 값을 넣는다. `--settings`를 직접 고쳐 쓴다면 `maxEffortLevel`도 함께 적는다.
   Ultracode는 추론 강도와 독립적이다. OSK가 구성한 대화 검토 포크와 밀린 대화 추가 검토,
   정기 실행은 `"ultracode":false`로 시작한다. 원 대화와 사용자 설정 파일은 그대로 둔다.
+  설치 때 고른 추론 강도는 명령의 `--settings`에 든 `env`의 `CLAUDE_CODE_EFFORT_LEVEL`로 저장한다.
+  `--effort`는 셸이나 사용자 설정의 같은 변수에 지기 때문이다(2.1.332 실측).
   정기 실행 모델에 붙은 `[1m]`도 유지한다. 직접 작성한 별도 설정에는 이 옵션을 직접 지정한다.
 
 `exec`의 승인 정책은 `-c approval_policy=...`로 전달한다. 상위 명령의

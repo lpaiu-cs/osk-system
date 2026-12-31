@@ -36,6 +36,26 @@ class WorkerCases:
             assert result['ok'] and result['state'] == 'complete' and result['provider'] == 'codex', result
         """)
 
+    def test_a_hand_written_codex_command_keeps_its_own_terms(self):
+        self.check_case("""
+            import os
+            from unittest.mock import patch
+            from osk import harness, worker_preflight, worker_process
+            # The command SETUP documents. It carries no deny hook, so hook and project trust checks do not apply.
+            cmd = ['codex','exec','--json','--sandbox','read-only','-c','forced_login_method="chatgpt"',
+                   '-c','approval_policy="on-request"','--model','gpt-6.2-sol','-']
+            assert not harness.get('codex').subscription_only(cmd)
+            node('A')
+            launch = growth._launch
+            def fake(vault, command, text, env, *args):
+                return launch(vault, [sys.executable, '-c', packet_worker(wrapper='codex')], text, env, *args)
+            with patch.object(worker_process, 'check_command', return_value={'ok': True, 'executable':'codex'}), \
+                 patch.object(worker_preflight, 'preflight', side_effect=AssertionError('not for this command')), \
+                 patch.object(growth, '_launch', fake):
+                result = growth.run(VAULT, cmd)
+            assert result['ok'] and result['state'] == 'complete', result
+        """)
+
     def test_a_subscription_command_runs_only_on_a_confirmed_subscription(self):
         self.check_case("""
             import os

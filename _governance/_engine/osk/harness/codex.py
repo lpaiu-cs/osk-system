@@ -242,8 +242,11 @@ class Codex(Adapter):
         return [self.home() / "hooks.json", self.home() / "config.toml"]
 
     def subscription_only(self, argv):
-        return argv[1:2] == ["exec"] and any(
-            flag == "-c" and value == 'forced_login_method="chatgpt"' for flag, value in zip(argv, argv[1:]))
+        # The preflight also requires a trusted project and a working deny hook. Hand-written commands that
+        # force the ChatGPT login without that hook keep running on their own terms.
+        settings = {value.partition("=")[0]: value for flag, value in zip(argv, argv[1:]) if flag == "-c"}
+        return (argv[1:2] == ["exec"] and "hooks" in settings
+                and settings.get("forced_login_method") == 'forced_login_method="chatgpt"')
 
     def resume_argv(self, argv, session):
         # `codex exec`와 영속 포크(`codex exec fork`, `--ephemeral` 없음)를 잇는다.

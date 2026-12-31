@@ -445,7 +445,7 @@ def _daily_command(vault: Vault, name: str, review) -> dict:
     else:
         if not worker_preflight.valid_source_model(model.removesuffix("[1m]")):
             raise SetupError("Choose a valid Claude model ID or alias with --claude-review")
-        argv = [*adapter.growth_argv(*paths), "--model", model, "--effort", effort]
+        argv = [*adapter.growth_argv(*paths, effort), "--model", model]
     return {"action": "add", "argv": argv, "harness": name, "model": model, "effort": effort}
 
 
@@ -495,6 +495,12 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
         notes.append("A scheduled run occurred within the last 3 days — if it is registered on another "
                      "device, keep it in one place. Results are shared, but pending chats need review "
                      "on the device where they were recorded.")
+    spare = file.with_name("growth-command-claude.json")
+    if out["task"].get("action") == "replace" and spare not in files and any(
+            base.fold(str(spare)) in map(base.fold, r["tokens"]) for r in manager.entries()
+            if r["id"] in out["task"]["remove"]):
+        notes.append("The current task also runs Claude when Codex runs out of quota. This registration drops it. "
+                     "Use --schedule auto to keep both.")
     if out["command"]["action"] == "add" and _synced(vault, file):
         notes.append(f"{file} is not ignored by Git — add `.osk/` to `.gitignore`")
     if notes:
@@ -795,12 +801,20 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
     elif automatic:
         # Only selected apps may supply a new command. Do not enlist a second subscription by default.
         selected = {a.name for a in targets}
-        name = next((n for n in worker_usage.PROVIDERS if n in selected and _native_cli(adapters.get(n))), None)
+        names = [n for n in worker_usage.PROVIDERS if n in selected and _native_cli(adapters.get(n))]
         if (vault.root / ".osk" / "growth-command.json").is_file():
-            name = None
-        daily = _schedule(vault, manager, name, at, False)
-        reason = daily.get("error") or daily.get("task", {}).get("error")
-        extras["schedule"] = {"skipped": reason} if reason else daily
+            names = []
+        failed = []
+        for name in names or [None]:
+            daily = _schedule(vault, manager, name, at, False)
+            reason = daily.get("error") or daily.get("task", {}).get("error")
+            if not reason:
+                daily["default"] = True
+                if failed:
+                    daily.setdefault("notes", []).append(f"Daily review uses {name} because Codex is unavailable — {failed[0]}")
+                break
+            failed.append(reason)
+        extras["schedule"] = {"skipped": "; ".join(dict.fromkeys(failed))} if reason else daily
     elif first:
         extras["schedule"] = {"skipped": "disabled by --no-schedule"}
     if sync or system:
@@ -1036,7 +1050,7 @@ def _apply(vault: Vault, p: dict) -> dict:
         except (OSError, ValueError) as e:
             ok = False
             done.append({"step": "Edition", "ok": False, "error": str(e)})
-    human = _human(vault, p["hosts"], p["baseline"], p["uninstall"], p, check_login=True) if ok else p["human"]
+    human = _human(vault, p["hosts"], p["baseline"], p["uninstall"], p, check_login=ok)
     if ok and not p["uninstall"]:
         try:
             hub_activity.initialize(vault)
@@ -1128,6 +1142,14 @@ def _write_targets(vault: Vault, part: dict, uninstall: bool) -> dict:
         return {**step, "ok": False, "error": str(e)}
 
 
+def _not_registered(p: dict, step: dict) -> dict:
+    """Tell the user how to enable the daily review later. The baseline is already recorded, so another
+    install no longer counts as the first. A default the user did not ask for cannot fail the install."""
+    default = p["schedule"].get("default")
+    p["schedule"] = {"skipped": step["error"]}
+    return {"step": step["step"], "ok": True, "skipped": step["error"]} if default else step
+
+
 def _apply_extras(vault: Vault, p: dict, stamp: str) -> list[dict]:
     """고른 기능을 적용한다 — fork 설정, 정기 실행(명령 파일 → 작업), 동기화 데몬."""
     out, uninstall = [], p["uninstall"]
@@ -1147,9 +1169,10 @@ def _apply_extras(vault: Vault, p: dict, stamp: str) -> list[dict]:
                       for c in [part.get("command", {})] if c.get("action") == "add"]
             writes += [(c["file"], c["argv"]) for c in [part.get("claude_command", {})] if c.get("action") == "add"]
             written = [_write_command(vault, *w) for w in writes]
-            out += written
-            if not all(w["ok"] for w in written):
+            if failed := next((w for w in written if not w["ok"]), None):
+                out += [_not_registered(p, w) if w is failed else w for w in written]
                 continue
+            out += written
         targets = (part.get("targets") or {}).get("action") if kind == "sync" else None
         if targets == "keep" and (error := _verify_sync(vault, part)):
             out.append({"step": "remote sync targets", "ok": False, "error": error})
@@ -1171,6 +1194,8 @@ def _apply_extras(vault: Vault, p: dict, stamp: str) -> list[dict]:
                 result["stopped"] = _stop_daemon(vault)
         except (OSError, ValueError, subprocess.SubprocessError, update_state.UpdateError) as e:
             result = {"step": f"{kind} ({manager.name})", "ok": False, "error": f"{type(e).__name__}: {e}"}
+        if kind == "growth" and not uninstall and not result["ok"]:
+            result = _not_registered(p, result)
         out.append(result)
         if targets == "remove" and result.get("ok"):
             out.append(_write_targets(vault, part, True))          # 데몬을 걷은 뒤에야 기록을 지운다
@@ -1442,7 +1467,7 @@ def text(rep: dict) -> str:
         for n in (part or {}).get("notes", []) + (part or {}).get("task", {}).get("notes", []):
             lines.append(f"Note: {n}")
     for step in rep.get("steps", []):
-        lines.append(f"{'Completed' if step['ok'] else 'Failed'}: {step['step']}"
+        lines.append(f"{'Skipped' if step.get('skipped') else 'Completed' if step['ok'] else 'Failed'}: {step['step']}"
                      + (f" — {step.get('error') or step.get('output')}" if not step["ok"] else ""))
     lines += [f"Backup: {b}" for b in rep.get("backups", [])]
     lines.extend([rep["note"]] if rep.get("note") else [])

@@ -171,8 +171,10 @@ runs have their own setting. To skip both on a new vault, pass both
 
 From v7.3.0, omit `--schedule` for first-device defaults. Setup reuses this
 device's `.osk/growth-command.json` if present. For a new command it prefers
-Codex among selected apps with a CLI. If no worker is available, explain
-what is missing and continue app setup. Keep the user's app selection.
+Codex among selected apps with a CLI and falls back to Claude when the
+Codex command can't run, as with an npm `codex.cmd` on Windows. If no worker
+is available or the system refuses the task, explain why, give the
+`--schedule` command from the guidance and continue app setup. Keep the user's app selection.
 
 For an explicit choice, use `--schedule codex`, `--schedule claude` or
 `--schedule auto`. The last option registers both subscriptions. It tries

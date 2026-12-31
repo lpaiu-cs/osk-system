@@ -1425,12 +1425,20 @@ native_codex()
 os.environ.pop('CLAUDE_CODE_EFFORT_LEVEL', None)
 os.environ.pop('ANTHROPIC_MODEL', None)
 baseline()
+# The chosen effort goes into the worker's own env. `--effort` would lose to the user's variable.
+def chosen(argv):
+    assert '--effort' not in argv and argv[-2] == '--model'
+    return argv[-1], json.loads(argv[argv.index('--settings')+1])['env']['CLAUDE_CODE_EFFORT_LEVEL']
 plan = S.plan(VAULT, schedule='auto')['schedule']
 assert len(plan['command_files']) == 2 and not Fake.rows
-assert plan['claude_command']['argv'][-4:] == ['--model','claude-sonnet-5-6','--effort','xhigh']
+assert chosen(plan['claude_command']['argv']) == ('claude-sonnet-5-6','xhigh')
 (claude_home/'settings.json').write_text('{"model":"sonnet[1m]","effortLevel":"low","ultracode":true}', encoding='utf-8')
 argv = S.plan(VAULT, schedule='claude')['schedule']['command']['argv']
-assert argv[-4:] == ['--model','sonnet[1m]','--effort','low']
+assert chosen(argv) == ('sonnet[1m]','low')
+(claude_home/'settings.json').write_text('{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"high"},"ultracode":true}', encoding='utf-8')
+assert chosen(S.plan(VAULT, schedule='claude')['schedule']['command']['argv'])[1] == 'high'
+argv = S.plan(VAULT, schedule='claude', reviews={'claude':('sonnet','low')})['schedule']['command']['argv']
+assert chosen(argv) == ('sonnet','low') and harness.get('claude').subscription_only(argv)
 assert json.loads(argv[argv.index('--settings')+1])['ultracode'] is False
 assert read(claude_home/'settings.json')['ultracode'] is True
 assert not S.plan(VAULT, schedule='claude', reviews={'codex':('other','low')})['ok']
@@ -1439,7 +1447,7 @@ assert S.main(['--apply','--schedule','auto','--codex-review','mine','medium',
                '--claude-review','opus','high']) == 0
 primary = root/'.osk'/'growth-command.json'
 assert 'mine' in read(primary) and 'model_reasoning_effort="medium"' in read(primary)
-assert read(primary.with_name('growth-command-claude.json'))[-4:] == ['--model','opus','--effort','high']
+assert chosen(read(primary.with_name('growth-command-claude.json'))) == ('opus','high')
 assert len(S.plan(VAULT, schedule='codex')['schedule']['command_files']) == 1
 assert not S.plan(VAULT, schedule='claude')['ok']
 assert not S.plan(VAULT, schedule='codex', reviews={'codex':('replace','high')})['ok']
@@ -1453,7 +1461,61 @@ baseline()
 with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
      mock.patch('builtins.input', side_effect=['claude','n','sonnet','medium','y']), mock.patch('builtins.print'):
     assert S.main(['--interactive','--harness','claude','--harness','codex-cli']) == 0
-assert read(root/'.osk'/'growth-command.json')[-4:] == ['--model','sonnet','--effort','medium']
+argv = read(root/'.osk'/'growth-command.json')
+assert argv[-2:] == ['--model','sonnet'] and '"CLAUDE_CODE_EFFORT_LEVEL":"medium"' in argv[argv.index('--settings')+1]
+''')
+
+    def test_first_daily_uses_claude_when_codex_cannot_run(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+check = S.worker_process.check_command
+def refuse(vault, argv, **kw):
+    # As with an npm codex.cmd on Windows, whose arguments cmd.exe would change.
+    if 'exec' in argv: return {'ok':False, 'executable':argv[0], 'violations':['use the native CLI']}
+    return check(vault, argv, **kw)
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}), \
+     mock.patch.object(S.worker_process, 'check_command', refuse):
+    p = S.plan(VAULT, only=['claude','codex-cli'])
+    assert p['schedule']['command']['harness'] == 'claude' and len(p['schedule']['command_files']) == 1, p['schedule']
+    assert 'because Codex is unavailable' in S.text(S.report(p)) and 'native CLI' in S.text(S.report(p))
+    only = S.plan(VAULT, only=['codex-cli'])
+    assert only['ok'] and 'native CLI' in only['schedule']['skipped'] and 'claude' not in str(only['schedule'])
+    assert not S.plan(VAULT, only=['claude','codex-cli'], schedule='codex')['ok']
+''')
+
+    def test_failed_registration_explains_how_to_retry(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+def record(*args):
+    baseline()
+    return {'ok':True}
+def install(**options):
+    with mock.patch.object(Fake, 'install', side_effect=OSError('Access is denied')):
+        return S.run(VAULT, only=['claude'], apply=True, **options)
+with mock.patch.object(S, '_baseline', return_value={'state':'record'}), mock.patch.object(S, '_record_baseline', record):
+    rep, code = install()
+said = S.text(rep)
+# The user did not ask for the default, so the app install stands. The next install is no longer the first.
+assert code == 0 and rep['ok'] and not Fake.rows and S.app_selection.read(VAULT) == ['claude'], said
+assert 'not registered — OSError: Access is denied' in said and '--schedule claude' in said, said
+assert 'at 09:00 local time' not in said, said
+rep, code = install(schedule='claude')
+assert code == 1 and not rep['ok'] and 'not registered' in S.text(rep), S.text(rep)
+rep, code = S.run(VAULT, only=['claude'], apply=True, schedule='claude')
+assert code == 0 and len(Fake.rows) == 1 and 'not registered' not in S.text(rep), S.text(rep)
+''')
+
+    def test_reregistering_one_subscription_says_the_fallback_goes(self):
+        self.check_case(FAKE_SERVICES + r'''
+fake_clis()
+native_codex()
+baseline()
+assert S.run(VAULT, apply=True, schedule='auto')[1] == 0
+said = lambda **k: S.text(S.report(S.plan(VAULT, **k)))
+assert 'Use --schedule auto to keep both' in said(schedule='', at='07:00')
+assert 'to keep both' not in said(schedule='auto', at='07:00')
+assert S.run(VAULT, apply=True, schedule='codex')[1] == 0
+assert 'to keep both' not in said(schedule='codex', at='07:00')     # already gone
 ''')
 
     def test_a_confirmed_plan_merges_into_the_newest_settings(self):
@@ -1917,7 +1979,8 @@ assert code == 0 and rep['schedule']['command']['action'] == 'add' and not Fake.
 assert argv[1] == '-p' and argv[argv.index('--permission-mode') + 1] == 'dontAsk', argv
 assert argv[argv.index('--allowedTools') + 1] == 'mcp__osk-system' and '--strict-mcp-config' in argv, argv
 assert json.loads(argv[argv.index('--settings') + 1]) == {
-    'forceLoginMethod': 'claudeai', 'maxEffortLevel': 'xhigh', 'ultracode': False}, argv
+    'forceLoginMethod': 'claudeai', 'maxEffortLevel': 'xhigh', 'ultracode': False,
+    'env': {'CLAUDE_CODE_EFFORT_LEVEL': 'xhigh'}}, argv
 assert argv[argv.index('--tools') + 1] == '', argv          # no built-in tool, whatever settings allow
 assert harness.get('claude').subscription_only(argv), argv  # the runner applies the fork's credentials
 server_entry = json.loads(argv[argv.index('--mcp-config') + 1])['mcpServers']['osk-system']
