@@ -364,7 +364,7 @@ def _history_git(vault: Vault, *args: str) -> subprocess.CompletedProcess:
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
 
 
-def _recent_versions(vault: Vault, rel: str, limit: int = 10) -> list[bytes]:
+def recent_versions(vault: Vault, rel: str, limit: int = 10) -> list[bytes]:
     """개명이나 같은 초 커밋으로 `_versions`에 잡히지 않은 최근 커밋 판을 최대 `limit`개 읽는다."""
     out = []
     try:
@@ -414,7 +414,7 @@ def target_change(vault: Vault, key: str, want_state: str, at: str, idx,
         return {"available": False, "reason": "target range missing"}
     rel = posix_rel(hit[0], vault.root)
     old = (_match_target_version(_versions(vault, rel, at), heading, want_state)
-           or _match_target_version(_recent_versions(vault, rel), heading, want_state))
+           or _match_target_version(recent_versions(vault, rel), heading, want_state))
     if old is None:
         return {"available": False, "reason": "checked version not found in git history"}
     diff = _diff(old, new, limit=limit + 1)

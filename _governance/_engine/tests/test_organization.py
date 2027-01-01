@@ -58,6 +58,301 @@ class OrganizationCase(unittest.TestCase):
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 
 
+class FrontmatterTests(OrganizationCase):
+    def test_frontmatter_update_reports_all_missing_fields_before_serialization_or_recheck(self):
+        self.case(r"""
+            import re, mcp_server as m
+            from unittest.mock import patch
+            p=VAULT.root/'00_Scope/W1/Note.md'
+            node("Note")
+            whole=p.read_bytes()
+            for missing in [[k] for k in contract.REQUIRED]+[['id','author','created','summary']]:
+                raw=re.sub(rb'(?m)^(?:'+b'|'.join(k.encode() for k in missing)+rb'):.*\n',b'',whole)
+                p.write_bytes(raw)
+                with patch.object(write,'_recheck_claims',side_effect=AssertionError('premature recheck')):
+                    result=m.update_node('Note')
+                msg=str(result)
+                assert result['ok'] is False and all(k in msg for k in missing),result
+                assert ('summary=' in msg if missing==['summary'] else 'doctor --repair frontmatter --plan' in msg),msg
+                assert p.read_bytes()==raw
+                kw={'summary':'New summary'} if missing==['summary'] else {}
+                result=m.update_node('Note',body='Changed text',expect_hash=core.sha256_bytes(raw),**kw)
+                if missing in (['summary'],['updated']):
+                    assert result['ok'] and not contract.validate(contract.parse(p)), result
+                else:
+                    assert not result['ok'] and p.read_bytes()==raw,result
+            for blank in (b'null',b'""',b'"   "'):
+                p.write_bytes(re.sub(rb'(?m)^id:.*',b'id: '+blank,whole))
+                assert contract.parse(p).id==''
+                assert not m.update_node('Note',summary='change')['ok']
+            p.write_bytes(b'plain note')
+            result=m.update_node('Note',summary='change')
+            assert not result['ok'] and 'doctor --repair frontmatter --plan' in str(result),result
+        """)
+
+    def test_frontmatter_doctor_cli_registration_is_explicit_and_body_is_verbatim(self):
+        self.case(r"""
+            import subprocess
+            from osk import rechecks
+            def doctor(args, request=None, ok=True):
+                proc=subprocess.run([sys.executable,'-B','-m','osk.cli','doctor',*args],
+                    input=json.dumps(request,ensure_ascii=False).encode(),capture_output=True)
+                out=json.loads(proc.stdout)
+                assert proc.returncode==int(not ok), (proc.returncode,out,proc.stderr)
+                return out
+            p=VAULT.root/'00_Scope/W1/Hand note.md'
+            data='  본문  \r\n\r\n## Title\r\n1. 중간\t \r\n끝'.encode()
+            p.write_bytes(data)
+            report=doctor(['--vault','--json'],ok=False)
+            fix=next(i['fix'] for i in report['items'] if i['check'].startswith('Validation: Node contract'))
+            assert 'doctor --repair frontmatter --plan' in fix and '{"name": "Hand note"}' in fix,fix
+            cmd=['--repair','frontmatter']
+            name={'name':'Hand note'}
+            plan=doctor(cmd+['--plan'],name)
+            assert plan['classification']=='registration' and plan['expect_hash']==core.sha256_bytes(data),plan
+            assert 'id' in plan['required'] and 'summary' in plan['required'] and 'id' not in plan['fill']
+            assert p.read_bytes()==data
+            req=dict(name,expect_hash=plan['expect_hash'],summary='요약')
+            doctor(cmd,req,ok=False)
+            assert p.read_bytes()==data
+            done=doctor(cmd,dict(req,id='new'))
+            n=contract.parse(p)
+            assert not contract.validate(n) and n.meta['author']==n.meta['drafter']=='unknown',n
+            assert done['id']==n.id and (VAULT.root/done['manifest']).is_file()
+            assert p.read_bytes()[contract.body_offset(p.read_bytes()):]==data
+            assert rechecks.state(data)==rechecks.state(p.read_bytes())
+            report=doctor(['--vault','--json'])
+            assert 'doctor --repair frontmatter --plan' not in str(report),report
+        """)
+
+    def test_frontmatter_recovery_keeps_original_id_and_edges_or_requires_exact_missing_values(self):
+        self.case(r"""
+            from osk import frontmatter_repair as fm, rechecks
+            import re
+            node('Source')
+            out=node('Note',edges={'derived-from':['Source']})
+            p=VAULT.root/out['path']
+            old=contract.parse(p)
+            raw=re.sub(rb'(?m)^(?:author|created):.*\n',b'',p.read_bytes()).replace(b'\n',b'\r\n')
+            p.write_bytes(raw)
+            plan=fm.repair(VAULT,{'name':'Note'},plan_only=True)
+            assert plan['classification']=='recovery' and set(plan['required'])=={'author','created'},plan
+            req=dict(name='Note',expect_hash=plan['expect_hash'])
+            rejected(lambda:fm.repair(VAULT,req))
+            rejected(lambda:fm.repair(VAULT,dict(req,id='new')))
+            full=dict(req,created=old.meta['created'],author=old.meta['author'])
+            for arg in [dict(drafter='user'),dict(created='2000-01-01 12:00 (KST)'),dict(body='new'),dict(summary='new')]:
+                rejected(lambda:fm.repair(VAULT,{**full,**arg}))
+            assert p.read_bytes()==raw
+            done=fm.repair(VAULT,full)
+            saved=contract.parse(p)
+            assert done['id']==old.id and saved.meta['derived-from']==old.meta['derived-from']
+            assert rechecks.state(raw)==rechecks.state(p.read_bytes())
+            assert saved.meta['created']==old.meta['created']
+            p.write_bytes(re.sub(rb'(?m)^updated:.*\n',b'',p.read_bytes()))
+            before=rechecks.state(p.read_bytes())
+            fm.repair(VAULT,dict(name='Note',expect_hash=core.sha256_file(p)))
+            assert before==rechecks.state(p.read_bytes()) and not contract.validate(contract.parse(p))
+        """)
+
+    def test_frontmatter_empty_header_preserves_the_first_body_rule(self):
+        self.case(r"""
+            from osk import frontmatter_repair as fm, rechecks
+            p=VAULT.root/'00_Scope/W1/Empty header.md'
+            body=b'first\r\n---\r\nsecond  '
+            raw=b'---\r\n---\r\n'+body
+            p.write_bytes(raw)
+            assert raw[contract.body_offset(raw):]==body
+            assert contract.parse(p).body=="first\n---\nsecond  "
+            fm.repair(VAULT,dict(name=p.stem,id='new',summary='preserve',expect_hash=core.sha256_file(p)))
+            assert rechecks.state(p.read_bytes())==core.sha256_bytes(body)
+        """)
+
+    def test_frontmatter_registration_preserves_each_credit_and_existing_creation_time(self):
+        self.case(r"""
+            from osk import frontmatter_repair as fm
+            from unittest.mock import patch
+            for i,(key,val) in enumerate([('author','user'),('drafter','opus-5.6')]):
+                p=VAULT.root/f'00_Scope/W1/Partial{i}.md'
+                p.write_bytes(f'---\ncreated: "2020-02-29 09:00 (KST)"\n{key}: {val}\nsummary: ok\n---\n\nBody'.encode())
+                req=dict(name=p.stem,id='new',expect_hash=core.sha256_file(p))
+                before=set(VAULT.root.rglob('*'))
+                with patch.object(core,'new_node_id',side_effect=AssertionError('preview issued an ID')):
+                    assert not fm.repair(VAULT,req,plan_only=True)['required']
+                assert set(VAULT.root.rglob('*'))==before, 'preview wrote a file'
+                done=fm.repair(VAULT,req)
+                n=contract.parse(p)
+                assert done['id'].startswith('200229-') and n.meta[key]==val and n.meta['summary']=='ok'
+                assert n.meta['drafter' if i==0 else 'author']=='unknown'
+        """)
+
+    def test_frontmatter_approved_copy_reestablishes_identity_and_never_approves_the_repair(self):
+        self.case(r"""
+            from osk import approval_acts, approvals, frontmatter_repair as fm
+            reg='00_Scope/W1'
+            p=VAULT.root/reg/'W1.md'
+            old=contract.parse(p)
+            data=p.read_bytes()
+            body=data[contract.body_offset(data):]
+            approval_acts.protect(VAULT,reg,'fixture')
+            baseline=approvals.approved_hash(VAULT,reg)
+            p.write_bytes(body)
+            plan=fm.repair(VAULT,dict(name='W1'),plan_only=True)
+            assert plan['classification']=='recovery' and plan['fill']['id']==old.id,plan
+            assert plan['protected_regions']==[reg]
+            req=dict(name='W1',expect_hash=plan['expect_hash'])
+            rejected(lambda:fm.repair(VAULT,dict(req,id='new')))
+            done=fm.repair(VAULT,dict(req,id=old.id))
+            assert done['id']==old.id and done['protected_regions']==[reg]
+            assert approvals.approved_hash(VAULT,reg)==baseline and approvals.state(VAULT,reg)=='pending'
+            assert contract.parse(p).meta['created']==old.meta['created']
+        """)
+
+    def test_frontmatter_git_requires_matching_content_and_rechecks_before_apply(self):
+        self.case(r"""
+            import subprocess
+            from osk import frontmatter_repair as fm
+            def git(*args):
+                subprocess.run(['git','-c','user.name=Test','-c','user.email=test@example.org',*args],check=True,capture_output=True)
+            git('init')
+            out=node('Past')
+            p=VAULT.root/out['path']
+            data=p.read_bytes()
+            body=data[contract.body_offset(data):]
+            p.write_bytes(body)
+            plan=fm.repair(VAULT,dict(name='Past'),plan_only=True)
+            assert plan['classification']=='registration'
+            p.write_bytes(data)
+            git('add','--',out['path'])
+            git('commit','-m','initial')
+            p.write_bytes(b'Unrelated replacement')
+            assert fm.repair(VAULT,dict(name='Past'),plan_only=True)['classification']=='registration'
+            p.write_bytes(body)
+            req=dict(name='Past',expect_hash=plan['expect_hash'])
+            rejected(lambda:fm.repair(VAULT,dict(req,id='new',summary='New')))
+            assert p.read_bytes()==body
+            plan=fm.repair(VAULT,dict(name='Past'),plan_only=True)
+            assert plan['classification']=='recovery' and plan['fill']['id']==out['id'],plan
+            assert fm.repair(VAULT,dict(req,id=out['id']))['id']==out['id']
+        """)
+
+    def test_frontmatter_previous_incomplete_note_still_identifies_the_original(self):
+        self.case(r"""
+            import re
+            from unittest.mock import patch
+            from osk import frontmatter_repair as fm,rechecks
+            out=node('Past')
+            p=VAULT.root/out['path']
+            data=p.read_bytes()
+            old=re.sub(rb'(?m)^author:.*\n',b'',data)
+            p.write_bytes(data[contract.body_offset(data):])
+            req=dict(name=p.stem,expect_hash=core.sha256_file(p))
+            with patch.object(rechecks,'recent_versions',return_value=[old]):
+                plan=fm.repair(VAULT,req,plan_only=True)
+                assert plan['classification']=='recovery' and plan['fill']['id']==out['id'],plan
+                assert plan['required']==['author']
+                rejected(lambda:fm.repair(VAULT,dict(req,id='new',summary='replacement')))
+                fm.repair(VAULT,dict(req,author='unknown'))
+                assert contract.parse(p).id==out['id']
+            p.write_bytes(data[contract.body_offset(data):])
+            other=data.replace(out['id'].encode(),(out['id'][:12]+'abcd').encode())
+            with patch.object(rechecks,'recent_versions',return_value=[data,other]):
+                rejected(lambda:fm.repair(VAULT,dict(req,id='new',summary='ambiguous')))
+                assert core.sha256_file(p)==req['expect_hash']
+        """)
+
+    def test_frontmatter_refusals_preserve_original_bytes(self):
+        self.case(r"""
+            from osk import frontmatter_repair as fm
+            home=VAULT.root/'00_Scope/W1'
+            p=home/'Hand.md'
+            def apply(**kw):
+                return fm.repair(VAULT,{'name':'Hand','expect_hash':core.sha256_file(p),'id':'new','summary':'ok',**kw})
+            for raw in (b'---', b'---\nno end', b'---\n[]\n---\nBody', b'---\ntags: [manual]\n---\nBody',b'---\nauthor: a\nauthor: b\n---\nBody',
+                        b'---\nauthor: "Bad Name"\n---\nBody',b'---\nid: broken\n---\nBody'):
+                p.write_bytes(raw)
+                rejected(apply)
+                assert p.read_bytes()==raw
+            p.write_bytes(b'body')
+            before=core.sha256_file(p)
+            rejected(lambda:apply(id=contract.parse(home/'W1.md').id,created="2026-08-01 00:00 (KST)",
+                                  author='user',drafter='user'))
+            p.write_bytes(b'changed')
+            rejected(lambda:apply(expect_hash=before))
+            assert p.read_bytes()==b'changed'
+            other=home/'Other'/'Hand.md'
+            other.parent.mkdir()
+            other.write_bytes(b'other')
+            rejected(apply)
+            assert other.read_bytes()==b'other' and p.read_bytes()==b'changed'
+        """)
+
+    def test_frontmatter_review_ignores_only_unidentified_ids_and_retires_legacy_empty_id(self):
+        self.case(r"""
+            from osk import frontmatter_repair as fm
+            home=VAULT.root/'00_Scope/W1'
+            p=home/'A.md'
+            q=home/'B.md'
+            for path in (p,q):
+                path.write_text('---\nid: null\n---\n'+long('same'),encoding='utf8')
+            current=organization.snapshot(VAULT,'W1')
+            assert not any(not u['id'] for u in current['units'])
+            assert not graph.Index(VAULT).dup_ids
+            from osk import cli
+            failures=validate.run(VAULT,cli.published_tools)['fail']
+            assert 'Duplicate ID' not in str(failures) and 'id' in str(failures),failures
+            first=organization.plan(VAULT,'W1')
+            state=organization.load_state(VAULT)
+            selected=state['plans'][first['key']]
+            assert all(n['id'] for n in selected['nodes'])
+            selected['nodes'].append(dict(id='',name='old'))
+            organization.save_state(VAULT,state)
+            for path in (p,q):
+                fm.repair(VAULT,dict(name=path.stem,expect_hash=core.sha256_file(path),id='new',summary='note'))
+                wire('W1',path.stem)
+            resumed=organization.plan(VAULT,'W1')
+            assert not resumed.get('missing_ids'), resumed
+            finish_review('W1','checked')
+        """)
+
+    def test_frontmatter_summary_only_and_unrelated_repairs(self):
+        self.case(r"""
+            import re
+            from osk import cli,doctor,cli_parser
+            from unittest.mock import patch
+            out=node('Note')
+            p=VAULT.root/out['path']
+            raw=re.sub(rb'(?m)^summary:.*\n',b'',p.read_bytes())
+            p.write_bytes(raw)
+            report,_=doctor.vault(VAULT,cli.published_tools)
+            fix=next(i['fix'] for i in report['items'] if i['check'].startswith('Validation: Node contract'))
+            assert 'update_node(summary=' in fix and 'repair frontmatter' not in fix,fix
+            request=dict(name='Note',expect_hash=core.sha256_file(p),summary='recovered')
+            args=cli_parser.build_parser().parse_args(['doctor','--repair','frontmatter'])
+            with patch.object(doctor,'repair',side_effect=AssertionError('unrelated repairs')), \
+                 patch.object(cli,'_stdin_text',return_value=json.dumps(request)), patch.object(cli,'_emit'):
+                cli._doctor_cmd(VAULT,args)
+            assert contract.parse(p).meta['summary']=='recovered'
+        """)
+
+    def test_frontmatter_hub_registration_and_manual_restoration(self):
+        self.case(r"""
+            from osk import frontmatter_repair as fm
+            p=VAULT.root/'00_Scope/W1/W1.md'
+            old=contract.parse(p)
+            data=p.read_bytes()
+            p.write_bytes(data[contract.body_offset(data):])
+            req=dict(name='W1',expect_hash=core.sha256_file(p),summary='restored')
+            done=fm.repair(VAULT,dict(req,id=old.id,created=old.meta['created'],author='agent',drafter='sonnet-5'))
+            assert done['id']==old.id and not contract.validate(contract.parse(p))
+            other=p.parent/'Sub'/'Sub.md'
+            other.parent.mkdir()
+            other.write_bytes(b'# Sub')
+            fm.repair(VAULT,dict(name='Sub',id='new',summary='a hub',expect_hash=core.sha256_file(other)))
+            assert contract.parse(other).id and not contract.validate(contract.parse(other))
+        """)
+
+
 class OrganizationTests(OrganizationCase):
     def test_later_selected_destination_cannot_disappear_before_completion(self):
         self.case("""
@@ -837,6 +1132,10 @@ class OrganizationTests(OrganizationCase):
             broken.write_text("No frontmatter",encoding="utf-8")
             result=integration.prompt(VAULT, "claude","trial")
             assert 'cite_round(conversation="claude/trial"' in result["text"],result
+            assert "organization needs" not in result["text"],result
+            broken.write_text("---"+chr(10)+"unfinished",encoding="utf-8")
+            result=integration.prompt(VAULT, "claude","trial")
+            assert 'cite_round(conversation="claude/trial"' in result["text"],result
             assert "organization needs" in result["text"],result
         """)
 
@@ -1134,6 +1433,26 @@ class HubActivityTests(OrganizationCase):
             day(2)
             observe()
             assert totals() == {'2026-09-01': 3, '2026-09-02': 1}
+        """)
+
+    def test_frontmatter_plain_markdown_allows_other_activity_and_wiring_but_broken_yaml_stops_it(self):
+        self.case(r"""
+            from osk import growth_plan
+            observe()
+            p=home/'Plain.md'
+            p.write_text(long('unregistered [[future note]]'),encoding='utf8')
+            external(home/'Other.md')
+            observe()
+            assert sum(totals().values())==1 and '' not in state()['last_node_locations']
+            job=organization.snapshot(VAULT,'W1',growth_plan.node_index(VAULT))
+            assert any(n['name']=='Plain' for n in job['nodes'])
+            assert 'Plain' in job['clusters'][0]['missing_links'] and not any(not u['id'] for u in job['units'])
+            wire('W1','Plain')
+            wire('W1','Other')
+            finish_review('W1','verified')
+            p.write_bytes(b'---\nunclosed')
+            rejected(observe)
+            rejected(lambda:organization.plan(VAULT,'W1'))
         """)
 
     def test_note_without_an_id_is_untracked_and_does_not_stop_the_day(self):

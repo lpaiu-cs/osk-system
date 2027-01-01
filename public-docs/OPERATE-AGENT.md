@@ -613,6 +613,33 @@ When the user requests changes and a command returns exit 2 with
 `"approval_required": true`, explain the plan. After confirmation, repeat
 that command within one hour. If the plan changed, ask again.
 
+**Missing note fields.** If only the summary is missing, read the note and use
+`update_node(summary=...)`. If the installed help lists `frontmatter`, preview a
+single note with `osk doctor --repair frontmatter --plan`. Send UTF-8 JSON on
+stdin, for example `{"name":"Hand note"}`. Check the path, `expect_hash`,
+`classification`, `evidence`, `fill`, `required` and `protected_regions`.
+Read the original file before supplying missing information.
+
+- For `recovery`, preserve the original ID. If the header lost it and you
+  confirmed it independently, supply that exact `id`. An existing ID stays
+  in place. Use a verified original creation time if requested.
+- For `registration`, confirm that no previous identity is known. A file name
+  alone cannot identify the original note. Credit the original author and
+  drafter independently. The engine fills each unidentified role with `unknown`.
+
+To apply, send the same name, the preview hash and the missing values to
+`osk doctor --repair frontmatter`. For example, a plain note with no confirmed
+history could use the following input after you read it and replace the hash.
+
+```json
+{"name":"Hand note","expect_hash":"sha256:…","id":"new","summary":"How to label archived notes"}
+```
+
+The command checks the file and its history again. It preserves the original
+body bytes and records the change under `_ledger/migration/`. Recheck with
+`osk doctor --vault`. Report any protected changes for user approval. This
+mode runs independently of observation repair and containment.
+
 **Mechanical repair.** Check `counts`, `nodes`, `details` and `containment`
 in the preview. `doctor --repair` fixes observation sections and can also
 unblock background review when the current engine verifies the original run

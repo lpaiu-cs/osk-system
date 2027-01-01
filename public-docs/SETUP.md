@@ -1267,6 +1267,19 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
     `events.jsonl`의 기존 행은 유지한다. 장부 이름이 노드에 나오거나, 동명 파일이나 충돌 표시가 있거나,
     결과가 불완전하거나, Git이 새 이름을 무시하면 보류한다. `doctor --vault`에서 경로와 사유를 확인한다.
     여러 기기에서는 한 곳에서만 이행한 뒤 동기화한다. 이후 이행·수리 장부도 모두 `.txt`로 쓴다.
+- **노드의 필수 항목 복구와 신규 등록.** 요약만 빠졌으면 본문을 읽고 `update_node(summary=…)`를 쓴다.
+  그 밖에는 `doctor --help`에 `frontmatter`가 있는지 확인한 뒤 한 편씩 처리한다.
+  `osk doctor --repair frontmatter --plan`의 표준 입력에 UTF-8 JSON `{"name":"Hand note"}`를 보낸다.
+  파일 경로, 원본 해시(`expect_hash`), 분류와 근거, 채울 값(`fill`), 추가로 필요한 항목(`required`)과
+  보호영역을 확인한다. 미리보기에서는 ID를 발급하지 않는다.
+  - 복구(`recovery`)는 원래 ID를 유지한다. 이전 판본이나 승인본에서 확인한 ID가 표시되면 그대로 복원한다.
+    다른 자료에서 같은 글의 ID를 확인했다면 `id`에 그 값을 보낸다. 생성 시각은 원래 값을 확인해 쓴다.
+  - 신규 등록 후보(`registration`)는 이전 동일성을 확인하지 못한 글이다. 등록하려면 본문을 읽고
+    `osk doctor --repair frontmatter`에 예를 들어
+    `{"name":"Hand note","expect_hash":"sha256:…","id":"new","summary":"보관한 기록의 저작자 표기 방법"}`을
+    보낸다. 해시는 미리보기 값으로 교체한다. 원문의 결정자와 기초자 중 미상인 항목만 `unknown`이 된다.
+  - 적용 후 `osk doctor --vault`로 재진단한다. 보호영역은 사용자 승인이 필요하다.
+    [필드별 처리와 이전 판본 확인 범위](frontmatter-repair-design.md)를 참고한다.
 - **관측 절 수리.** `doctor --vault`의 `Observation section repair`에서 자동으로 고칠 항목과
   그 뒤에도 남는 위반의 수를 본다. 미리 보기를 지원하는 판에서는 `doctor --repair --plan`으로
   수리할 노드와 보류 사유(`nodes`), 줄별 전후(`details`), 해제 대상(`containment`)을 확인한다.

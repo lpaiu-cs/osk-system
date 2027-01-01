@@ -14,7 +14,7 @@ if __name__ == "__main__":
 
 from .core import StaleEngineError
 from . import (graph, approvals, authority, scope_memory, validate, search, search_vectors,
-               write, evictions, approval_acts, node_moves, region_tree, placement, provenance, services)
+               write, evictions, approval_acts, node_moves, region_tree, placement, provenance, services, frontmatter_repair)
 from . import harness as adapters
 from .vault import Vault
 from . import cli_parser
@@ -321,6 +321,8 @@ def _doctor_cmd(vault: Vault, a) -> None:
         return _emit(doctor.told(vault, a.told))
     if a.migrate or a.vault or a.repair:
         try:
+            if a.repair == ["frontmatter"]:
+                return _emit(frontmatter_repair.repair(vault, json.loads(_stdin_text()), plan_only=a.plan))
             rep, code = (doctor.migrate(vault, plan_only=a.plan) if a.migrate
                          else doctor.repair(vault, a.repair == ["unsourced"], plan_only=a.plan) if a.repair
                          else doctor.vault(vault, published_tools))

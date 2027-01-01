@@ -116,6 +116,7 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
 | `create_node` rejected with `violations` | One or more contract/distillation rules failed (all violations are returned together) | Fix every listed violation in one retry; copy `observation_line` from `cite_round` for `# Observations` entries |
 | `search-index` or semantic search falls back to lexical | Ollama is offline, `bge-m3` is missing, or the model digest changed | Start Ollama, ensure `bge-m3` is pulled, and re-run `python -m osk.cli search-index` |
 | Corrupt local cache in `.osk/` | Power loss or interrupted write in `.osk/*.sqlite3` | Lexical cache auto-rebuilds on next `search`; for vectors re-run `osk.cli search-index` (or delete `.osk/search-*.sqlite3`) |
+| `update_node` reports missing fields | An existing note lost metadata or a file has yet to be registered | For a missing summary alone, supply `summary`. Otherwise preview [single-note recovery or registration](OPERATE-AGENT.md) with `osk doctor --repair frontmatter --plan` and UTF-8 JSON such as `{"name":"Hand note"}` on stdin. |
 | `validate` reports broken files or duplicate IDs | Manual edit created invalid YAML frontmatter or copied a node file | Fix the file's frontmatter or remove the duplicate copy after comparing contents; never edit ledgers under `_ledger/` |
 | Windows hook fails on paths with spaces or `& % $` | Shell quoting differences across Git Bash, PowerShell, and `cmd.exe` (especially Antigravity) | Move the vault to a plain path such as `C:/osk/my-vault` and re-run `setup.py --apply` |
 
