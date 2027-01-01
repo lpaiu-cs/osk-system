@@ -127,7 +127,7 @@ begins with YAML frontmatter between two `---` lines; the body follows.
 id: "260802-1720-k7f2m9x3"
 created: "2026-08-02 15:30 (KST)"
 updated: "2026-08-02 15:30 (KST)"
-author: "agent"
+author: "opus-5.5"
 drafter: "opus-5.5"
 summary: "One line, at most 80 characters, without links"
 derived-from: ["[[Source node]]"]
@@ -160,8 +160,8 @@ Fields (Mechanism §2; Bylaws §1):
 | `id` | yes | `YYMMDD-ssss-rrrrrrrr`, see below |
 | `created` | yes | `YYYY-MM-DD hh:mm (KST)`, a real calendar time |
 | `updated` | yes | same format as `created` |
-| `author` | yes | `user` or `agent` |
-| `drafter` | yes | `user`, `agent`, or a model name |
+| `author` | yes | Who decided the content. A model name, `user`, `agent`, or `unknown` |
+| `drafter` | yes | Who wrote the first draft. A model name, `user`, `agent`, or `unknown` |
 | `summary` | yes | one non-empty line, at most 80 characters, no `[[` |
 | `derived-from` | no | one target or a list of targets (section 2.3) |
 | `conflicts` | no | one target or a list of targets (section 2.3) |
@@ -178,13 +178,16 @@ in any order (Mechanism §2 5). No other key is allowed.
   suffix `(KST)`. `updated` changes when the node's content changes. Moving a
   node does not change it, and neither does attaching or removing a `conflicts`
   case marker (Bylaws §1 4).
-- **`author`** (Mechanism §2 4): `user` for what the user wrote, `agent`
-  otherwise. Nodes created through the MCP surface have `agent`.
-- **`drafter`** (Mechanism §2 4): a single value. `user` when the user drafted
-  it, otherwise the model name alone (`fable-5`, `gpt-5.6-sol`), or `agent` when
-  the model is unknown. It matches `^[a-z][a-z0-9.\-]{0,39}$`. Harness names
-  (`claude`, `codex`, `claude-code`, `gemini-cli`), prefixes such as `agent:`,
-  and any colon are refused.
+- **`author` and `drafter`** (Mechanism §2 4) each identify one party. Use
+  `user` for the user or the model name alone for a known model (`fable-5`,
+  `gpt-5.6-sol`). Use `agent` only when an agent is known to have filled that
+  role but its model is unknown. Use `unknown` when the party is unknown.
+  Both fields match `^[a-z][a-z0-9.\-]{0,39}$`. Harness names (`claude`,
+  `codex`, `claude-code`, `gemini-cli`) and prefixes like `agent:` are invalid.
+  When the same model decides and drafts a new note, pass just `drafter` to
+  `create_node`. Set `author` explicitly if the roles differ or if the user
+  decided the content. A user draft alone leaves `author` as `unknown`.
+  Simply accepting a draft does not confer authorship. Edits preserve both values.
 - **`summary`** (Bylaws §1 2): at most 80 characters counted as Unicode code
   points, spaces included; one physical line; no Link or Predicate Edge.
 

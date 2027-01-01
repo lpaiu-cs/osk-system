@@ -52,7 +52,7 @@ def test_write_contract():
     check("create_node 성공", r["ok"] and r["id"], r)
     check("id·시각은 서버가 정한다", core.re.match(core.ID_RE, r["id"]) is not None)
     n = contract.parse(ROOT / r["path"])
-    check("author는 agent 고정", str(n.meta["author"]) == "agent")
+    check("모델을 아는 생성은 저작자와 기초자에 모델명을 쓴다", n.meta["author"] == n.meta["drafter"] == "fable-5")
     check("계약 검증 통과", not contract.validate(n), contract.validate(n))
 
     check("같은 이름 재생성 거부(중복 후보 자기생산 방지)",
@@ -73,8 +73,7 @@ def test_write_contract():
 
 
 def test_contract_values():
-    """author·drafter·시각의 **값** (Mechanism §2 2·4항) — 구판은 형식식만 봐서
-    `author: robot`·빈/정수 drafter·`2026-02-30`이 검증기와 갱신을 통과했다."""
+    """두 저작 필드는 같은 값 규칙을 따르고, 시각은 실제 달력으로 검증한다."""
     ok_ts = "2026-08-01 00:00 (KST)"
 
     def errs(a='"agent"', d='"fable-5"', c=ok_ts, nid="260801-zzzz-aaaa"):
@@ -82,7 +81,7 @@ def test_contract_values():
                 f'author: {a}\ndrafter: {d}\nsummary: "s"\n---\n\nbody\n')
         return contract.validate(contract.parse_bytes(ROOT / "00_Scope/W1/x.md",
                                                       text.encode()))
-    for label, kw in (("author robot", {"a": '"robot"'}), ("author 빈 값", {"a": '""'}),
+    for label, kw in (("author 빈 값", {"a": '""'}),
                       ("drafter 빈 값", {"d": '""'}), ("drafter null", {"d": ""}),
                       ("drafter 정수", {"d": "5"}), ("drafter 대문자·공백", {"d": '"Fable 5!"'}),
                       ("drafter 끝 개행", {"d": '"fable-5\\n"'}),
@@ -99,7 +98,13 @@ def test_contract_values():
               "codex-gpt-5").split()
     bad = {d: e for d in census if (e := errs(d=f'"{d}"'))}
     check("실측 drafter 전부 유효", not bad, bad)
-    check("author user도 유효", not errs(a='"user"', d='"user"'))
+    for label in ("user", "agent", "unknown", "gpt-6.3-astra", "opus-5.6"):
+        check(f"저작자·기초자 표기 허용: {label}", not errs(a=f'"{label}"', d=f'"{label}"'))
+    for bad_value in ('"codex"', '"claude"', '"agent:opus-5"', '"Bad Name"', '"1bad"', '"a' + 'b'*40 + '"',
+                      '["user"]', 'null', '42'):
+        check(f"저작자·기초자 같은 거부 기준: {bad_value}", errs(a=bad_value) and errs(d=bad_value))
+    check("주도 저작과 초안 작성의 주체는 다를 수 있다", not errs(a='"user"', d='"opus-5.6"'))
+    check("기존 agent 표기와 알려진 기초자도 유효", not errs(a='"agent"', d='"opus-5.6"'))
     # 표면 스키마를 거치지 않는 쓰기(내부 호출)도 같은 식에 막힌다
     r = _w(write.create_node, VAULT, "regr-drafter-bad", "s", "b", "Fable 5", space="00_Scope/W1")
     check("스키마 밖 drafter는 쓰기 통로가 거부",
