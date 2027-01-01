@@ -117,6 +117,20 @@ def review_start(vault: Vault) -> str | None:
         return None
 
 
+def assign_job(vault: Vault, job: dict, since: str | None) -> bool:
+    """A conversation with eligible profile turns must be reviewed on its own."""
+    if since is None or not person.reviewable(job):
+        return False
+    try:
+        refs = _eligible_refs(vault, job, since)
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).warning("Skipping profile review (%s)", exc)
+        return False
+    if refs:
+        job["person_refs"] = refs
+    return bool(refs)
+
+
 def assign_refs(vault: Vault, jobs: list[dict]) -> str | None:
     """Mark the first eligible conversation. Queue selection never skips past it.
     Returns the review start the turns were chosen by, which `prepare_locked` must still find."""
@@ -125,15 +139,7 @@ def assign_refs(vault: Vault, jobs: list[dict]) -> str | None:
     if not jobs or (since := review_start(vault)) is None:
         return None
     for job in jobs:
-        if not person.reviewable(job):
-            continue
-        try:
-            refs = _eligible_refs(vault, job, since)
-        except (OSError, ValueError) as exc:
-            logging.getLogger(__name__).warning("Skipping profile review (%s)", exc)
-            continue
-        if refs:
-            job["person_refs"] = refs
+        if assign_job(vault, job, since):
             break
     return since
 
