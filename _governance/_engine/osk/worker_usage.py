@@ -123,6 +123,16 @@ def claude_week(vault: Vault, rows: list[dict], now: float | None = None) -> flo
     return None
 
 
+def _codex_sign_in_required(vault: Vault, executable: str) -> bool:
+    """A missing quota response alone does not establish that the user signed out."""
+    try:
+        status = worker_preflight.cli_query(executable, [*adapters.get("codex").login_status],
+                                            str(vault.root), worker_preflight.subscription_env())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return worker_preflight.subscription_issue("codex", status) in ("login", "check")
+
+
 def pause_reason(vault: Vault, who: str, command: list[str], *, extra: bool = False) -> tuple[str | None, dict | None]:
     """Use the same provider ceiling for daily batches and optional local recovery.
     Recovery also needs positive evidence of remaining subscription allowance."""
@@ -131,11 +141,16 @@ def pause_reason(vault: Vault, who: str, command: list[str], *, extra: bool = Fa
         if not checked["ok"]:
             return ("invalid_command" if extra else None), None
         limits = codex_limits(vault, checked["executable"])
+        if not limits["signal"]:
+            if (not extra and adapters.get(who).subscription_only(command)
+                    and _codex_sign_in_required(vault, checked["executable"])):
+                return "subscription_required", limits
+            return "no_signal", limits
         if limits["exhausted"]:
-            return ("exhausted" if limits["signal"] else "no_signal"), limits
+            return "exhausted", limits
         if extra:
             windows = [limits.get("weekly"), limits.get("five_hour")]
-            if (not limits["signal"] or limits.get("ordinary") is not True
+            if (limits.get("ordinary") is not True
                     or any(type(w) not in (int, float) or not 0 <= w <= 100 for w in windows)):
                 return "no_signal", limits
             if max(windows) >= REST_AT * 100:
