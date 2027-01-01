@@ -5,6 +5,7 @@ entries left by the pre-4.2 receipt recheck). A report is an observation, not an
 acknowledgement or a semantic growth verdict.
 """
 from __future__ import annotations
+from . import growth_ops
 
 from collections import Counter
 from datetime import datetime
@@ -247,6 +248,7 @@ def report(vault: Vault, *, since: str | None = None, until: str | None = None, 
                 'mcp': 'not_observed; pair with overview engine_rev, engine_disk_rev and engine_observed_at',
                 'cli_preflight': None}
 
+    section('operations', lambda: growth_ops.status(vault))
     runtime_state = section('runtime', runtime)
     if preflight and runtime_state is not None:
         runtime_state['cli_preflight'] = section('cli_preflight', lambda: [

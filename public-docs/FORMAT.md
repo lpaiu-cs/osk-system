@@ -431,7 +431,7 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `evictions.jsonl` | `evict`, `settle` | `of` names the evict | scope-memory writes (`evict`); node writes, `osk tidy settle`, growth runner (`settle`) | §9-2 12 |
 | `update.jsonl` | `begin`, `apply`, `remove`, `skip`, `done`, `rollback` | `path` | updater | §1-2 7 |
 | `validators.jsonl` | `activate`, `deactivate` | `rule` | hook worker (`activate` of a rule without records); `osk validators` (user) | §6-1 |
-| `growth.jsonl` | `plan`, `review`, `run`, `eviction_review`, `recheck_review` | `key` (reviews) | growth runner | none |
+| `growth.jsonl` | `plan`, `review`, `run`, `eviction_review`, `recheck_review`, `person_review` | `key` (reviews) | growth runner | none |
 | `rechecks.jsonl` | `complete` | (`node`, `target`) | node writes; session start | §4-1 |
 | `workspaces.jsonl` | `rule` | none | `workspaces.add` (an installing agent) | §6-2 6 |
 | `release.jsonl` | `ack` | none (section 4.12) | `osk.update --ack` (an agent) | none |
@@ -696,11 +696,19 @@ pressure of its size limit (Mechanism §9-2 12):
 
 | `kind` | Fields |
 |---|---|
-| `plan` | the run manifest: selected `candidates`, `scope_jobs`, `organization_jobs`, `eviction_jobs`, `recheck_jobs` and bookkeeping; its `rid` names the run; `recheck_head` with `recheck_jobs` |
+| `plan` | the run manifest: selected `candidates`, `scope_jobs`, `organization_jobs`, `eviction_jobs`, `recheck_jobs`, `recheck_claim_jobs`, `person_jobs` and bookkeeping; its `rid` names the run; `recheck_head` with `recheck_jobs` |
 | `review` | `key`, `manifest` (a plan rid), `candidate`, `outcome` (`preserved`, `no_value` or `deferred`), `target`, `reason`, `distillation` (a receipt or null); opt. `omitted_sources` |
-| `run` | `manifest`, `ok`, `state`, counts, per-queue outcomes, `output` (the run directory `.osk/growth/runs/<rid>/`); `recheck_head` with `recheck_jobs` |
+| `run` | `manifest`, `ok`, `state`, counts, progress and compact per-queue outcomes, optional failure code in `error`, `recheck_head` with `recheck_jobs` |
 | `eviction_review` | `manifest`, `of`, `outcome` (`node`, `merged`, `discarded` or `deferred`); opt. `target`, `reason`, `settlement` (a settle rid) |
 | `recheck_review` | `key` (`recheck:<node id>:<target key>`), `manifest`, `outcome` (`escalated` or `deferred`), `reason`, `node`, `target`, `node_state`, `target_state`, `recheck_head`; `proposal` with `escalated` |
+| `person_review` | `key`, `manifest`, `outcome`, `seen` and decision evidence |
+
+The [execution ledger](growth-ledger-design.md) retains the selection and validation keys for
+late submissions. Worker input, live results and saved rows have different shapes. Older rows
+can include full job descriptions, output paths and error text. New diagnostics use codes.
+The run folder on the device is `.osk/growth/runs/<plan rid>/`. New regular Claude runs record
+a numeric `seven_day` window or null. An absent field on an older run allows a local output lookup.
+Private operations reviews record the role `operations` here. Their observations stay on the device.
 
 A candidate `key` is `sha256:` of the compact JSON list of `[id, file hash]`
 pairs of its source nodes, sorted. A candidate's decision is the single causal

@@ -237,7 +237,10 @@ class OrganizationTests(OrganizationCase):
             assert result['returncode'] == 0, result
             manifest = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='plan'][-1]
             carried = next(j for j in manifest['organization_jobs'] if j['scope']=='W1')
-            assert carried['previous_deferral'] == changed['previous_deferral']
+            assert 'previous_deferral' not in carried
+            prompt = (VAULT.root/result['output']/'prompt.txt').read_text(encoding='utf8')
+            offered = next(j for j in json.loads(prompt.splitlines()[-1])['organization_jobs'] if j['scope']=='W1')
+            assert offered['previous_deferral'] == changed['previous_deferral']
             finish_review('W1', 'Checked D as well.')
             assert organization.plan(VAULT, 'W1')['status'] == 'complete'
         """)
@@ -3596,6 +3599,9 @@ class HubChangeTests(OrganizationCase):
             answer=lambda data: {'defer':True}
             first=run(9)
             assert first['abandoned']=={'decision':event['id'],'kind':'split','reason':reason,'arrived':1,'remaining':1}
+            from osk import growth_ops
+            move,=[i for i in growth_ops.offer(VAULT)['issues'] if i['code'].startswith('move.')]
+            assert (move['kind'],move['arrived'],move['remaining'])==('split',1,1) and event['id'] not in str(move)
             repair,=organization.pending(VAULT,['W1'])  # Repairs resume and take the next turn.
             answer=lambda data: {'keep':cluster_keep(data)}
             second=run(10,[repair['key']])
@@ -3606,7 +3612,8 @@ class HubChangeTests(OrganizationCase):
             rows=[r for r in growth_ledger.ledger_records(VAULT) if r['kind']=='run']
             assert 'Beta' not in str(rows) and 'Build' not in str(rows)
             shown=growth_status._runs(growth_ledger.ledger_records(VAULT),None,growth_status._time('2100-01-01T00:00:00+09:00'))
-            assert [i['abandoned']['reason'] for i in shown['items'] if 'abandoned' in i]==[reason]
+            assert [i['abandoned']['reason'] for i in shown['items'] if 'abandoned' in i]==[
+                'move.member_missing' if reason=='Missing structural member' else 'move.origin_changed']
         """)
 
     def test_renamed_member_releases_an_interrupted_cluster(self):

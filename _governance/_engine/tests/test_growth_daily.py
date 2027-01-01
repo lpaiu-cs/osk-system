@@ -62,6 +62,221 @@ class DailyTests(unittest.TestCase):
                                     creationflags=0x08000000 if os.name == "nt" else 0)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_compact_manifest_and_run_keep_decisions(self):
+        self.check_case("""
+            job = dict(key='org',scope='W1',snapshot='hash',nodes=['PRIVATE'],
+                       review_units=[dict(unit='ok',view='PRIVATE')])
+            chat = dict(key='chat',harness='abc',conversation_id='sid',through='t',reviewed_rounds=3,
+                        reverted_reviewed=1,repair_pending={'x':1},pending_refs=['PRIVATE'])
+            pair = dict(key='pair',id='i',target_key='j',node='a',target='b',node_state='ns',
+                        target_state='ts',loop=['PRIVATE'],change='PRIVATE')
+            p = growth._ledger_plan(dict(scope_jobs=[chat],recheck_jobs=[pair],
+                                        organization_jobs=[job,{'key':'h','cluster_id':'c'}]))
+            assert 'PRIVATE' not in str(p) and chat['pending_refs']
+            assert p['scope_jobs'][0]['reverted_reviewed']==1 and p['recheck_jobs'][0]['loop'] is True
+            assert p['organization_jobs'][1]=={'key':'h','cluster_id':'c'}
+            entry = dict(key='org',outcome='complete',reason='read',checked=[{'unit':'ok'},{'unit':'no'}])
+            assert growth_reviews._check_organization(entry,p,[],'org')['checked']==[{'unit':'ok'}]
+            r = dict(kind='run', manifest='m', ok=False, returncode=0, state='incomplete',
+                     scope_outcomes={'chat':dict(status='complete',review='PRIVATE',reason='PRIVATE')},
+                     retry=dict(output='run/retry',reason='PRIVATE'),capture={'errors':['PRIVATE']},
+                     final_reviews=dict(state='incomplete',errors=['PRIVATE'],faults=[]))
+            for fields, reason in [({},None), (dict(state='limited',returncode=1),None),
+                    (dict(returncode=7),'worker.abnormal_exit'),
+                    (dict(final_reviews=dict(state='incomplete',errors=['PRIVATE'],faults=['PRIVATE'])),
+                     'save.state_write_failed')]:
+                original = dict(r,**fields)
+                saved = growth_ledger.compact_run(original)
+                assert saved.get('error')==reason and 'PRIVATE' not in str(saved), saved
+                assert saved['scope_outcomes']['chat']=={'status':'complete'}
+                assert growth_ledger.run_failed(saved)==growth_ledger.run_failed(original)
+            assert growth_ledger.item_errors(r)==1 and r['retry']['reason']=='PRIVATE'
+        """)
+
+    def test_operations_only_changed_issues_reach_private_worker(self):
+        self.check_case("""
+            from osk import growth_ops as ops, growth_status, hub_review
+            def observe(code):
+                with core.device_lock(VAULT):
+                    ops.observe_locked(VAULT,[('PRIVATE', 'scope', code)])
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                assert 'PRIVATE' not in text and 'osk_meta' in text and 'enqueue' not in text
+                assert 'worker.timeout' in text
+                lines(directory/'stdout.txt',[{'osk_meta':{'observation':'affected scope','next':'scope succeeds'}}])
+                return None,0,None
+            def check():
+                return growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  capture=False,check_operations=True,daily={'kind':'light','day':'2027-01-01'})
+            observe('worker.timeout')
+            observe(None)
+            assert not ops.offer(VAULT)
+            observe('worker.timeout')
+            observe('worker.timeout')
+            assert ops.offer(VAULT)['issues'][0]['count']==2
+            with patch.object(growth,'_launch',side_effect=launch) as model:
+                day=growth_daily.daily(VAULT,[[sys.executable,'-c','pass']],invocation='manual')
+                runs=[r for r in growth_ledger.ledger_records(VAULT) if r.get('review_role')=='operations']
+                assert day['ok'] and len(runs)==1 and runs[0]['ok'],day
+                observe('worker.timeout')
+                assert not ops.offer(VAULT)
+                assert model.call_count==1
+                observe(None)
+                assert ops.offer(VAULT)['issues'][0]['change']=='resolved'
+                assert check()['ok'] and model.call_count==2
+            observe('worker.timeout')
+            assert ops.offer(VAULT)['issues'][0]['count']==1
+            assert 'affected scope' not in str(growth_ledger.ledger_records(VAULT))
+            assert 'worker.timeout' in str(growth_status.report(VAULT)['operations'])
+        """)
+
+    def test_operations_aborted_day_is_retryable(self):
+        self.check_case("""
+            from osk import growth_status
+            with patch.object(growth_daily,'_week_limit',side_effect=ValueError('PRIVATE')):
+                try: growth_daily.daily(VAULT,[['worker']])
+                except ValueError as exc: assert 'PRIVATE' in str(exc)
+                else: assert False
+            day=json.loads((VAULT.root/growth_daily.DAYS).read_text(encoding='utf8'))
+            assert day['state']=='aborted' and day['error'].startswith('plan.') and 'PRIVATE' not in str(day)
+            assert not growth_daily._completed_since(VAULT,0)
+            assert day['error'] in str(growth_status.report(VAULT)['operations'])
+            assert not growth_ledger.ledger_records(VAULT)
+        """)
+
+    def test_operations_worker_exit_and_hub_failures(self):
+        self.check_case("""
+            from osk import hub_review, hub_activity
+            def launch(vault,command,text,env,cwd,timeout,directory):
+                lines(directory/'stdout.txt',[answer])
+                return None,exitcode,None
+            def run():
+                with patch.object(growth,'_launch',side_effect=launch):
+                    growth._hub_batch(VAULT,['claude'],None,None,100,{'rid':'m'},
+                                      {'candidates':[],'notebooks':{},'common':''})
+                row=growth_ledger.ledger_records(VAULT)[-1]
+                assert 'PRIVATE' not in str(row), row
+                return row['error']
+            from osk import worker_usage
+            missing=VAULT.root/'missing'
+            assert worker_usage.failure(missing,1,'Codex review turn did not complete')=='worker.abnormal_exit'
+            assert worker_usage.failure(missing,1,'Codex review deadline expired')=='worker.timeout'
+            with patch.object(worker_usage,'pause_reason',side_effect=[
+                    ('no_signal',dict(signal=False,error='PRIVATE')), (None,None)]):
+                who,limits,skipped=growth_daily._choose(VAULT,{'codex':[], 'claude':[]},{})
+            assert who=='claude' and limits=={'signal':False} and skipped=={'codex':'no_signal'}
+            exitcode=1
+            answer=dict(type='result',is_error=True,result='Failed to refresh OAuth token PRIVATE')
+            assert run()=='worker.auth_refresh_conflict'
+            exitcode=0
+            answer={'PRIVATE':1}
+            assert run().startswith('parse.')
+            answer={'osk_meta':{'enqueue':['PRIVATE'],'skip':[]}}
+            with patch.object(hub_review,'apply_selection',side_effect=hub_activity.StaleAssignment('PRIVATE')):
+                assert run()=='apply.stale_assignment'
+            with patch.object(hub_review,'apply_selection',side_effect=ValueError('PRIVATE')):
+                assert run()=='apply.change_rejected'
+        """)
+
+    def test_operations_cleanup_preserves_evidence_and_unfinished_work(self):
+        self.check_case("""
+            from osk import growth_ops, containment
+            rows=[]
+            now=datetime.now(timezone.utc)
+            def run(number, age=25, **fields):
+                rid=f'00000000-0000-7000-8000-{number:012x}'
+                plan={'kind':'plan','rid':rid}
+                rows.extend([plan,dict(kind='run',manifest=rid,at=(now-timedelta(hours=age)).isoformat(),**fields)])
+                folder=VAULT.root/'.osk/growth/runs'/rid
+                lines(folder/'stdout.txt',[{'sample':'local'}])
+                return folder
+            eligible=run(1)
+            lines(eligible/'retry'/'stderr.txt',[])
+            lines(eligible/'other.txt',[])
+            fresh=run(2,23)
+            protected=run(3)
+            lines(protected/'followup'/'stdout.txt',[])
+            lines(containment.containment_path(VAULT),[{'claude':{'reason':'audit',
+                  'output':(protected/'followup').relative_to(VAULT.root).as_posix()}}])
+            legacy=run(4,provider='claude',output='local')
+            pending=run(5)
+            rows.pop()
+            feedback=run(6,scope_outcomes={'chat':{'status':'pending'}})
+            lines(feedback/'prompt.txt',[{'scope_jobs':[{'feedback_enabled':True}]}])
+            assert growth_ops.prune(VAULT,rows,now,dry_run=True)==1
+            assert (eligible/'stdout.txt').exists()
+            assert growth_ops.prune(VAULT,rows,now)==1
+            assert not (eligible/'stdout.txt').exists() and not (eligible/'retry').exists()
+            assert (eligible/'other.txt').exists()
+            for folder in [fresh,protected/'followup',legacy,pending,feedback]:
+                assert (folder/'stdout.txt').is_file(),folder
+            assert growth_ops.prune(VAULT,rows,now)==0
+        """)
+
+    def test_operations_private_warnings_and_failed_memo_are_isolated(self):
+        self.check_case("""
+            from osk import growth_ops as ops, hub_activity, growth_status
+            with patch.object(organization,'save_state',side_effect=OSError('PRIVATE')):
+                node('Written')
+            assert 'save.activity_write_failed' in str(growth_status.report(VAULT)['operations'])
+            ops.capture(VAULT,{'captures':[dict(harness='c',conversation_id='PRIVATE',ok=False)]})
+            offer=ops.offer(VAULT)
+            assert 'PRIVATE' not in str(offer) and 'plan.capture_failed' in str(offer)
+            with patch.object(ops,'_save',side_effect=OSError('test')):
+                try: ops.accept(VAULT,offer,{'observation':'seen','next':'verify'})
+                except OSError: pass
+                else: assert False
+            assert ops.offer(VAULT)==offer
+            with core.mutation_lock(VAULT):
+                hub_activity.refresh_locked(VAULT,graph.Index(VAULT))
+            ops.capture(VAULT,{'captures':[dict(harness='c',conversation_id='PRIVATE',ok=True)]})
+            assert not ops.offer(VAULT)
+        """)
+
+    def test_operations_sign_in_requires_confirmation(self):
+        self.check_case("""
+            from osk import growth_ops as ops, usage_health
+            def alert():
+                return 'Review sign-in required' in usage_health.collect(VAULT,0,{},{},{})['alerts']
+            def observe(code):
+                ops.observe(VAULT,[('auth:worker','scope',code)])
+            observe('worker.auth_failed')
+            assert not alert()
+            observe('worker.auth_failed')  # The same provider may also be unable to run the meta check.
+            assert alert()
+            observe(None)
+            observe('worker.auth_failed')
+            ops.accept(VAULT,ops.offer(VAULT),{'observation':'sign-in needed','next':'retry'})
+            assert alert()
+            observe(None)
+            assert not alert()
+            observe('worker.auth_refresh_conflict')
+            ops.accept(VAULT,ops.offer(VAULT),{'observation':'retry','next':'check'})
+            assert not alert()
+        """)
+
+    def test_operations_weekly_window_outlives_outputs(self):
+        self.check_case("""
+            from osk import growth_ops, worker_usage
+            window={'utilization':0.6,'resetsAt':time.time()+3600}
+            p=core.ledger_append(growth_ledger.ledger_path(VAULT),{'kind':'plan'})
+            directory=VAULT.root/'.osk/growth/runs'/p['rid']
+            for name,usage in [('',.2), ('retry',.4), ('followup',.6)]:
+                lines(directory/name/'stdout.txt', [dict(type='rate_limit_event',
+                    rate_limit_info={'unifiedWindows':{'seven_day':dict(window,utilization=usage)}})])
+            run=dict(kind='run',provider='claude',manifest=p['rid'],state='complete',ok=True,
+                     returncode=0,output=str(directory),retry={'output':str(directory/'retry')},
+                     followup={'output':str(directory/'followup')})
+            with core.mutation_lock(VAULT): growth._save_run(VAULT,p,run)
+            rows=growth_ledger.ledger_records(VAULT)
+            assert rows[-1]['seven_day']==window and 'output' not in rows[-1] and 'retry' not in rows[-1]
+            assert run['output'] and run['rid']==rows[-1]['rid']
+            assert growth_ops.prune(VAULT, rows, datetime.now(timezone.utc)+timedelta(days=2))==1
+            assert not directory.exists() and worker_usage.claude_week(VAULT,rows)==.6
+            previous=dict(run,manifest='legacy')
+            assert worker_usage.recent_outputs([previous]+[rows[-1]]*19)==['legacy']
+            assert worker_usage.recent_outputs([previous]+[rows[-1]]*20)==[]
+        """)
+
     def test_login_coalesces_missed_days_and_a_run_spanning_the_next_slot(self):
         self.check_case("""
             path = VAULT.root / growth_daily.DAYS
@@ -969,7 +1184,7 @@ class DailyTests(unittest.TestCase):
             assert all({'provider', 'usage', 'progress'} <= set(r) for r in runs), runs
             assert runs[0]['progress']['made'] and runs[0]['usage'] == {'measured': False, 'reason': 'no per-request usage'}, runs[0]
             # The runner's evidence stays out of the worker's prompt; growth status shows it per batch.
-            prompt = (VAULT.root / runs[0]['output'] / 'prompt.txt').read_text(encoding='utf-8')
+            prompt = (VAULT.root / '.osk/growth/runs' / runs[0]['manifest'] / 'prompt.txt').read_text(encoding='utf-8')
             assert 'budget_left' not in prompt and 'adjustment' not in prompt, prompt[-500:]
             from osk import growth_status
             item = growth_status.report(VAULT, until=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())['runs']['items'][0]
@@ -1004,7 +1219,7 @@ class DailyTests(unittest.TestCase):
                 conversation_capture.capture(VAULT, 'claude', sid, str(path), sid, space='00_Scope/W1')
             assert len(integration.catchup(VAULT, limit=1, bundle=9, capture_new=False)['jobs']) == 2
             assert growth_daily.backlog(VAULT)['batches'] == 2
-            check = "import os; [j]=p['scope_jobs']; assert os.environ['OSK_PERSON_REVIEW']==j['key']; "
+            check = "import os; [j]=json.loads(worker_input.splitlines()[-1])['scope_jobs']; assert os.environ['OSK_PERSON_REVIEW']==j['key']; "
             check += "assert list(json.loads(os.environ['OSK_PERSON_REFS']))==j['pending_refs']"
             for left in (1, 0):
                 result = growth.run(VAULT, [sys.executable, '-c', packet_worker(check)], limit=1,
@@ -1087,7 +1302,9 @@ class DailyTests(unittest.TestCase):
             result = growth.run(VAULT, worker, limit=1, timeout=900, queues=('scope_jobs',), daily={'kind': 'scope'})
             plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind'] == 'plan'][-1]
             assert [k for k in growth_ledger.QUEUES if plan[k]] == ['scope_jobs'], plan
-            job = plan['scope_jobs'][0]
+            prompt = VAULT.root / result['output'] / 'prompt.txt'
+            job = json.loads(prompt.read_text(encoding='utf8').splitlines()[-1])['scope_jobs'][0]
+            assert job['key'] == plan['scope_jobs'][0]['key']
             assert len(job['pending_refs']) == 9 and job['remaining_rounds'] == 3, job
             assert plan['timeout_seconds'] == 900 and plan['daily'] == {'kind': 'scope'}, plan
             assert result['progress'] == {'made': [], 'none': [job['key']]}, result

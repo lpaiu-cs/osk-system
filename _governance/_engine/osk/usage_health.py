@@ -8,7 +8,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from . import conversation_capture, daemon_control, env_boot, growth_ledger, placement, sync_status, transcripts
+from . import conversation_capture, daemon_control, env_boot, growth_ledger, growth_ops, placement, sync_status, transcripts
 from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
@@ -169,6 +169,13 @@ def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: 
     flag("Missing vault environment", int(env["state"] == "missing_venv"), "urgent")
     flag("Missing dependencies", len(env.get("missing", [])), "urgent")
     apps = out["growth"].get("apps", {})
+    try:
+        # A blocked provider may also be the only one available to run the meta check.
+        sign_in = sum(i["affected"] for i in growth_ops.status(vault) if i["code"] == "worker.auth_failed"
+                      and (i["change"] == "ongoing" or i["change"] == "new" and i["count"] > i["affected"]))
+        flag("Review sign-in required", sign_in, "urgent")
+    except _FAILED:
+        pass
     flag("Blocked capture", sum(a["blocked"] for a in apps.values()), "urgent")
     flag("Repeated review failures", sum(a["repeated_failures"] for a in apps.values()))
     # A missing log alone is normal on a second device. Only surface it with

@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import time
 
-from . import (core, growth, integration, growth_plan, growth_status, raw, transcripts, conversation_capture,
+from . import (core, growth, integration, growth_ops, growth_plan, growth_status, raw, transcripts, conversation_capture,
                conversation_review, conversation_state, growth_ledger, person_setup)
 from . import harness as adapters
 from ._portalock import lock_exclusive
@@ -212,7 +212,7 @@ def _completed_since(vault: Vault, since: float) -> bool:
                     row = json.loads(line)
                 except ValueError:
                     continue  # 잘린 한 줄이 다른 날의 유효한 기록을 가리지 않는다.
-                if isinstance(row, dict) and not row.get("backlog"):
+                if isinstance(row, dict) and not row.get("backlog") and row.get("state") != "aborted":
                     at = _at(row)
                     if at is not None and at.timestamp() >= since:
                         return True
@@ -264,7 +264,7 @@ def _counted(kind: str, run: dict) -> int:
 def _excluded_today(run: dict) -> list:
     """Selection gets one attempt a day, even if its answer left some candidates undecided."""
     progress = run.get("progress") or {}
-    if run.get("review_role") == "meta" and progress.get("made"):
+    if run.get("review_role") in ("meta", growth_ops.KEY) and progress.get("made"):
         return progress["made"]
     return progress.get("none", [])
 
@@ -281,7 +281,7 @@ def _after_batch(kind: str, result: dict, done: dict, exclude: set, streak: dict
         errors.append({"manifest": result["manifest"], "state": result.get("state"), "error": result.get("error")})
         # A stale assignment can fail before launch, a disk write after a successful exit.
         # Only failures local to this selection or cluster let the light queue continue.
-        if growth_ledger.local_incomplete(result):
+        if result.get("review_role") == growth_ops.KEY or growth_ledger.local_incomplete(result):
             return None
         return "worker_fault"
     if result["progress"]["made"]:
@@ -328,7 +328,8 @@ def _choose(vault: Vault, commands: dict, off: dict) -> tuple[str | None, dict |
             continue
         reason, snapshot = worker_usage.pause_reason(vault, who, commands[who])
         if snapshot is not None:
-            limits = snapshot
+            # A fallback provider's plan needs the limit signal, not the failed probe's message.
+            limits = {k: v for k, v in snapshot.items() if k != "error"}
         if reason:
             skipped[who] = reason
             continue
@@ -418,14 +419,15 @@ def _spent_today(rows: list[dict], day: str) -> tuple:
     return exclude, done, earlier
 
 
-def _note_day(vault: Vault, day: str, stop: str | None, batches: list, backlog: bool, errors: list) -> None:
+def _note_day(vault: Vault, day: str, stop: str | None, batches: list, backlog: bool, errors: list,
+              error: str | None = None) -> None:
     """하루 실행이 멈춘 까닭과 묶음 수를 기기의 기록에 적는다."""
     try:
         path = vault.root / DAYS
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"day": day, "at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
-                                "state": stop, "batches": len(batches), **({"backlog": True} if backlog else {}),
+                                "state": stop, **({"error": error} if error else {}), "batches": len(batches), **({"backlog": True} if backlog else {}),
                                 **({"item_errors": n} if (n := sum(b["item_errors"] for b in batches)) else {})},
                                ensure_ascii=False) + "\n")
     except OSError as exc:
@@ -474,14 +476,34 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
     """하루 정기 성장 실행. 명령은 공급자마다 하나다(Codex, 그리고 대신 돌 Claude 워커). `backlog`는 대화
     검토 적체를 일괄로 돈다 — 주간 조정·하루 한도·벽시계 예산 없이 Scope 묶음만, 대기열이 비거나 작업자
     이상이 나거나 모든 공급자가 쉴 때까지."""
+    now = datetime.now(timezone.utc).astimezone()
+    batches = []
+    try:
+        result = _work_day(vault, commands, invocation, backlog, now, batches)
+    except Exception as exc:
+        cause = getattr(exc, "growth_code", "plan.unknown")
+        _note_day(vault, now.date().isoformat(), "aborted", batches, backlog, [], cause)
+        growth_ops.observe(vault, [("daily", "daily", cause)])
+        raise
+    if not backlog and result["state"] not in ("busy", "limited", "unavailable", "rest"):
+        growth_ops.observe(vault, [("daily", "daily", None)])
+    return result
+
+
+def _work_day(vault, commands, invocation, backlog, now, batches):
     started = time.monotonic()
     by = _by_provider(commands)
     errors = []
     captured, failed = _capture_first(vault)
+    growth_ops.capture(vault, captured)
     if failed:
         errors.append({"capture": failed})
     rows = growth_ledger.ledger_records(vault)
-    now = datetime.now(timezone.utc).astimezone()
+    if not backlog:
+        try:
+            growth_ops.prune(vault, rows, now)
+        except (OSError, ValueError):
+            pass  # Local cleanup must not prevent a review.
     day = now.date().isoformat()
     adjustment, fresh = _week_limit(vault, rows, by, now, backlog, errors)
     recorded = fresh                 # 새로 정했으면 첫 묶음의 계획에 판단 근거를 싣는다
@@ -489,7 +511,7 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
     exclude, done, earlier = _spent_today(rows, day)
     until = _budget_end(started, earlier, backlog)
     left, off, faults, streak = set(QUEUES), {}, {}, {}
-    batches, stop, skipped = [], None, {}
+    stop, skipped = None, {}
     dry = None                       # 재검토 대기열이 비었을 때까지 돈 묶음의 수
     while stop is None:
         kind = (("scope" if "scope" in left else None) if backlog else
@@ -512,13 +534,18 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
             info["adjustment"] = adjustment
         size = {"scope": 1, "light": min(LIGHT_SIZE, _room(done, limit)), "recheck": LIGHT_SIZE}[kind]
         result = _batch(vault, by[who], kind, size, until=until, capture=False, exclude=frozenset(exclude),
-                        daily=info, invocation=invocation)
+                        daily=info, invocation=invocation, check_operations=not backlog)
         state = result.get("state")
         if result.get("manifest"):
             recorded = False         # 판단 근거는 이 계획에 남았다
             batches.append({k: result.get(k) for k in ("manifest", "state", "provider", "selected", "progress",
                                                       "usage", "returncode", "error")}
                            | {"kind": kind, "item_errors": growth_ledger.item_errors(result)})
+        if state not in ("busy", "limited"):
+            if not result.get("manifest") and state in ("unavailable", "invalid_command"):
+                growth_ops.observe(vault, [("preflight:" + who, who, "plan.preflight_failed")])
+            elif result.get("manifest"):
+                growth_ops.observe(vault, [("preflight:" + who, who, None)])
         if state == "busy":
             stop = "busy"
         elif state in {"skipped", "capture_pending"}:

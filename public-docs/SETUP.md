@@ -753,7 +753,7 @@ Codex fork는 `-c openai_base_url`로 공식 백엔드(`https://chatgpt.com/back
 실행하지 않는다. 사용자 `config.toml`뿐 아니라 `%ProgramData%\OpenAI\Codex\config.toml`과
 프로젝트 루트(기본 `.git`)부터 작업 폴더까지의 `.codex/config.toml`도 층마다 따로 검사한다.
 Claude fork는 원대화의 권한 모드를 그대로 쓰며, 입력 뒤 모드를 바꿔 Stop의 모드가 전사와
-다르면 실행하지 않는다. 실행 argv는 run 폴더의 `argv.json`에 남는다.
+다르면 실행하지 않는다. 실행 인수는 정리 전까지 run 폴더의 `argv.json`에서 확인할 수 있다.
 Codex 앱의 전사는 앱용 도구 정의도 보존한다. 쓰기 가능 경로·네트워크·임시 폴더
 제외 플래그와 구조화된 승인 정책을 명시적으로 전달하며, 표현할 수 없는 제한은
 실행하지 않는다. Codex 작업 폴더가 Git 작업 트리도, `config.toml`의 `trusted` 프로젝트(Codex가
@@ -825,7 +825,7 @@ Mechanism §6-2 10항). `create_node`는 새 노드를 같은 쓰기 안에서 �
 fallback 사유를, 실행 결과의 `cache`에서 자식 사용량을
 확인한다. 다음 시작/입력 훅에 실패 진단을 한 번 싣는다 — 같은 진단은 다시 싣지 않고(새 세션의
 시작은 다시 싣는다) `integration status`에 남는다. 로그는 기기 로컬 상태와
-`.osk/growth/runs/`에 남는다.
+`.osk/growth/runs/`에 남는다. 실행 폴더에는 아래의 [보존 기준](growth-ledger-design.md#원문과-파일-보존)을 적용한다.
 
 캐시는 조건부다. CLI끼리의 적중은 앱에서 출발한 fork의 적중을 증명하지 않는다.
 실제 앱의 최종 답변 직후 Sol→Sol로 시험하면 앱용 도구 정의를 맞춘 첫 fork는
@@ -1764,7 +1764,11 @@ Windows에서 앱과 함께 갱신하려면 위의 실제 앱 실행 경로를 �
 후보가 없으면 모델을 띄우지 않는다. 실패·보류는 완료로 접지 않으며 후속 실행에서
 다시 검토할 수 있다. 입력 집합을 읽었다는 사실과 모든 입력을 같은 결론의 근거로
 인용하는 것은 다르다. 의미 판정·적용 범위·반례는 에이전트가 설명해야 한다.
-작업 증거는 `.osk/growth/runs/`와 Workbench `_ledger/growth.jsonl`에 남는다.
+실행 계획과 결과는 Workbench `_ledger/growth.jsonl`에 남는다. 정기 실행은 종료 후 24시간이 지난
+`.osk/growth/runs/`의 알려진 입력·출력 파일을 정리한다. 미종결 실행, 미해결 격리 위반의 증거,
+지연 제출할 피드백의 입력, 이전 판의 사용률 계산에 필요한 출력은 보존한다.
+기기에서 새 운영 문제가 관측되거나 해결이 확인되면 정기 실행 중 메타 검토자가 요약을 점검한다.
+운영 메모는 이 기기의 `.osk/meta/operations.json`에만 저장한다.
 명령에 `--model`(`-m`)이 있으면 실행 계획에 그 이름을 적고, 작업자가 새로 만드는 노드의
 `drafter`로 쓰게 지시한다. Codex 작업자는 자기 정확한 모델명을 알지 못한다. Claude API 이름
 (`claude-…`)은 vault 표기(`opus-5.5`)와 달라 넣지 않는다.

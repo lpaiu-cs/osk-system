@@ -140,7 +140,7 @@ def capture_known(vault: Vault, tried=None) -> dict:
                              s.get("capture_path") or s["transcript_path"], s["session"])
             if not result["ok"] and result["capture_recovery"]["state"] == "awaiting_input":
                 awaiting_native.append(_awaiting(s))   # 부모의 행만 든 fork의 파일 — 아직 없는 파일과 같다
-            elif result.get("appended") or not result.get("ok"):   # 실행 기록에는 바뀐 것만 남긴다
+            elif result.get("appended") or not result.get("ok") or s.get("capture_error"):
                 captures.append({**{k: result.get(k) for k in (
                     "harness", "conversation_id", "ok", "appended", "capture_error", "capture_recovery")},
                     "new_error": not result.get("ok") and result.get("capture_error") != s.get("capture_error")})

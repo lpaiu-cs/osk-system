@@ -42,7 +42,7 @@ LAYERS = {
             "osk.harness.codex", "osk.harness.kiro", "osk.harness.antigravity", "osk.harness.opencode", "osk.opencode_store"],
     SERVICE: ["osk.write", "osk.node_checks", "osk.hub_wiring", "osk.node_moves", "osk.cases", "osk.search", "osk.authority", "osk.organization", "osk.hub_activity", "osk.hub_review", "osk.hub_changes", "osk.distillation", "osk.provenance_query",
               "osk.validate", "osk.conversation_capture", "osk.conversation_review", "osk.conversation_cite", "osk.review_feedback", "osk.person_setup", "osk.person_synthesis",
-              "osk.integration", "osk.growth_plan", "osk.growth_reviews", "osk.growth", "osk.growth_daily", "osk.growth_status",
+              "osk.integration", "osk.growth_plan", "osk.growth_reviews", "osk.growth", "osk.growth_ops", "osk.growth_daily", "osk.growth_status",
               "osk.review_recovery",
               "osk.response_growth", "osk.update_plan", "osk.update_route", "osk.daemon_control", "osk.update", "osk.health_keys", "osk.update_health", "osk.release", "osk.publish", "osk.update_check",
               "osk.setup", "osk.services", "osk.doctor", "osk.cli_parser", "osk.evidence_migration", "osk.evidence_repair", "osk.evidence_orders", "osk.health_check", "osk.hook_text", "osk.sync_status",
