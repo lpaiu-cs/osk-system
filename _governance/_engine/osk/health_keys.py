@@ -53,7 +53,7 @@ _RULES = {
         "summary_blank": ('{}: summary 부재·공백 (내용을 한 줄로 축약해야 한다)',
                           '{}: summary is missing or blank — summarize the content in one line'),
         "author": ('{}: author는 user 또는 agent: {} (Mechanism §2 4항)',
-                   '{}: author must be user or agent: {} (Mechanism §2(4))'),
+                   '{}: author must be user, agent, or unknown: {} (Mechanism §2(4))'),
         "drafter_count": ('{}: drafter는 대표 기초자 하나(단수)', '{}: drafter must identify exactly one lead drafter'),
         "duplicate_field": ('{}: frontmatter 중복 필드: {}', '{}: Duplicate field in frontmatter: {}'),
         "missing_field": ('{}: 필수 필드 누락: {}', '{}: Missing required field: {}'),
@@ -317,6 +317,10 @@ _RULES = {
 }
 
 
+# v6.3–v7.3.0 reports use this English form for the same rule.
+_PREVIOUS_NODE_MESSAGES = {"author": "{}: author must be user or agent: {} (Mechanism §2(4))"}
+
+
 def _arguments(template: str, message: str) -> tuple | None:
     """Match the entire template in one pass, including multiline values."""
     first, *rest = template.split("{}")
@@ -344,6 +348,11 @@ def _single(code: str, lang: int, message: str) -> tuple:
     for group in (_RULES.get(code, {}), _RULES["*"]):
         for rule, formats in group.items():
             args = _arguments(formats[lang], message)
+            if args is not None:
+                return code, rule, args
+    if code == "node" and lang == 1:
+        for rule, template in _PREVIOUS_NODE_MESSAGES.items():
+            args = _arguments(template, message)
             if args is not None:
                 return code, rule, args
     return code, None, (message,)

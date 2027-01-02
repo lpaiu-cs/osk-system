@@ -135,10 +135,15 @@ def _doctor(sub) -> None:
                             "review backlog"))
     mode.add_argument("--migrate", action="store_true",
                       help="Apply pending migrations now and log the changes.")
-    mode.add_argument("--repair", action="append", nargs="?", const="mechanical", choices=("mechanical", "unsourced"),
+    mode.add_argument("--repair", action="append", nargs="?", const="mechanical", choices=("mechanical", "unsourced", "frontmatter"),
                       help=("Repair observation sections now. Mechanical repair also lifts reverified false "
                             "containment alerts. Only unsourced moves unverifiable lines into the body "
-                            "and removes their status as evidence."))
+                            "and removes their status as evidence. For one note, use --repair frontmatter "
+                            'with JSON on stdin. Preview with --plan and {"name":"Note"}. Apply with '
+                            'the preview hash and missing fields. Restore a known ID with '
+                            '{"name":"Note","expect_hash":"sha256:...","id":"260801-zzzz-w1ix"}. '
+                            'Register a plain note only if no previous identity is known, e.g. '
+                            '{"name":"Note","expect_hash":"sha256:...","id":"new","summary":"A short summary"}.'))
     mode.add_argument("--told", metavar="TOKEN",
                       help=("Record delivery of a failed check notice. On hosts without a user display, pass the "
                             "exact token from the notice. Each session prompts you until delivery is recorded."))

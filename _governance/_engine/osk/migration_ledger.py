@@ -46,6 +46,16 @@ def ignored_targets(vault: Vault, paths: list[str]) -> set[str]:
     return set(proc.stdout.decode().split("\0")) - {""}
 
 
+def transform(vault: Vault, rel: str, before: str, data: bytes, rule: str, note: str) -> str:
+    """Record the intended replacement before the atomic, hash-checked write."""
+    after = core.sha256_bytes(data)
+    core.ledger_append(events_path(vault), {
+        "kind": "transform", "source": rel, "dest": rel, "before": before,
+        "after": after, "rule": rule, "note": note})
+    core.atomic_write(vault.root / rel, data, expect_hash=before)
+    return after
+
+
 def fresh(vault: Vault, stem: str) -> Path:
     """같은 날 앞서 쓴 장부와 아직 옮기지 않은 .md 장부의 자리를 비워 둔다."""
     folder = events_path(vault).parent

@@ -867,9 +867,14 @@ def _first(errs: list, n: int = 3, total: int | None = None) -> str:
     return " / ".join(map(str, errs[:n])) + (f" and {total - n} more" if total > n else "")
 
 
-def _failure(name: str, errs: list, total: int) -> dict:
+def _failure(name: str, errs: list, total: int, *, idx) -> dict:
     """검증기의 실패 하나 — 전체 건수와 앞의 세 건, 그리고 그 검사를 고치는 길."""
-    return _item("fail", f"Validation: {name}", f"Errors: {total} — {_first(errs, total=total)}", _FIX.get(name, _EDIT))
+    fix = _FIX.get(name, _EDIT)
+    if name.startswith("Node contract"):
+        pending = [f"{title} — {contract.missing_message(fields, title)}" for title, fields in idx.incomplete_notes()]
+        if pending:
+            fix = _first(pending)
+    return _item("fail", f"Validation: {name}", f"Errors: {total} — {_first(errs, total=total)}", fix)
 
 
 def _fmt_size(n: int) -> str:
@@ -939,11 +944,11 @@ def _hub_summaries(vault: Vault) -> list[dict]:
                   "summary with specific topic keywords (80 characters max).")]
 
 
-def _checked(vault: Vault, read_tools) -> tuple:
+def _checked(vault: Vault, read_tools, idx) -> tuple:
     """검증을 돌리고 그 결과를 이 기기에 남긴다(`health_check.record`). 세션 시작의 점검 알림이 그 기록을
     읽으므로, 고친 뒤 `doctor --vault`를 돌리면 알림이 그 자리에서 사라진다."""
     started = time.time()       # 결과는 재기 시작한 시각으로 가린다 — 늦게 끝난 옛 점검이 이것을 덮지 않는다
-    rep = validate.run(vault, read_tools)
+    rep = validate.run(vault, read_tools, idx=idx)
     plans = _due(vault)
     queue = []  # Keep cursors for the detailed report only. Never cache them in the health record.
     usage = health_check.collect(vault, started,
@@ -1101,7 +1106,8 @@ def _usage_items(usage: dict) -> list[dict]:
 
 def _vault_items(vault: Vault, read_tools, *, details: dict | None = None) -> list[dict]:
     """vault 내용 점검의 항목 — 남은 이행(`_vault`), 기록 충돌, 검증기, 잔재, 적체. vault는 읽기만 한다."""
-    rep, plans, usage, queue = _checked(vault, read_tools)
+    idx = graph.Index(vault)
+    rep, plans, usage, queue = _checked(vault, read_tools, idx)
     if details is not None:
         details.update(usage)
     items = _vault(vault, plans) + _usage_items(usage)
@@ -1112,7 +1118,7 @@ def _vault_items(vault: Vault, read_tools, *, details: dict | None = None) -> li
 
     for f in rep["fail"]:
         for name, errs in f.items():      # 목록은 스무 건에서 잘려 온다 — 건수는 `fail_counts`가 말한다
-            items.append(_failure(name, errs, rep["fail_counts"][name]))
+            items.append(_failure(name, errs, rep["fail_counts"][name], idx=idx))
     for s in rep["skipped"]:
         for name, why in s.items():
             items.append(_item("info", f"Validation: {name}", str(why)))

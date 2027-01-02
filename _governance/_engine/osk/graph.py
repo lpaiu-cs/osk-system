@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .core import ID_RE, resolve_in_root
 from .naming import nfc
-from . import contract, placement, raw, roots, signatures as _sig
+from . import cluster_gate, contract, placement, raw, roots, signatures as _sig
 from .vault import Vault
 
 # 바이트 속 id꼴 토큰 — `ID_RE`의 앵커 없는 판(동 id 후보표 전용, 판정 아님)
@@ -255,7 +255,7 @@ class Index:
         self.names: dict[str, tuple[Path, tuple]] = {}
         self._by_name: dict[str, list[tuple[Path, tuple]]] = {}
         self.parsed: dict[Path, contract.Node] = {}
-        self._failed: dict[Path, str] = {}
+        self._failed: dict[Path, tuple[str, contract.Node | None]] = {}
         self._all_parsed = False
         self._id_tokens: dict[str, list[Path]] | None = None
         for p, k in self._entries:
@@ -320,17 +320,34 @@ class Index:
             # 판독 불가 파일(임시 메모 등)은 노드에서 분리해 소비자가 건너뛰게
             # 하고 별도로 보고한다 — 하나가 검증기·검색 전체를 죽이지 않는다
             # (시행령 §11 — 실패는 보류·보고).
-            self._failed[p] = f"{p.relative_to(self.vault.root)}: {e}"
+            plain = e.note if isinstance(e, contract.MissingFrontmatter) else None
+            self._failed[p] = (f"{p.relative_to(self.vault.root)}: {e}", plain)
             return False
 
-    def parse_all(self) -> None:
+    def incomplete_notes(self):
+        """Missing fields in readable notes and plain Markdown at node locations."""
+        self.parse_all()
+        for path, kind in self._entries:
+            if not cluster_gate.is_node_cluster(kind):
+                continue
+            note = self.parsed.get(path) or self._failed[path][1]
+            if note and (fields := contract.missing_fields(note.meta)):
+                yield path.stem, fields
+
+    def require_review_inventory(self, purpose: str) -> None:
+        """Count plain notes for navigation without treating malformed YAML as a note."""
+        self.parse_all(review=True)
+        if self.scan_errors or self.broken or self.dup_ids or self.dup_stems:
+            raise ValueError(f"{purpose} needs a complete, unambiguous inventory")
+
+    def parse_all(self, *, review: bool = False) -> None:
         """전수 판독 — `nodes`·`by_id`·`broken`이 이것을 강제한다. 그 셋을
         묻는 것은 곧 전수 조사를 묻는 것이므로, 값을 이 자리에서 한 번
         명시적으로 치르고 결과를 접어 둔다(같은 색인 위에서 두 번 안 짓는다).
 
         접는 순서는 구판의 판독 순서 그대로다 — 동명·동 id가 둘이면 **뒤에
         오는 쪽이 이긴다.** 이 규칙이 바뀌면 같은 트리가 다른 노드를 가리킨다."""
-        if self._all_parsed:
+        if self._all_parsed and not (review and self._failed):
             return
         nodes: dict[str, tuple[Path, tuple]] = {}
         by_id: dict[str, tuple[Path, tuple]] = {}
@@ -340,10 +357,13 @@ class Index:
         dupid: dict[str, list[str]] = {}
         for p, k in self._entries:
             if not self._readable(p):
-                why = self._failed[p]
-                broken[p.stem] = (f"{broken[p.stem]}; {why}"
-                                  if p.stem in broken else why)
-                continue
+                why, plain = self._failed[p]
+                if not (review and plain and cluster_gate.is_node_cluster(k)):
+                    broken[p.stem] = (f"{broken[p.stem]}; {why}"
+                                      if p.stem in broken else why)
+                    continue
+                self.parsed[p] = plain
+                del self._failed[p]
             # Lookup combines NFC/NFD names, but enumeration and reports retain real paths.
             key = nfc(p.stem)
             if key in first:
@@ -385,7 +405,7 @@ class Index:
             if directory in p.parents:
                 if p in self._failed:
                     rel = p.relative_to(self.vault.root).as_posix()
-                    raise ValueError(f"Failed to read a node in the cluster: {rel} ({self._failed[p]})")
+                    raise ValueError(f"Failed to read a node in the cluster: {rel} ({self._failed[p][0]})")
                 out.append((p, k))
         return out
 
@@ -614,7 +634,7 @@ class Index:
             if self._readable(p):
                 live.append((p, kind))
             else:
-                errors.append(self._failed[p])
+                errors.append(self._failed[p][0])
         return live, errors
 
     def locate(self, name: str):

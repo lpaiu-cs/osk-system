@@ -379,10 +379,11 @@
       "nargs": "?",
       "required": false,
       "choices": [
+       "frontmatter",
        "mechanical",
        "unsourced"
       ],
-      "help": "Repair observation sections now. Mechanical repair also lifts reverified false containment alerts. Only unsourced moves unverifiable lines into the body and removes their status as evidence."
+      "help": "Repair observation sections now. Mechanical repair also lifts reverified false containment alerts. Only unsourced moves unverifiable lines into the body and removes their status as evidence. For one note, use --repair frontmatter with JSON on stdin. Preview with --plan and {\"name\":\"Note\"}. Apply with the preview hash and missing fields. Restore a known ID with {\"name\":\"Note\",\"expect_hash\":\"sha256:...\",\"id\":\"260801-zzzz-w1ix\"}. Register a plain note only if no previous identity is known, e.g. {\"name\":\"Note\",\"expect_hash\":\"sha256:...\",\"id\":\"new\",\"summary\":\"A short summary\"}."
      },
      {
       "flags": [

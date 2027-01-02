@@ -730,6 +730,14 @@ finally:
                     wire = health_keys.wire({'failures': {new: [en.format(*args)]}})
                     self.assertEqual(wire['failures'], {old: [ko.format(*args)]})
 
+    def test_health_preserves_existing_author_errors_across_the_format_change(self):
+        sys.path.insert(0, str(ENGINE))
+        from osk import health_keys
+        for template in ('{}: author must be user or agent: {} (Mechanism §2(4))',
+                         health_keys._RULES['node']['author'][1]):
+            self.assertEqual(health_keys.identity('Node contract', template.format('A', '42')),
+                             ('node', 'author', ('A', '42')))
+
     def test_health_normalizes_each_broken_file_with_the_same_stem(self):
         sys.path.insert(0, str(ENGINE))
         from osk import cli, doctor, health_keys, update_health, validate

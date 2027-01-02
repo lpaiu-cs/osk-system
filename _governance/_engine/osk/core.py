@@ -241,7 +241,7 @@ CASE_RE = r"^CASE-\d{4}-\d+$"            # Mechanism §4 3항 — CASE-<연도>-
 # 표면 스키마(mcp_server.Drafter)와 계약 검사가 **같은 식**을 쓴다 — 둘이 갈리면
 # 표면이 거부한 값을 손 편집·내부 호출이 앉히고 검증기는 통과시킨다.
 DRAFTER_RE = r"^[a-z][a-z0-9.\-]{0,39}$"
-AUTHORS = ("user", "agent")              # Mechanism §2 4항
+AUTHORS = ("user", "agent", "unknown")   # Mechanism §2 4항
 
 
 def now_kst() -> str:

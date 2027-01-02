@@ -238,7 +238,7 @@ def test_rechecks():
             git("add", "-A"); git("commit", "-qm", "2", when="2026-09-03T10:00:00+09:00")
             with mock.patch.object(subprocess, "run", wraps=subprocess.run) as history:
                 got = rechecks._versions(_vault_at(g), "a b.md", "2026-09-02T10:00:00+09:00")
-                recent = rechecks._recent_versions(_vault_at(g), "a b.md")
+                recent = rechecks.recent_versions(_vault_at(g), "a b.md")
             check("MCP의 입력 파이프를 git 이력 조회에 넘기지 않는다",
                   recent == list(reversed(got)) and all(
                       call.kwargs.get("stdin") == subprocess.DEVNULL for call in history.call_args_list))

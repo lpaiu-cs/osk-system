@@ -629,7 +629,7 @@ def _locate_update_node(
         raise WriteError(primary or str(e), list(dict.fromkeys(errs + e.violations)), **e.extra) from e
     try:
         orig_bytes = path.read_bytes()
-        n = contract.parse_bytes(path, orig_bytes)
+        n = contract.parse_bytes(path, orig_bytes, allow_plain=True)
     except (OSError, ValueError) as e:
         msg = f"Corrupt node — inspect it manually before proceeding: {name} ({e})"
         raise WriteError(primary or msg, list(dict.fromkeys(errs + [msg]))) from e
@@ -916,13 +916,16 @@ def update_node_locked(vault: Vault, name: str, body: str | None = None,
         vault, path, n, idx, synced_body, summary, add_edges, remove_edges,
         _legacy_raw, _raw_summary, errs, primary)
     allow_noop = not errs and not changed and settle is None and _before_write is None and _pre_check is None
+    if changed and not only_conflicts:
+        meta["updated"] = val_meta["updated"] = _stamp or now_kst()
+    if missing := contract.missing_fields(val_meta):
+        msg = contract.missing_message(missing, path.stem)
+        raise WriteError(primary or msg, [*errs, msg], **extra)
     if allow_noop:
         rc_before, rc_pre, rc_prior, rc_again, rc_note = _recheck_claims(
             vault, idx, path, n, rechecked, pre_bytes=orig_bytes)
         return _no_change_response(vault, name, path, n, idx, add_edges, remove_edges,
                                    date_note, rc_note, rc_before, rc_pre, rc_prior, rc_again, _seen)
-    if not only_conflicts:
-        meta["updated"] = val_meta["updated"] = _stamp or now_kst()
     data, primary = _validate_update_bytes(
         vault, path, n, idx, val_meta, new_body, settle, _pre_check, errs, primary,
         body_valid=body_valid, _allow_legacy_3col=_allow_legacy_3col)

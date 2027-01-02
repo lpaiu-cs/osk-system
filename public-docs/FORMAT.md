@@ -160,7 +160,7 @@ Fields (Mechanism §2; Bylaws §1):
 | `id` | yes | `YYMMDD-ssss-rrrrrrrr`, see below |
 | `created` | yes | `YYYY-MM-DD hh:mm (KST)`, a real calendar time |
 | `updated` | yes | same format as `created` |
-| `author` | yes | `user` or `agent` |
+| `author` | yes | `user` or `agent`, or `unknown` for a registered file whose author is not known |
 | `drafter` | yes | `user`, `agent`, or a model name |
 | `summary` | yes | one non-empty line, at most 80 characters, no `[[` |
 | `derived-from` | no | one target or a list of targets (section 2.3) |
@@ -179,7 +179,9 @@ in any order (Mechanism §2 5). No other key is allowed.
   node does not change it, and neither does attaching or removing a `conflicts`
   case marker (Bylaws §1 4).
 - **`author`** (Mechanism §2 4): `user` for what the user wrote, `agent`
-  otherwise. Nodes created through the MCP surface have `agent`.
+  otherwise. Nodes created through the MCP surface have `agent`. Registering an
+  existing file with `osk doctor --repair frontmatter` writes `unknown` in
+  `author` or `drafter` when that party is not known.
 - **`drafter`** (Mechanism §2 4): a single value. `user` when the user drafted
   it, otherwise the model name alone (`fable-5`, `gpt-5.6-sol`), or `agent` when
   the model is unknown. It matches `^[a-z][a-z0-9.\-]{0,39}$`. Harness names

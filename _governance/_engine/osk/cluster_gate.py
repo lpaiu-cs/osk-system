@@ -14,10 +14,12 @@ from .vault import Vault
 GOVERNANCE = ("governance",)             # 표면 쓰기 제외 (설계 D8)
 
 
-def _is_cluster(kind: tuple) -> bool:
+def is_node_cluster(kind: tuple) -> bool:
     """소속의 둘째 원소가 실제 군집 이름인가. Space 루트 직속 파일은
     `space_of`가 파일명을 군집 이름 자리에 넣으므로(`('scope','x.md')`)
     그것을 군집으로 오인하지 않는다 — 노드는 군집 안에만 둔다."""
+    if not placement.is_node_home(kind) or kind[:1] == GOVERNANCE:
+        return False
     if kind[0] == "workbench-transit":
         return True
     return len(kind) > 1 and bool(kind[1]) and not str(kind[1]).endswith(".md")
@@ -26,7 +28,7 @@ def _is_cluster(kind: tuple) -> bool:
 def require_node_cluster(kind: tuple, dest: str) -> None:
     """노드를 둘 자리인가 — 생성·이동·군집 이동이 같은 판정을 쓴다."""
     reject_governance(kind)
-    if not placement.is_node_home(kind) or not _is_cluster(kind):
+    if not is_node_cluster(kind):
         raise WriteError(
             f"Cannot place a node here: {dest} {kind} — nodes belong inside clusters. Do not place nodes "
             "directly under the Space root or in directories whose names start with `_` or `.` (Mechanism "
@@ -59,8 +61,7 @@ def cluster_names(vault: Vault) -> list[str]:
             dirs = [Path(e.path) for e in entries if e.is_dir()]
         for sub in sorted(dirs):
             k = placement.space_of(vault, sub / "x.md")
-            if not (placement.is_node_home(k) and _is_cluster(k)
-                    and k[:1] != GOVERNANCE):
+            if not is_node_cluster(k):
                 continue
             # 허브가 있어야 군집이다 — 허브 없는 자리는 **싣지 않는다.**
             # 구판은 실었고, 그래서 이 목록이 "노드를 둘 수 있는 군집"이라는

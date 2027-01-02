@@ -106,8 +106,7 @@ def record_write(vault: Vault, idx: graph.Index, path: Path, nid: str, *, create
 
 def _inventory(idx):
     """Track excluded IDs too, so a role change or a transit move cannot create activity."""
-    if idx.scan_errors or idx.broken or idx.dup_ids or idx.dup_stems:
-        raise ValueError("Hub activity needs a complete, unambiguous inventory")
+    idx.require_review_inventory("Hub activity")
     vault = idx.vault
     profile = _profile(vault)
     locations, members, hubs = {}, {}, {}

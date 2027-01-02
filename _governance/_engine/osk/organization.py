@@ -166,8 +166,7 @@ def forget_node(vault: Vault, node_id: str):
 
 def _index(vault: Vault):
     idx = graph.Index(vault)
-    if idx.scan_errors or idx.broken or idx.dup_ids or idx.dup_stems:
-        raise ValueError("organization needs a complete, unambiguous inventory")
+    idx.require_review_inventory("organization")
     return idx
 
 
@@ -198,17 +197,19 @@ def snapshot(vault: Vault, scope: str, idx=None) -> dict:
         if not path.is_relative_to(base):
             continue
         data = path.read_bytes()
-        node = contract.parse_bytes(path, data)
+        node = contract.parse_bytes(path, data, allow_plain=True)
         parsed[path] = node
         digest = core.sha256_bytes(data)
         # read_node(view=...)가 이 바이트에서 돌려줄 view_hash다. unit 속 sha256은 구간
         # 내용 키라 view_hash와 같을 수 없다 — 작업자가 그것과 비교해 결정을 버렸다(10-04).
-        units.extend({**u, "expect_view_hash": "view:" + digest} for u in _units(node))
+        # Units and reference decisions are keyed by ID. Keep every path for hub wiring below.
+        if node.id:
+            references.extend(topology.reference_review(vault, node, idx, records=records))
+            units.extend({**u, "expect_view_hash": "view:" + digest} for u in _units(node))
         nodes.append({"id": node.id, "name": name, "path": core.posix_rel(path, vault.root),
                       "hash": digest, "summary": str(node.meta.get("summary", "")),
                       "hub": placement.is_hub(path), "has_body": bool(prose.norm_body(node.body)),
                       "body_chars": len(node.body), **node_checks.size_feedback(path, node.body), **node_checks.observation_signals(vault, path, node.body, records)})
-        references.extend(topology.reference_review(vault, node, idx, records=records))
     links = {p: set(nodefile.linked_paths(idx, node)) for p, node in parsed.items() if placement.is_hub(p)}
     clusters, issues = [], []
     directories = {d for p in parsed for d in p.parents if d.is_relative_to(base)}
@@ -424,18 +425,22 @@ def _complete(scope: str, state: dict, current: dict, lost: list) -> bool:
                 or _unresolved(current, intentional) or _bodiless(current) or lost)
 
 
+def _ids(snapshot: dict) -> set[str]:
+    # Older plans may have saved an empty ID for an unregistered file.
+    return {n["id"] for n in snapshot["nodes"] if n["id"]}
+
+
 def _lost(state: dict, current: dict, idx) -> list[str]:
     """고른 계획에 적힌 노드 가운데 저장소 어디에도 없는 것. 다른 scope로 옮겨 간 노드는 살아 있으니 세지 않는다.
     허브의 링크까지 함께 사라진 노드는 배선도 참조도 어긋나지 않아, 여기서 잡지 않으면 아무도 보지 못한다."""
     prior = next((p for p in state["plans"].values() if p["scope"] == current["scope"]), {"nodes": []})
-    here = {n["id"] for n in current["nodes"]}
-    return sorted(n["id"] for n in prior["nodes"] if n["id"] not in here and n["id"] not in idx.by_id)
+    return sorted(_ids(prior) - _ids(current) - idx.by_id.keys())
 
 
 def _bodiless(current: dict) -> bool:
     """본문이 빈 지식 노드가 있다. 쓰기 표면은 빈 본문을 받으므로, 실수로 비운 지식을 잡는 자리가 여기뿐이다 —
     구간이 없어 읽을 것도 없으니 신호로 두지 않으면 scope가 끝난 것으로 남는다."""
-    return any(not n["hub"] and not n["has_body"] for n in current["nodes"])
+    return any(n["id"] and not n["hub"] and not n["has_body"] for n in current["nodes"])
 
 
 def _cooling(state: dict, scope: str) -> set:
@@ -483,7 +488,7 @@ def pending(vault: Vault, scopes=None, limit: int = 3, *, idx=None, record: bool
         current = snapshot(vault, scope, idx)
         if _applying_structure(state, current):
             continue
-        missing_ids = sorted({n["id"] for n in prior["nodes"]} - {n["id"] for n in current["nodes"]}) if prior else []
+        missing_ids = sorted(_ids(prior) - _ids(current)) if prior else []
         if missing_ids:
             current["missing_ids"] = missing_ids
         if _complete(scope, state, current, _lost(state, current, idx)):
@@ -530,7 +535,7 @@ def record_attempts(vault: Vault, jobs: list[dict]) -> None:
         # Preserve every identity selected during an unfinished review, including
         # destinations created by an earlier batch of the same review.
         state["plans"][key]["nodes"] = list({n["id"]: n for n in
-            state["plans"][key]["nodes"] + current["nodes"]}.values())
+            state["plans"][key]["nodes"] + current["nodes"] if n["id"]}.values())
         state["plans"][key]["review_units"] = current["review_units"]
         state["plans"][key]["last_attempt"] = core.now_kst()
     save_state(vault, state)
@@ -596,8 +601,7 @@ def review(vault: Vault, key: str, scope: str, outcome: str, reason: str, after:
         if outcome == "complete":
             if after != current["snapshot"]:
                 raise ValueError("organization changed after inspection; pending")
-            old_ids = {n["id"] for n in selected["nodes"]}
-            if not old_ids <= {n["id"] for n in current["nodes"]}:
+            if not _ids(selected) <= _ids(current):
                 raise ValueError("selected knowledge disappeared or crossed Scope; pending")
             if _bodiless(current):
                 raise ValueError("knowledge body is empty; pending")
