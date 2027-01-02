@@ -3264,14 +3264,18 @@ class HubChangeTests(OrganizationCase):
 
     def test_hub_drafter_and_review_model_are_separate(self):
         self.case(r"""
+            from osk import hub_changes
+            assert hub_changes._drafter('claude-opus-5.6')=='opus-5.6'
+            assert hub_changes._drafter(' GPT-6.3-Astra ')=='gpt-6.3-astra'
             one=hub_review.submit(VAULT,job,brief(),{'change':split(root,branch('Build',a,b))},model='claude-opus-5-6')
             x=one['pending']['results'][0]['hub_id']
             two=hub_review.submit(VAULT,job,one,{'confirm':one['pending']['id'],'assessment':'useful',
                                   'change':split(root,branch('Design',c))},model='unknown')
             y=two['pending']['results'][0]['hub_id']
             confirm(two)
-            assert contract.parse(lookup(x)).meta['drafter']=='opus-5.6'
-            assert contract.parse(lookup(y)).meta['drafter']=='agent'
+            known,other=[contract.parse(lookup(i)).meta for i in (x,y)]
+            assert known['author']==known['drafter']=='opus-5.6'
+            assert other['author']==other['drafter']=='agent'
             assert [h['model'] for h in finished_changes()]==['claude-opus-5-6','unknown']
         """)
 

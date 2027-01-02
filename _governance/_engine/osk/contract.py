@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .core import AUTHORS, DRAFTER_RE, ID_RE, TS_FMT, TS_RE
+from .core import DRAFTER_RE, ID_RE, TS_FMT, TS_RE
 
 def edge_targets(value) -> list[str]:
     """PE 스칼라·목록을 **대상명 목록**으로 읽는다(시행령 §1 3항 · Mechanism
@@ -458,6 +458,14 @@ def _real_ts(s: str) -> bool:
         return False
 
 
+_HARNESS_NAMES = ("claude", "codex", "claude-code", "gemini-cli")
+
+
+def valid_credit(value) -> bool:
+    return (isinstance(value, str) and value not in _HARNESS_NAMES
+            and re.fullmatch(DRAFTER_RE, value) is not None)
+
+
 def field_errors(m: dict) -> list[str]:
     """Check supplied values independently of completeness and physical field order."""
     errs = []
@@ -482,8 +490,8 @@ def field_errors(m: dict) -> list[str]:
             errs.append("summary must not contain a Link or Predicate Edge")
         if "\n" in s:
             errs.append("summary must be a single physical line")
-    if "author" in m and m["author"] not in AUTHORS:
-        errs.append(f"author must be user, agent, or unknown: {m['author']!r} (Mechanism §2(4))")
+    if "author" in m and not valid_credit(m["author"]):
+        errs.append(f"author must be user, agent, unknown, or a model name: {m['author']!r} (Mechanism §2(4))")
     if "drafter" not in m:
         return errs
     dr = m["drafter"]
@@ -491,10 +499,10 @@ def field_errors(m: dict) -> list[str]:
         errs.append("drafter must identify exactly one lead drafter")
     elif isinstance(dr, str) and ":" in dr:
         errs.append(f"drafter must be a model name without a prefix: {dr} (Mechanism §2(4))")
-    elif dr in ("claude", "codex", "claude-code", "gemini-cli"):
+    elif dr in _HARNESS_NAMES:
         errs.append(f"drafter must be a model name, not a harness name: {dr}")
-    elif not isinstance(dr, str) or not re.fullmatch(DRAFTER_RE, dr):
-        errs.append(f"Invalid drafter format: {dr!r} — use user, agent, or a model name of up to 40 "
+    elif not valid_credit(dr):
+        errs.append(f"Invalid drafter format: {dr!r} — use user, agent, unknown, or a model name of up to 40 "
                     "characters. A model name must start with a lowercase letter and contain only lowercase "
                     "letters, digits, `.`, and `-` (Mechanism §2(4))")
     return errs

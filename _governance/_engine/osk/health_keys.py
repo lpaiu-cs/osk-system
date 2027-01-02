@@ -53,7 +53,7 @@ _RULES = {
         "summary_blank": ('{}: summary 부재·공백 (내용을 한 줄로 축약해야 한다)',
                           '{}: summary is missing or blank — summarize the content in one line'),
         "author": ('{}: author는 user 또는 agent: {} (Mechanism §2 4항)',
-                   '{}: author must be user, agent, or unknown: {} (Mechanism §2(4))'),
+                   '{}: author must be user, agent, unknown, or a model name: {} (Mechanism §2(4))'),
         "drafter_count": ('{}: drafter는 대표 기초자 하나(단수)', '{}: drafter must identify exactly one lead drafter'),
         "duplicate_field": ('{}: frontmatter 중복 필드: {}', '{}: Duplicate field in frontmatter: {}'),
         "missing_field": ('{}: 필수 필드 누락: {}', '{}: Missing required field: {}'),
@@ -69,7 +69,7 @@ _RULES = {
                          '{}: drafter must be a model name, not a harness name: {}'),
         "self_reference": ('{}: {}가 자기 자신을 가리킨다', '{}: {} points to itself'),
         "drafter_format": ('{}: drafter 형식 위반: {} — 소문자로 시작하는 소문자·숫자·`.`·`-` 40자 이내의 모델명, 또는 user·agent (Mechanism §2 4항)',
-                           '{}: Invalid drafter format: {} — use user, agent, or a model name of up to 40 characters. A model name must start with a lowercase letter and contain only lowercase letters, digits, `.`, and `-` (Mechanism §2(4))'),
+                           '{}: Invalid drafter format: {} — use user, agent, unknown, or a model name of up to 40 characters. A model name must start with a lowercase letter and contain only lowercase letters, digits, `.`, and `-` (Mechanism §2(4))'),
         "no_header": ('{}: 파싱 실패 {}: frontmatter 없음: {}', '{}: parse failed — {}: Missing frontmatter: {}'),
         "unclosed_header": ('{}: 파싱 실패 {}: frontmatter 미종결: {}',
                             '{}: parse failed — {}: Unterminated frontmatter: {}'),
@@ -317,8 +317,13 @@ _RULES = {
 }
 
 
-# v6.3–v7.3.0 reports use this English form for the same rule.
-_PREVIOUS_NODE_MESSAGES = {"author": "{}: author must be user or agent: {} (Mechanism §2(4))"}
+# v6.3–v7.3.0 reports use these English forms for the same two rules.
+_PREVIOUS_NODE_MESSAGES = {
+    "author": "{}: author must be user or agent: {} (Mechanism §2(4))",
+    "drafter_format": "{}: Invalid drafter format: {} — use user, agent, or a model name of up to 40 "
+                      "characters. A model name must start with a lowercase letter and contain only lowercase "
+                      "letters, digits, `.`, and `-` (Mechanism §2(4))",
+}
 
 
 def _arguments(template: str, message: str) -> tuple | None:
