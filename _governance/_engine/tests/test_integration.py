@@ -224,7 +224,8 @@ class IntegrationTests(CopyCases, TurnCases, CitationCases, LandingCases, Review
         text = growth.prompt(VAULT, plan)
         self.assertEqual(text.count(review_feedback.instruction()), 1)
         self.assertEqual(text.count('"feedback_enabled":true'), 2)
-        self.assertLessEqual(len(text) - len(growth.prompt(VAULT, growth._ledger_plan(plan))), 590)
+        without_feedback = [{k: v for k, v in j.items() if k != "feedback_id"} for j in jobs]
+        self.assertLessEqual(len(text) - len(growth.prompt(VAULT, dict(plan, scope_jobs=without_feedback))), 590)
         self.assertNotIn(jobs[0]["feedback_id"], text)
         self.assertNotIn("feedback", json.dumps(growth._ledger_plan(plan)))
 

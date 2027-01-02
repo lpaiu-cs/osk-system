@@ -7,10 +7,14 @@ from math import fsum, sqrt
 from pathlib import Path
 from uuid import uuid4
 
-from . import core, graph, growth_ledger, nodefile, organization, person_review, placement
+from . import core, graph, growth_ledger, growth_ops, nodefile, organization, person_review, placement
 from .vault import Vault
 
 THRESHOLD = 7
+
+
+class StaleAssignment(ValueError):
+    """The assignment was valid when offered but is no longer current."""
 
 
 def today() -> date:
@@ -100,6 +104,7 @@ def record_write(vault: Vault, idx: graph.Index, path: Path, nid: str, *, create
         organization.save_state(vault, state)
     except (OSError, ValueError) as exc:
         # The node is already committed. Missing deltas can be seen on the next complete scan.
+        growth_ops.observe_locked(vault, [("activity", "organization", "save.activity_write_failed")])
         return {"activity_warning": str(exc)}
     return {}
 
@@ -164,6 +169,7 @@ def _observe(vault, idx, state):
     roots = _reconcile(state, idx, day.isoformat())
     if previous != state["last_node_locations"] or old_hubs != state["activity"].keys():
         organization.save_state(vault, state)
+    growth_ops.observe_locked(vault, [("activity", "organization", None)])
     return roots, day - timedelta(days=1)
 
 
@@ -351,9 +357,9 @@ def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[
         context = state.setdefault("meta_context", {})
         roots = _reconcile(state, graph.Index(vault), today().isoformat())
         if memos and any(roots.get(cid) != cid for cid in memos if cid is not None):
-            raise ValueError("Review is no longer in scope")
+            raise StaleAssignment("Review is no longer in scope")
         if set(decisions) & _queued(state):
-            raise ValueError("Cluster already queued")
+            raise StaleAssignment("Cluster already queued")
         days = state["activity"]
         for item in offered:
             cluster, hub = item["cluster_id"], item["hub_id"]
@@ -361,7 +367,7 @@ def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[
                 continue
             through = date.fromisoformat(item["through"])
             if roots.get(hub) != cluster or _total_score(days.get(hub, {}), through) < THRESHOLD:
-                raise ValueError("Hub selection is no longer current")
+                raise StaleAssignment("Hub selection is no longer current")
             context.setdefault("hubs", {})[hub] = {"through": item["through"]}
             if cluster in skip:
                 remaining = {d: n for d, n in days[hub].items() if d > item["through"]}
@@ -388,6 +394,6 @@ def release_locked(state: dict, idx: graph.Index, job: dict) -> dict:
     """Reconcile while still excluded. Caller persists the decision and removal together."""
     roots = _reconcile(state, idx, today().isoformat())
     if job not in state.get("review_queue", []) or roots.get(job["cluster_id"]) != job["cluster_id"]:
-        raise ValueError("Organization assignment is no longer active")
+        raise StaleAssignment("Organization assignment is no longer active")
     state["review_queue"].remove(job)
     return roots

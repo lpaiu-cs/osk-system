@@ -8,7 +8,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from . import conversation_capture, daemon_control, env_boot, growth_ledger, placement, sync_status, transcripts
+from . import conversation_capture, daemon_control, env_boot, growth_ledger, growth_ops, placement, sync_status, transcripts
 from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
@@ -169,6 +169,15 @@ def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: 
     flag("Missing vault environment", int(env["state"] == "missing_venv"), "urgent")
     flag("Missing dependencies", len(env.get("missing", [])), "urgent")
     apps = out["growth"].get("apps", {})
+    try:
+        problems = growth_ops.status(vault)
+        flag("Review sign-in required", sum(i["affected"] for i in problems if i["code"] == growth_ops.SIGN_IN), "urgent")
+        # One failure can pass on its own.
+        out["run_problems"] = sorted({i["code"] for i in problems
+                                      if i["count"] > i["affected"] and i["code"] != growth_ops.SIGN_IN})
+        flag("Recurring scheduled run problems", len(out["run_problems"]))
+    except _FAILED:
+        flag("Could not check scheduled run problems", 1)
     flag("Blocked capture", sum(a["blocked"] for a in apps.values()), "urgent")
     flag("Repeated review failures", sum(a["repeated_failures"] for a in apps.values()))
     # A missing log alone is normal on a second device. Only surface it with

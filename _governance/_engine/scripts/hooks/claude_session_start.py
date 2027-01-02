@@ -1125,7 +1125,7 @@ def main() -> None:
             _scripted_start(env, host)
             return
         vault = open_vault()
-        from osk import core, graph, harness, write, rechecks, conversation_capture, hub_activity
+        from osk import core, graph, harness, write, rechecks, conversation_capture, hub_activity, growth_ops
         from osk.harness import activation
         key = hook_key(vault, env)
         host = note_run(vault, "start", env, key)
@@ -1136,12 +1136,19 @@ def main() -> None:
         if host and sid:
             snapshot = activation.registration(vault, host.name, env.get("source"))
             activation.entered(vault, host.name, sid, key, started_at, snapshot)
+        baseline = "plan.inventory_failed"
         try:
             with core.mutation_lock(vault):
                 idx = graph.Index(vault)
+                baseline = "plan.recheck_baseline_failed"
                 rechecks.ensure_baseline(vault, idx, carry=True)
+                baseline = "plan.activity_baseline_failed"
                 hub_activity.initialize_locked(vault, idx)
+                growth_ops.observe_locked(vault, [("baseline", "startup", None),
+                                                  ("recheck_baseline", "recheck", None)])
         except Exception:
+            key = "recheck_baseline" if baseline == "plan.recheck_baseline_failed" else "baseline"
+            growth_ops.observe(vault, [(key, "startup", baseline)])
             idx = None
         found = capture_blocks(vault, env, key, startup=True)
         if found is None:

@@ -360,6 +360,9 @@ class ForkIssue(ValueError):
         self.issue = issue
 
 
+SIGN_IN_ISSUES = ("login", "check")   # signed out, or signed in without the subscription
+
+
 def subscription_issue(harness: str, result: subprocess.CompletedProcess) -> str | None:
     """Only an explicit signed-out status warrants asking the user to sign in."""
     if harness == 'codex':
