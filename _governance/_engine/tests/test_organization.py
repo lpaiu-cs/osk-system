@@ -1612,6 +1612,289 @@ class MultiDeviceTests(OrganizationCase):
         """)
 
 
+
+OVERVIEW = """
+from osk import growth, growth_status, hub_review
+from unittest.mock import patch
+
+def cluster(name):
+    path = VAULT.root / VAULT.domain / name
+    cid = external(path/(name+'.md'))
+    external(path/(name+' note.md'))
+    wire(name,name+' note')
+    external(path/(name+' index.md'))
+    wire(name,name+' index')
+    return cid
+
+def changes(*ids,kind='split',**extra):
+    s=state()
+    for cid in ids:
+        s.setdefault('structure_history',[]).append(dict(kind=kind,hub_id=cid,cluster_id=cid,
+                id=str(len(s['structure_history'])),at=core.now_kst(),results=[],**extra))
+    organization.save_state(VAULT,s)
+
+def offer():
+    return activity.meta_input(VAULT)
+
+def answer(data,enqueue=(),skip=(),**extras):
+    reply=dict(enqueue=list(enqueue),skip=list(skip),common=data['common'],notebooks=data['notebooks'])
+    if 'overview' in data:
+        reply['overview_report']='Verified context. No further work needed.'
+    hub_review.apply_selection(VAULT,data,{**reply,**extras})
+
+def known():
+    ids=[cluster(name) for name in ('Science','Music','History')]
+    activity.install(VAULT,first=True)
+    changes(*ids,kind='keep')
+    return ids
+"""
+
+
+class OverviewTests(OrganizationCase):
+    def case(self, code):
+        super().case(ACTIVITY + OVERVIEW + textwrap.dedent(code))
+
+    def test_overview_assignments_cannot_trigger_another_overview(self):
+        self.case("""
+            ids=known()
+            changes(*ids)
+            data=offer()
+            assert not data['candidates'] and 'overview' in data
+            answer(data,ids)
+            jobs=state()['review_queue']
+            assert len(jobs)==3 and all(j['from_overview'] for j in jobs)
+            for job in jobs:
+                hub_review.postpone(VAULT,job,track=False)
+                view=hub_review.brief(VAULT,job)
+                item=view['tree'][0]['items'][0]
+                branch=dict(title='Sub '+item['title'],summary='Topic',reason='Navigation',moved_ids=[item['id']])
+                proposal=dict(kind='split',hub_id=job['cluster_id'],reason='Two uses',results=[branch])
+                pending=hub_review.submit(VAULT,job,view,dict(change=proposal),model='fixture')
+                assert 'from_overview' not in str(pending)
+                hub_review.submit(VAULT,job,pending,dict(confirm=pending['pending']['id'],assessment='Verified',
+                    keep=[dict(hub_id=job['cluster_id'],reason='Good now')]),model='fixture')
+            led=state()['structure_history']
+            moves=[e for e in led if e.get('from_overview')]
+            assert [e['cluster_id'] for e in moves]==ids and all(e['kind']=='split' for e in moves)
+            assert not state()['review_queue']
+            with patch.object(core,'now_iso',return_value='2099-01-01T00:00:00+09:00'):
+                assert not offer()
+                changes(*ids[:2])
+                assert not offer()
+                changes(ids[-1])
+                assert 'overview' in offer()
+        """)
+
+    def test_mixed_run_separates_the_extra_assignment_and_does_not_taint_future_work(self):
+        self.case("""
+            ids=known()
+            node('Recent')
+            day(8)
+            changes(*ids)
+            data=offer()
+            assert 'overview' in data and [r['cluster_id'] for r in data['candidates']]==[root]
+            rejected(lambda:answer(data,enqueue=[ids[0]],from_overview=False))
+            answer(data,[root,ids[0]])
+            ordinary,extra=state()['review_queue']
+            assert 'from_overview' not in ordinary and extra['from_overview']
+            for job in (ordinary,extra):
+                view=hub_review.brief(VAULT,job)
+                assert 'from_overview' not in str(view)
+                hub_review.submit(VAULT,job,view,dict(keep=[dict(hub_id=job['cluster_id'],reason='OK')]),model='fixture')
+            external(VAULT.root/VAULT.domain/'Science'/'Novel.md')
+            observe()
+            day(15)
+            answer(offer(),[ids[0]])
+            later,=state()['review_queue']
+            assert set(later)=={'cluster_id','key'} and later['cluster_id']==extra['cluster_id']
+            assert later['key']!=extra['key']
+        """)
+
+    def test_count_distinct_changed_clusters_and_wait_seven_full_days_after_success(self):
+        self.case("""
+            a,b,c=known()
+            assert not offer()
+            changes(a,a,a)
+            changes(b,kind='merge')
+            changes(c,from_overview=True)
+            assert not offer()
+            changes(c,kind='reassign')
+            with patch.object(core,'now_iso',return_value='2026-09-08T10:00:00+09:00'):
+                answer(offer())
+            changes(a,b,c)
+            day(15)
+            with patch.object(core,'now_iso',return_value='2026-09-15T09:59:59+09:00'):
+                assert not offer()
+            with patch.object(core,'now_iso',return_value='2026-09-15T10:00:00+09:00'):
+                latest=offer()
+                assert 'Verified context' in str(latest['overview'])
+                answer(latest)
+            with patch.object(core,'now_iso',return_value='2027-01-01T10:00:00+09:00'):
+                assert not offer()
+        """)
+
+    def test_missing_or_failed_report_never_consumes_changes_or_memos(self):
+        self.case("""
+            ids=known()
+            changes(*ids)
+            data=offer()
+            before=state()
+            rejected(lambda:hub_review.apply_selection(VAULT,data,dict(enqueue=ids,skip=[])))
+            rejected(lambda:answer(data,ids,overview_report=' '))
+            with patch.object(organization,'save_state',side_effect=OSError('full')):
+                try: answer(data,ids,common='do not persist')
+                except OSError: pass
+                else: raise AssertionError('write succeeded')
+            assert state()==before and offer()==data
+            answer(data)
+            rejected(lambda:answer(data,ids))
+            summary=growth_status.report(VAULT)['organization']['overview']
+            assert set(summary)=={'at','report'} and 'Verified context' in summary['report']
+            assert not state()['review_queue']
+        """)
+
+    def test_initial_inspection_selects_one_at_a_time_ignoring_reviewed_and_active_clusters(self):
+        self.case("""
+            old=cluster('Old')
+            other=cluster('Other')
+            child=home/'Child'
+            hid=external(child/'Child.md')
+            external(child/'Legacy.md')
+            activity.install(VAULT,first=True)
+            changes(old,kind='keep')
+            data=offer()
+            row,=data['candidates']
+            assert row['initial'] and row['cluster_id'] in {root,other}
+            answer(data)
+            assert offer()['candidates']==[row]
+            answer(offer(),skip=[row['cluster_id']])
+            rejected(lambda:answer(data,enqueue=[row['cluster_id']]))
+            day(2)
+            next_row,=offer()['candidates']
+            assert {row['cluster_id'],next_row['cluster_id']}=={root,other}
+            assert 'Legacy' in str((row,next_row)) and 'Other note' in str((row,next_row))
+            answer(offer(),skip=[next_row['cluster_id']])
+            day(3)
+            assert not offer()
+            external(child/'New.md')
+            observe()
+            day(10)
+            fresh=offer()
+            assert [c['hub_id'] for c in fresh['candidates']]==[hid]
+            answer(fresh,skip=[root])
+            day(11)
+            assert not offer()
+        """)
+
+    def test_ordinary_and_initial_candidates_share_one_call_and_only_overview_extras_are_excluded(self):
+        self.case("""
+            ids=known()
+            # One quiet cluster lost its first chance, one is accumulating activity.
+            s=state()
+            del s['structure_history'][0]
+            organization.save_state(VAULT,s)
+            node('News')
+            day(8)
+            external(VAULT.root/VAULT.domain/'Music'/'New piece.md')
+            changes(*ids)
+            data=offer()
+            assert {c['cluster_id'] for c in data['candidates']}=={root,ids[0]}
+            assert 'overview' in data
+            rejected(lambda:answer(data,skip=[ids[2]]))
+            answer(data,enqueue=[ids[0],ids[2]],skip=[root])
+            first,extra=state()['review_queue']
+            assert not first.get('from_overview') and extra['from_overview']
+            assert not totals() and totals(ids[1]) and not offer()
+        """)
+
+    def test_daily_overview_keeps_origin_and_report_out_of_worker_and_ledger(self):
+        self.case("""
+            from osk import growth_ledger
+            ids=known()
+            node('Activity')
+            changes(*ids)
+            day(8)
+            calls=[]
+            def worker(vault,cmd,text,env,cwd,left,directory):
+                data=json.loads(text.splitlines()[-1])
+                assert 'from_overview' not in text and 'history_size' not in text
+                role=env[hub_review.ENV]
+                calls.append(role)
+                if role=='meta':
+                    assert data['overview']['hubs'][root]['created']==1
+                    assert [c['cluster_id'] for c in data['candidates']]==[root]
+                    reply={'osk_meta':dict(overview_report='PRIVATE REPORT',enqueue=[ids[0]],skip=[root])}
+                else:
+                    assert 'PRIVATE REPORT' not in text and 'overview' not in data
+                    reply={'osk_organization':dict(keep=[dict(hub_id=ids[0],reason='Current layout works')])}
+                (directory/'stdout.txt').write_text(json.dumps(reply))
+                return None,0,None
+            with patch.object(growth,'_launch',worker):
+                for expected in ('meta','organization'):
+                    result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                      daily={'day':activity.today().isoformat(),'kind':'light'},capture=False)
+                    assert result['ok'] and result['review_role']==expected,result
+            assert len(calls)==2 and not totals() and not state()['review_queue']
+            ledger=str(growth_ledger.ledger_records(VAULT))
+            assert 'PRIVATE REPORT' not in ledger and 'from_overview' not in ledger
+        """)
+
+    def test_overview_visibility_notebooks_pause_and_no_trigger_in_prompt(self):
+        self.case("""
+            ids=known()
+            private=VAULT.root/VAULT.person/'User Profile'
+            pid=external(private/'User Profile.md')
+            law=private/'User Profile-law.md'
+            external(law)
+            header=law.read_text(encoding='utf8').split('# User Profile-law')[0]
+            law.write_text(header+'Active · Profile review'+chr(10),encoding='utf8')
+            external(private/'About Me.md')
+            external(private/'Permitted observation.md')
+            p=private/'Permitted observation.md'
+            p.write_text(p.read_text(encoding='utf8')+'PRIVATE BODY',encoding='utf8')
+            activity._replace_memo(activity._memo_path(VAULT,ids[1]),'Repeated edits did not help.')
+            changes(*ids,reason='PRIVATE HISTORY')
+            data=offer()
+            text=hub_review.prompt(data,meta=True)
+            assert 'Repeated edits did not help.' in text and 'Permitted observation' in text
+            assert data['overview']['hubs'][pid]['notes'][0][1]==contract.parse(p).meta['summary']
+            assert not any(t in text for t in ('About Me','Profile-law','PRIVATE BODY','PRIVATE HISTORY',
+                       'from_overview','history_size','168 hours','threshold','three clusters','7 days'))
+            law.write_text(header+'Stopped'+chr(10),encoding='utf8')
+            rejected(lambda:answer(data,[pid]))
+            revised=offer()
+            assert pid not in revised['overview']['hubs']
+            answer(revised)
+        """)
+
+    def test_a_confirmed_normal_split_counts_once_even_when_proposed_before_an_overview(self):
+        self.case("""
+            ids=known()
+            item=node('News')
+            node('Other topic')
+            day(8)
+            answer(offer(),enqueue=[root])
+            job,=state()['review_queue']
+            view=hub_review.brief(VAULT,job)
+            proposal=dict(kind='split',hub_id=root,reason='One topic',results=[dict(
+                title='Press',summary='Reports',reason='Common source',moved_ids=[item['id']])])
+            pending=hub_review.submit(VAULT,job,view,dict(change=proposal),model='fixture')
+            changes(*ids[:2])
+            assert not offer()
+            changes(ids[2])
+            answer(offer())
+            done=dict(confirm=pending['pending']['id'],assessment='Works',keep=[dict(hub_id=root,reason='OK')])
+            hub_review.submit(VAULT,job,pending,done,model='fixture')
+            event=state()['structure_history'][-2]
+            assert event['cluster_id']==root and not event.get('from_overview')
+            assert core.sha256_file(graph.Index(VAULT).by_id[item['id']][0])==item['new_hash']
+            assert contract.parse(home/'W1.md').wikilinks().count('Press')==1
+            changes(*ids[:2])
+            with patch.object(core,'now_iso',return_value='2099-01-01T00:00:00+09:00'):
+                assert 'overview' in offer()
+        """)
+
+
 class HubActivityTests(OrganizationCase):
     def case(self, code, *, installed=True):
         setup = "activity.install(VAULT, first=True)\n" if installed else ""
@@ -2003,7 +2286,7 @@ class HubActivityTests(OrganizationCase):
             assert not totals() and not activity.meta_input(VAULT)
             mem = VAULT.root/'.osk'/'meta'
             common = mem/'.metacontext.md'
-            note = mem/(root+'.md')
+            note = mem/('.'+root+'.md')
             assert common.read_text(encoding='utf8') == decision['common']
             assert note.read_text(encoding='utf8') == decision['notebooks'][root]
             external(folder/'more.md')
@@ -2023,9 +2306,31 @@ class HubActivityTests(OrganizationCase):
             assert current['candidates']==later['candidates']
             hub_review.apply_selection(VAULT,current,dict(enqueue=[],skip=[]))
             assert not common.exists() and not note.exists()
-            assert (mem/(other+'.md')).read_text(encoding='utf8')=='PRIVATE_OTHER'
+            assert (mem/('.'+other+'.md')).read_text(encoding='utf8')=='PRIVATE_OTHER'
             cleared=activity.meta_input(VAULT)
             assert cleared['common']=='' and cleared['notebooks']=={root:''}
+        """)
+
+    def test_legacy_hub_memo_becomes_a_dot_file_before_read_and_stays_erased_when_omitted(self):
+        self.case("""
+            from osk import hub_review
+            observe()
+            node('New')
+            day(8)
+            mem=VAULT.root/'.osk'/'meta'
+            mem.mkdir(parents=True,exist_ok=True)
+            old=mem/(root+'.md')
+            current=mem/('.'+root+'.md')
+            original='Past review'.encode()+bytes([13,10])
+            old.write_bytes(original)
+            other=mem/'unrelated.md'
+            other.write_text('Unrelated',encoding='utf8')
+            data=activity.meta_input(VAULT)
+            assert 'Past review' in data['notebooks'][root] and not old.exists()
+            assert current.read_bytes()==original and other.is_file()
+            assert not placement.is_node_home(placement.space_of(VAULT,current))
+            hub_review.apply_selection(VAULT,data,dict(enqueue=[],skip=[]))
+            assert not current.exists() and activity.meta_input(VAULT)['notebooks']=={root:''}
         """)
 
     def test_meta_state_write_failure_restores_replaced_and_omitted_memos(self):
@@ -2093,7 +2398,7 @@ class HubActivityTests(OrganizationCase):
             assert job['cluster_id']==root and not totals()
             mem=VAULT.root/'.osk'/'meta'
             assert (mem/'.metacontext.md').read_text(encoding='utf8')=='short general'
-            assert (mem/(root+'.md')).read_text(encoding='utf8')=='short trend'
+            assert (mem/('.'+root+'.md')).read_text(encoding='utf8')=='short trend'
             ledger=str(growth_ledger.ledger_records(VAULT))
             assert all(x not in ledger for x in ('private original','short trend','가'*8,'나'*8))
         """)
@@ -2448,7 +2753,7 @@ class HubChangeTests(OrganizationCase):
         """)
 
     def _finished_review(self, code):
-        """Tracked on the first day, completed on the next. The last run is reported the day after."""
+        """A completed review waits for an independent reason to select work."""
         self.case("""
             from osk import growth_ledger
             def idle(n):
@@ -2456,6 +2761,15 @@ class HubChangeTests(OrganizationCase):
                 with (patch.object(graph,'Index',side_effect=AssertionError('idle inventory')),
                       patch.object(growth_ledger,'ledger_records',side_effect=AssertionError('idle ledger scan'))):
                     assert not activity.meta_input(VAULT)
+            def more_work():
+                other=VAULT.root/VAULT.domain/'Other'
+                cid=external(other/'Other.md')
+                external(other/'New topic.md')
+                observe()
+                day(18)
+                data=activity.meta_input(VAULT)
+                assert [row['cluster_id'] for row in data['candidates']]==[cid]
+                return data
             def tracked():
                 return list(state()['meta_context']['reviews'])
             def later(vault,cmd,text,env,cwd,seconds,directory):
@@ -2468,18 +2782,17 @@ class HubChangeTests(OrganizationCase):
         self._finished_review("""
             assert run_daily(9,finish_daily)['ok']
             assert not activity.meta_input(VAULT) and tracked()==[root]
-            day(10)
-            report,=activity.meta_input(VAULT)['review_runs']
+            idle(10)
+            report,=more_work()['review_runs']
             assert report['runs'][-1]['complete'] and tracked()==[root]
         """)
 
     def test_vanished_cluster_leaves_no_idle_scans(self):
         self._finished_review("""
             assert run_daily(9,finish_daily)['ok']
-            home.rename(VAULT.root/'removed')
-            day(10)
-            assert not activity.meta_input(VAULT) and not tracked()
-            idle(11)
+            home=home.rename(VAULT.root/'removed')
+            idle(10)
+            assert 'review_runs' not in more_work() and not tracked()
         """)
 
     def test_unrecorded_completion_leaves_no_idle_scans(self):
@@ -2493,12 +2806,11 @@ class HubChangeTests(OrganizationCase):
                 except PermissionError: pass
                 else: raise AssertionError('did not lose the record')
             assert not state()['review_queue'] and tracked()==[root]
-            day(10)
-            assert not activity.meta_input(VAULT) and not tracked()
-            idle(11)
+            idle(10)
+            assert 'review_runs' not in more_work() and not tracked()
         """)
 
-    def test_no_standalone_meta_until_completion_then_use_observation_on_reselection(self):
+    def test_no_standalone_meta_on_completion_then_use_observation_on_reselection(self):
         self.case("""
             from osk import growth_ledger
             def run(n, *workers):
@@ -2536,8 +2848,11 @@ class HubChangeTests(OrganizationCase):
             assert run(10,change)['ok'] and not state()['review_queue']
             assert not activity.meta_input(VAULT)  # today's final run is not visible yet
             day(11)
+            assert not activity.meta_input(VAULT)
+            node('Fresh')
+            day(18)
             offer=activity.meta_input(VAULT)
-            assert offer['candidates']==[]
+            assert [c['cluster_id'] for c in offer['candidates']]==[root]
             report,=offer['review_runs']
             assert report['cluster_id']==root and len(report['runs'])==2
             assert report['runs'][-1]['complete'] and report['totals']['moved']==4
@@ -2546,23 +2861,23 @@ class HubChangeTests(OrganizationCase):
             assert (one['calls'],one['split'],one['moved'],one['single_reassign'])==(3,1,2,0)
             assert (two['calls'],two['reassign'],two['moved'],two['single_reassign'])==(2,1,1,1)
             assert one['reads']==two['reads']==1 and one['timeout'] and two['pending']
-            assert all(x not in str(offer) for x in (job['key'],'Build','PRIVATE_ASSESS',a,b,c,d))
+            assert all(x not in str(report) for x in (job['key'],'Build','PRIVATE_ASSESS',a,b,c,d))
             before=state()
-            for bad in ({'skip':[root]},{'enqueue':[root]},{'notebooks':{a:'irrelevant'}}):
+            for bad in ({'skip':[a]},{'enqueue':[root,root]},{'notebooks':{a:'irrelevant'}}):
                 rejected(lambda: hub_review.apply_selection(VAULT,offer,{'enqueue':[],'skip':[],**bad}))
             assert state()==before
             def assess(vault,cmd,text,env,cwd,seconds,directory):
                 assert env[hub_review.ENV]=='meta' and 'over-review' in text
                 assert json.loads(text.splitlines()[-1])==offer
-                (directory/'stdout.txt').write_text(json.dumps({'osk_meta':{'enqueue':[],'skip':[],
+                (directory/'stdout.txt').write_text(json.dumps({'osk_meta':{'enqueue':[],'skip':[root],
                       'common':'shared lesson','notebooks':{root:'PRIVATE_META'}}}))
                 return None,0,None
-            assert run(11,assess)['review_role']=='meta'
+            assert run(18,assess)['review_role']=='meta'
             assert not state()['review_queue'] and not totals() and not activity.meta_input(VAULT)
             ledger=str(growth_ledger.ledger_records(VAULT))
             assert all(x not in ledger for x in ('PRIVATE_META','PRIVATE_ASSESS','PRIVATE_READ','Build'))
-            node('Fresh')
-            day(19)
+            node('More news')
+            day(25)
             later=activity.meta_input(VAULT)
             assert 'review_runs' not in later and later['notebooks']=={root:'PRIVATE_META'}
             assert later['common']=='shared lesson'
@@ -2572,7 +2887,7 @@ class HubChangeTests(OrganizationCase):
                                                        notebooks=later['notebooks']))
             assert not totals() and not state()['review_queue']
             node('DifferentTopic')
-            day(26)
+            activity.today=lambda: date(2026,10,2)
             fresh=activity.meta_input(VAULT)
             assert fresh['notebooks']=={root:'PRIVATE_META'}
             hub_review.apply_selection(VAULT,fresh,dict(enqueue=[root],skip=[],notebooks=fresh['notebooks']))
@@ -2580,7 +2895,7 @@ class HubChangeTests(OrganizationCase):
             assert new['key']!=job['key'] and not activity.meta_input(VAULT)
             assert 'PRIVATE_META' not in str(hub_review.brief(VAULT,new))
             hub_review.postpone(VAULT,new,track=True)
-            assert (VAULT.root/'.osk'/'meta'/(root+'.md')).read_text(encoding='utf8')=='PRIVATE_META'
+            assert (VAULT.root/'.osk'/'meta'/('.'+root+'.md')).read_text(encoding='utf8')=='PRIVATE_META'
             assert not (VAULT.root/'.osk'/'meta'/'.metacontext.md').exists()
         """)
 
@@ -2606,7 +2921,8 @@ class HubChangeTests(OrganizationCase):
             mem=VAULT.root/'.osk'/'meta'
             mem.mkdir(parents=True,exist_ok=True)
             (mem/'.metacontext.md').write_text('general lesson',encoding='utf8')
-            (mem/(root+'.md')).write_text('ongoing pattern',encoding='utf8')
+            (mem/('.'+root+'.md')).write_text('ongoing pattern',encoding='utf8')
+            node('New evidence')
             with (patch.object(activity,'today',return_value=first+timedelta(days=90)),
                   patch.object(growth_ledger,'ledger_records',return_value=rows)):
                 offer=activity.meta_input(VAULT)
@@ -2618,12 +2934,12 @@ class HubChangeTests(OrganizationCase):
                 assert totals['repeated_route']==90 and totals['initial_members']==20
                 text=hub_review.prompt(offer,meta=True)
                 assert offer['common']=='general lesson' and offer['notebooks']=={root:'ongoing pattern'}
-                assert 'recent topics' not in text and text.count('ongoing pattern')==1
+                assert 'recent topics' in text and text.count('ongoing pattern')==1
                 assert json.loads(text.splitlines()[-1])['review_runs']==[report]
-                hub_review.apply_selection(VAULT,offer,dict(enqueue=[],skip=[],common=offer['common']))
+                hub_review.apply_selection(VAULT,offer,dict(enqueue=[],skip=[root],common=offer['common']))
                 assert not activity.meta_input(VAULT)
             assert (mem/'.metacontext.md').read_text(encoding='utf8')=='general lesson' and len(rows)==180
-            assert not (mem/(root+'.md')).exists()
+            assert not (mem/('.'+root+'.md')).exists()
         """)
 
     def test_meta_effort_uses_confirmed_moves_and_counts_only_repeated_single_routes(self):
@@ -2673,7 +2989,7 @@ class HubChangeTests(OrganizationCase):
             old,new=state()['review_queue']
             assert old==job and new['cluster_id']==other and not activity.meta_input(VAULT)
             assert 'no confirmed changes' not in str(hub_review.brief(VAULT,new))+str(brief())
-            # Later, completing one assignment must not pull in the other unfinished one.
+            # A completion waits for selection. The next call sees both assignments.
             for n in (16,17):
                 day(n)
                 for j in (old,new):
@@ -2685,12 +3001,17 @@ class HubChangeTests(OrganizationCase):
                                       daily={'day':activity.today().isoformat(),'kind':'light'})
                     assert (result['progress']['made'] or result['progress']['none'])==[j['key']]
             day(18)
+            assert not activity.meta_input(VAULT)
+            external(domain/'New topic.md')
+            observe()
+            day(25)
             final=activity.meta_input(VAULT)
-            assert not final['candidates'] and [r['cluster_id'] for r in final['review_runs']]==[other]
-            assert final['notebooks']=={other:'other topic'}
-            hub_review.apply_selection(VAULT,final,dict(enqueue=[],skip=[]))
+            assert [r['cluster_id'] for r in final['candidates']]==[other]
+            assert {r['cluster_id'] for r in final['review_runs']}=={root,other}
+            assert final['notebooks']=={root:'no confirmed changes',other:'other topic'}
+            hub_review.apply_selection(VAULT,final,dict(enqueue=[],skip=[other],notebooks=final['notebooks']))
             assert state()['review_queue']==[old] and not activity.meta_input(VAULT)
-            assert (VAULT.root/'.osk'/'meta'/(root+'.md')).read_text(encoding='utf8')=='no confirmed changes'
+            assert (VAULT.root/'.osk'/'meta'/('.'+root+'.md')).read_text(encoding='utf8')=='no confirmed changes'
         """)
 
     def test_confirming_a_branch_does_not_finish_the_cluster(self):
