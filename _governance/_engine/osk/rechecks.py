@@ -495,7 +495,7 @@ class _Fix:
 
 class _Agreed(NamedTuple):
     """쌍이 마지막으로 맞았던 때 — 근거의 어느 상태들과 맞았고(`states`), 그때까지 어떤 기록이 있었나(`seen`)."""
-    states: list[str]
+    states: set[str]
     seen: _Seen
 
 
@@ -507,28 +507,29 @@ class _History:
         self._rows = sorted(records, key=lambda r: rid_key(r["rid"]))
         self._seen: list[_Seen] = []
         self._checks: dict[tuple, list[int]] = {}       # 쌍 → 점검한 기록의 자리
-        self._stood: dict[tuple, _Seen] = {}            # (노드, 상태) → 노드가 그 상태일 때까지의 기록들
-        self._judged: dict[tuple, list] = {}            # (대상, 상태) → 논지가 그대로라고 판정한 [(바뀐 상태, 기록의 자리, 갈렸는가)]
+        self._stood: dict[tuple, list[int]] = {}        # (노드, 상태) → 노드가 그 상태였던 기록의 자리
+        self._judged: dict[tuple, list[tuple[str, int]]] = {}  # (대상, 상태) → (새 상태, 판정의 자리)
         self._cited: dict[str, set[str]] = {}
         self._place: dict[str, int] = {}
         self._bits: dict[str, int] = {}
         par, place = effective_parents(self._rows), self._place
-        same = _respelled(self._rows)
-        step = lambda target, *states: tuple(same.get((target, st), (target, st)) for st in states)
-        changed = {step(*s) for r in self._rows if r.get("result") == "changed" for s in _claim_steps(r)}
+        for at, r in enumerate(self._rows):
+            for key, start, to in _claim_steps(r):
+                self._judged.setdefault((key, start), []).append((to, at))
+                # 표기만 바뀐 두 상태는 어느 쪽에서 내린 판정이든 견준다.
+                if r.get("result") == "unchanged" and r.get("reason") in _CARRIED:
+                    self._judged.setdefault((key, to), []).append((start, at))
         for at, r in enumerate(self._rows):
             self._seen.append(_Seen.union((place[p], self._seen[place[p]]) for p in par.get(r["rid"], ())))
             place[r["rid"]] = at
             if r.get("kind") == "complete":
                 self._check(at, r)
-            for target, start, to in _claim_steps(r) if r.get("result") == "unchanged" else ():
-                self._judged.setdefault((target, start), []).append((to, at, step(target, start, to) in changed))
 
     def _check(self, at: int, r: dict) -> None:
         nid, key, ns, ts, why = (r.get(f) for f in ("node", "target", "node_state", "target_state", "reason"))
         if not all(isinstance(v, str) for v in (nid, key, ns, ts)):
             return
-        self._stood[(nid, ns)] = _Seen.union([(at, self._seen[at]), (-1, self._stood.get((nid, ns), _Seen()))])
+        self._stood.setdefault((nid, ns), []).append(at)
         # 이어 적은 행이 점검을 뜻하지 않는 때가 둘 있다. v7.0까지는 이름을 바꿀 때 열린 쌍도 `updated`로 이어 적었다.
         # 논지 판정으로 닫혀 있던 쌍은, 뒤에 그 판정이 갈렸으면 이어 적을 때 맞아 있던 것이 아니다.
         if why in _CARRIED and (r.get("result") == "updated" or self._disputed(key, ts, at)):
@@ -553,24 +554,49 @@ class _History:
             last = self._last([at for at in checks if self._rows[at]["node_state"] == ns]) or last
         if not last:
             return None
-        states, seen = [self._rows[at]["target_state"] for at in last], _Seen.union((at, self._seen[at]) for at in last)
+        states, seen = set(), set(last)
+        for at in last:
+            matched, judged = self._matched(key, self._rows[at]["target_state"], visible)
+            states.update(matched)
+            seen.update(judged)
         for st in states:
-            # 기기마다 판정이 갈리면 바뀐 것으로 본다
-            judged = [(to, at) for to, at, disputed in self._judged.get((key, st), ()) if not disputed]
-            seen = _Seen.union([(-1, seen), (-1, self._stood.get((key, st), _Seen())),
-                                *((at, self._seen[at]) for _, at in judged)])
-            states += [to for to, _ in judged if to not in states]
-        return _Agreed(states, seen)
+            seen.update(by for by in self._stood.get((key, st), ()) if visible is None or by in visible)
+        return _Agreed(states, _Seen.union((at, self._seen[at]) for at in seen))
+
+    def _matched(self, key: str, start: str, visible: _Seen | None) -> tuple[set[str], set[int]]:
+        """점검 뒤 불변으로 확인된 근거 상태와 판정의 자리. 그때 보였던 판정만 잇는다."""
+        judged = []
+
+        def follow(starts):
+            """불변 판정으로 이은 상태와, 거기서 논지가 바뀌었다고 판정한 도착점들."""
+            reached, todo, changed = set(starts), list(starts), set()
+            while todo:
+                old = todo.pop()
+                for new, at in self._judged.get((key, old), ()):
+                    if visible is not None and at not in visible:
+                        continue
+                    result = self._rows[at].get("result")
+                    if result == "changed":
+                        changed.add(new)
+                    elif result == "unchanged":
+                        judged.append((old, new, at))
+                        if new not in reached:
+                            reached.add(new)
+                            todo.append(new)
+            return reached, changed
+
+        # A0→A2가 changed이면 A0→A1→A2의 불변 판정으로 A2의 수정을 덮지 않는다.
+        # A1→A2→A1의 왕복은 재검토를 다시 열어도, 앞서 A1에서 끝난 연쇄를 되살리지는 않는다.
+        reached, changed = follow({start})
+        disputed, _ = follow(changed)
+        matched = (reached - disputed) | {start}
+        return matched, {at for old, new, at in judged if old in matched and new in matched}
 
     def _disputed(self, key: str, st: str, at: int) -> bool:
-        """근거의 그 상태에서 이어지는, `at`의 기록이 알던 판정 가운데 다른 기기의 `changed`와 갈린 것이 있는가."""
-        states = [st]
-        for start in states:
-            known = [(to, disputed) for to, by, disputed in self._judged.get((key, start), ()) if by in self._seen[at]]
-            if any(disputed for _, disputed in known):
-                return True
-            states += [to for to, _ in known if to not in states]
-        return False
+        """이어 적을 때 불변으로 봤던 상태 중 동기화 뒤 판정이 갈린 것이 있는가."""
+        known, _ = self._matched(key, st, self._seen[at])
+        now, _ = self._matched(key, st, None)
+        return not known <= now
 
     def _last(self, ats: list[int]) -> list[int]:
         """서로를 모르는 마지막 기록들 — 한 기기의 대장이면 하나다."""
@@ -614,21 +640,6 @@ def _claim_steps(r: dict) -> list[tuple]:
     if r.get("kind") != "claim" or not isinstance(starts, list) or not all(isinstance(v, str) for v in (target, to, *starts)):
         return []
     return [(target, start, to) for start in starts]
-
-
-def _respelled(records: list[dict]) -> dict[tuple, tuple]:
-    """이름 바꾸기 등으로 표기만 바뀐 상태들을 하나로 본다 — `{(대상, 상태): 그 대표}`. 완료 판정은 지금 상태만 물으므로 이어
-    적은 행을 한쪽으로 따라가면 되지만, 이력은 이름을 바꾸기 전에 한 판정과 바꾼 뒤에 한 판정도 견주어야 한다."""
-    links: dict[tuple, set[tuple]] = {}
-    for r in records:
-        for target, old, new in _claim_steps(r) if r.get("reason") in _CARRIED else ():
-            links.setdefault((target, old), set()).add((target, new))
-            links.setdefault((target, new), set()).add((target, old))
-    same: dict[tuple, tuple] = {}
-    for st in links:
-        if st not in same:
-            same.update(dict.fromkeys(_bfs({st}, links), st))
-    return same
 
 
 def _behind(fixes, follow, stop: str | None = None) -> dict[_Fix, list[_Fix]]:
