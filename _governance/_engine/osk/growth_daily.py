@@ -501,6 +501,11 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
         if stop:
             break
         who, limits, skipped = _choose(vault, by, off)
+        if skipped.get("codex") == "subscription_required":
+            off["codex"] = "subscription_required"
+            if who is None:
+                errors.append({"provider": "codex", "state": "unavailable",
+                               "error": "ChatGPT subscription login is required. Run codex login."})
         if who is None:
             # 소진·한도 거절은 대기다(#173). 사용률 0.9에서 쉬는 것도 실패가 아니다.
             stop = ("limited" if {"exhausted", "no_signal", "limited"} & set(skipped.values()) else

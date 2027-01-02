@@ -190,6 +190,36 @@ class DailyTests(unittest.TestCase):
             assert who is None and skipped == {'codex': 'rest'} and limits['weekly'] == 100, (who, skipped)
         """)
 
+    def test_daily_distinguishes_codex_sign_in_from_an_unreadable_limit(self):
+        self.check_case("""
+            from osk import worker_preflight
+            command = worker_preflight.codex_standalone('codex', sys.executable, 'server.py',
+                                                       str(VAULT.root), 'gpt-6.2-sol', 'high')
+            missing = {'signal': False, 'exhausted': True}
+            def status(message, code=1):
+                return subprocess.CompletedProcess([], code, '', message)
+            with resolved, patch.object(worker_usage, 'codex_limits', return_value=missing), \\
+                    patch.object(worker_preflight, 'cli_query') as query, patch.object(growth, 'run') as run:
+                for reply in (status('Not logged in'), status('Logged in using an API key - private', 0)):
+                    query.return_value = reply
+                    day = growth_daily.daily(VAULT, [command])
+                    assert day['state'] == 'unavailable' and not day['ok'], day
+                    assert day['skipped'] == {'codex': 'subscription_required'}, day
+                    assert 'ChatGPT' in day['errors'][0]['error'] and 'private' not in str(day)
+                    assert query.call_args.args[1] == ['login', 'status']
+                    who, _, skipped = growth_daily._choose(VAULT, {'codex': command, 'claude': ['claude']}, {})
+                    assert who == 'claude' and skipped == day['skipped']
+                for reply in (status('Logged in using ChatGPT', 0), status('unknown'), OSError('offline')):
+                    query.side_effect = [reply]
+                    day = growth_daily.daily(VAULT, [command])
+                    assert day['ok'] and day['state'] == 'limited' and day['skipped'] == {'codex': 'no_signal'}, day
+                query.reset_mock()
+                day = growth_daily.daily(VAULT, [['codex', 'exec', '-']])
+                assert day['ok'] and day['skipped'] == {'codex': 'no_signal'}
+                query.assert_not_called()
+                run.assert_not_called()
+        """)
+
     def test_usage_counts_tokens_without_cache_reads_and_flags_misses(self):
         self.check_case("""
             claude, codex = ['/x/claude.exe', '-p'], ['/x/codex.exe', 'exec']
