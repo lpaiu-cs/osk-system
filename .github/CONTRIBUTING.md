@@ -85,6 +85,7 @@ A release candidate must pass the [release workflow](workflows/release.yml) on i
 2. For development PRs targeting `vX.Y-devel`, include `[skip ci]` in commit subjects. The CI workflow skips release PRs because the release workflow checks the same commit.
 3. For a linked issue, use a title such as `Task #123: Restore exact matches` and start the description with `Related issue: #123`. Otherwise, use a short descriptive title and remove the issue line.
 4. Review the entire diff, including AI-assisted changes. In the [PR template](PULL_REQUEST_TEMPLATE.md), explain the change and how you checked it.
+5. When a PR resolves an issue, close the issue as completed immediately after merging the PR into the target `*-devel` branch. Verify that the issue is closed. If several PRs are needed, close it when the last required PR merges. Keep issues open when a PR only references them or leaves work or verification pending.
 
 ## Code of Conduct and License
 
