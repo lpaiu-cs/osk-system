@@ -947,7 +947,7 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
             "output": core.posix_rel(directory, vault.root)}
 
 
-def _save_run(vault, plan, result, cause=None, work=None):
+def _save_run(vault, plan, result, cause=None, overview=False):
     """Append only the durable evidence. Callers still receive the full live result."""
     row = growth_ledger.compact_run(result, cause)
     worker_usage.freeze_window(vault, result, row)
@@ -958,7 +958,7 @@ def _save_run(vault, plan, result, cause=None, work=None):
         row["abandoned"] = {**abandoned, "reason": codes.get(abandoned["reason"], "move.cannot_resume")}
     saved = growth_ledger.append(vault, row)
     result.update({k: saved[k] for k in ("at", "rid", "parents")})
-    growth_ops.run_locked(vault, plan, saved, work)
+    growth_ops.run_locked(vault, plan, saved, overview)
 
 
 def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=None):
@@ -990,6 +990,8 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
             if job:
                 data = hub_review.brief(vault, job)
                 members = sum(len(h["items"]) for h in data["tree"]) - len(data["tree"]) + 1
+            if overview:
+                hub_activity.mark_overview(vault, started=True)
             while data:
                 abandoned = data.pop("abandoned", abandoned)
                 call_start = time.monotonic()
@@ -1040,7 +1042,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                     data = hub_review.submit(vault, job, data, packet, model=worker_usage.review_model(output, command))
                 except hub_changes.Correction as exc:
                     # Both roles get one private correction within the original time budget.
-                    if "rejected" in data:
+                    if "rejected" in data or (meta and deadline - time.monotonic() < FOLLOWUP_FLOOR):
                         raise
                     if meta:
                         data = {**data, "rejected": str(exc), "proposal": packet}
@@ -1061,19 +1063,21 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
         if status == "incomplete" and (not attempted or code) and output.exists():
             # A denial before any answer is free. A follow-up already used this assignment.
             if worker_usage.limited(vault, output, command):
-                if not attempted:
+                if overview and not attempted and worker_usage.worked(output):
+                    cause = "worker.limit_reached"  # Sending the whole map again tomorrow could end the same way.
+                elif not attempted:
                     status = "limited"
             elif code and not error:
                 # The launcher reports a deadline expiry separately from an abnormal exit.
                 status = "worker_fault"
         unfinished = status not in ("complete", "limited")
         record_effort = bool(job and calls) and status not in ("limited", "fault", "unavailable")
-        if unfinished and can_rotate:
+        if can_rotate:
             try:
-                if job:
+                if job and unfinished:
                     hub_review.postpone(vault, job, track=record_effort)
-                elif overview and (attempted or code is not None):
-                    hub_activity.postpone_overview(vault)
+                elif overview and not attempted and (code is None or status == "limited"):
+                    hub_activity.mark_overview(vault, started=False)
             except OSError:
                 status = "fault"
                 record_effort = False
@@ -1095,8 +1099,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                                                   timeout=timed_out)
             if budget_pause:
                 record["organization_effort"]["budget_pause"] = True
-        # Ordinary selection succeeds between overviews and must not clear their failures.
-        _save_run(vault, manifest, record, cause, "overview" if overview else None)
+        _save_run(vault, manifest, record, cause, overview)
     return record
 
 

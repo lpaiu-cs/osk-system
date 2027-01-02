@@ -12,6 +12,7 @@ from .vault import Vault
 
 
 SIGN_IN = "worker.auth_failed"
+OVERVIEW = "overview"
 KEEP = timedelta(days=1)            # callers still read the output just after a run
 KEEP_FAILED = timedelta(days=30)    # the ledger has the code, only these files have the details
 _RECORD = Path(".osk/growth/operations.json")
@@ -44,9 +45,8 @@ def observe_locked(vault: Vault, checks: list) -> None:
                 if not old:
                     continue
                 del issues[key]
-            elif old and old["code"] == code:
-                old["last"] = now
-                old["count"] += 1
+            elif old and (old["code"] == code or work == OVERVIEW):
+                old.update(code=code, last=now, count=old["count"] + 1)
                 if work not in old["work"]:
                     old["work"].append(work)
             else:
@@ -74,11 +74,11 @@ def sign_in_required(vault, provider, work):
     observe(vault, [("auth:" + provider, work, SIGN_IN)])
 
 
-def run_locked(vault, plan, row, work=None):
+def run_locked(vault, plan, row, overview=False):
     role = row.get("review_role")
     if row.get("state") in growth_ledger.WAITS:
         return
-    work = work or role or (plan.get("daily") or {}).get("kind") or plan.get("invocation", "unknown")
+    work = role or (plan.get("daily") or {}).get("kind") or plan.get("invocation", "unknown")
     provider = row.get("provider") or "worker"
     error = row.get("error")
     if error and error.startswith("worker.auth_"):
@@ -90,7 +90,11 @@ def run_locked(vault, plan, row, work=None):
     if role == "organization":
         progress = row["progress"]
         target += ":" + (progress["made"] or progress["none"])[0]
-    if error or row.get("ok"):
+    if overview and (error or row.get("ok")):
+        # It runs about once a week. Failures in a row are one problem, whatever stopped them and on
+        # whichever provider. Ordinary selection succeeds in between and must not clear them.
+        checks.append((OVERVIEW, OVERVIEW, error))
+    if row.get("ok") or (error and not overview):
         checks.append((target, work, error))
     observe_locked(vault, checks)
 

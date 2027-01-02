@@ -1869,12 +1869,14 @@ class OverviewTests(OrganizationCase):
             ids=known()
             changes(*ids)
             calls=[]
-            def run(n,reply=None,*,error=None,code=0,limited=False):
+            def run(n,reply=None,*,error=None,code=0,limited=False,events=()):
                 day(n)
                 def launch(vault,cmd,text,env,cwd,left,directory):
                     data=json.loads(text.splitlines()[-1])
                     calls.append('overview' in data)
-                    (directory/'stdout.txt').write_text(json.dumps(reply or {}))
+                    if error=='killed':
+                        raise SystemExit
+                    (directory/'stdout.txt').write_text(chr(10).join(map(json.dumps,events)) or json.dumps(reply or {}))
                     return ('missing',None,None) if 'rejected' in data else (error,code,None)
                 with (patch.object(growth,'_launch',launch),
                       patch.object(growth.worker_usage,'limited',return_value=limited),
@@ -1882,18 +1884,31 @@ class OverviewTests(OrganizationCase):
                     return growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,
                                       daily={'day':activity.today().isoformat(),'kind':'light'})
             node('Recent')
-            # A missing executable and a provider limit are not attempts.
+            # A missing executable and a refusal before the model did anything are not attempts.
             assert run(8,error='missing',code=None)['state']=='unavailable'
-            assert run(8,code=1,limited=True)['state']=='limited'
+            notice=dict(type='assistant',message=dict(id='m',model='<synthetic>',usage=dict(input_tokens=0,output_tokens=0)))
+            for events in ((),(notice,),(dict(type='item.completed',item=dict(type='error')),dict(type='turn.failed'))):
+                assert run(8,code=1,limited=True,events=events)['state']=='limited'
+                assert 'overview_tried' not in state()['meta_context']
             kept=state()['structure_history']
             # An answer counts as well, even if the correction it needs cannot start.
+            answered=dict(notice,message=dict(notice['message'],usage=dict(input_tokens=9,output_tokens=1)))
+            opened=dict(type='item.completed',item=dict(type='mcp_tool_call'))
             for failure in (dict(reply={'osk_meta':dict(enqueue=[],skip=[])}),dict(code=1),
-                            dict(error='timed out',code=1),dict(reply={'osk_meta':{'enqueue':'all'}})):
+                            dict(error='timed out',code=1),dict(reply={'osk_meta':'all'}),
+                            dict(code=1,limited=True,events=[answered]),dict(code=1,limited=True,events=[opened])):
                 s=state()
                 s.get('meta_context',{}).pop('overview_tried',None)
                 organization.save_state(VAULT,s)
-                assert not run(8,**failure)['ok'] and totals() and state()['meta_context']['overview_tried']
-            assert calls==[True]*7
+                ended=run(8,**failure)
+                assert not ended['ok'] and totals() and state()['meta_context']['overview_tried']
+            assert ended['state']=='incomplete' and growth_ops.status(VAULT)[0]['code']=='worker.limit_reached'
+            s=state()
+            del s['meta_context']['overview_tried']
+            organization.save_state(VAULT,s)
+            try: run(8,error='killed')
+            except SystemExit: pass
+            assert state()['meta_context']['overview_tried'] and calls==[True]*12
             assert run(9,{'osk_meta':dict(enqueue=[],skip=[root])})['ok']
             assert calls.pop() is False and not totals()
             # Ordinary selection succeeded, yet the failed overview stays an open problem.
@@ -1912,37 +1927,47 @@ class OverviewTests(OrganizationCase):
             node('News')
             day(8)
             changes(*ids)
-            told=[]
-            def launch(vault,cmd,text,env,cwd,left,directory):
-                data=json.loads(text.splitlines()[-1])
-                reply=dict(enqueue=[ids[0],'nowhere'],skip=[root,ids[1]],common='x'*1501,notebooks={ids[2]:'New'})
-                if 'rejected' in data:
-                    told.append(data['rejected'])
-                    reply=dict(enqueue=[ids[0]],skip=[root],overview_report='Fine as it is.')
-                (directory/'stdout.txt').write_text(json.dumps({'osk_meta':reply}))
-                return None,0,None
-            with patch.object(growth,'_launch',launch):
-                assert growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,
-                                  daily={'day':activity.today().isoformat(),'kind':'light'})['ok']
-            warning,=told
-            assert all(t in warning for t in ('overview_report','nowhere',ids[1],ids[2],'1501/1500')),warning
-            assert ids[0] not in warning and [j['cluster_id'] for j in state()['review_queue']]==[ids[0]]
+            before=state()
+            fixed=dict(enqueue=[ids[0]],skip=[root],overview_report='Fine as it is.')
+            def run(first,timeout=600):
+                told=[]
+                organization.save_state(VAULT,before)
+                def launch(vault,cmd,text,env,cwd,left,directory):
+                    data=json.loads(text.splitlines()[-1])
+                    told.append(data.get('rejected'))
+                    (directory/'stdout.txt').write_text(json.dumps({'osk_meta':fixed if 'rejected' in data else first}))
+                    return None,0,None
+                with patch.object(growth,'_launch',launch):
+                    result=growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,
+                                      timeout=timeout,daily={'day':activity.today().isoformat(),'kind':'light'})
+                return result,told[1:]
+            wrong=dict(enqueue=[ids[0],'nowhere',root],skip=[root,ids[1]],common='x'*1501,notebooks={ids[2]:'New'},why='short')
+            result,(warning,)=run(wrong)
+            assert result['ok'] and [j['cluster_id'] for j in state()['review_queue']]==[ids[0]]
+            assert all(t in warning for t in ('overview_report','nowhere',ids[1],ids[2],'1501/1500','why','once')),warning
+            assert ids[0] not in warning
+            for shape,named in (({k:v for k,v in fixed.items() if k!='skip'},'skip'),(dict(fixed,enqueue='all'),'enqueue'),
+                                (dict(fixed,common=None),'common'),(dict(fixed,notebooks={root:1}),'notebooks')):
+                result,(warning,)=run(shape)
+                assert result['ok'] and 'Give '+named in warning,warning
+            result,warnings=run(wrong,timeout=20)
+            assert result['error']=='apply.change_rejected' and not warnings
         """)
 
     def test_the_map_shows_what_changed_although_every_review_ends_with_a_keep(self):
         self.case("""
             ids=known()
-            branch=external(VAULT.root/VAULT.domain/'Science'/'Part'/'Part.md')
+            branch,moved=(external(VAULT.root/VAULT.domain/top/name/(name+'.md')) for top,name in (('Science','Part'),('History','Moved')))
             s=state()
-            for n,(cid,event) in enumerate(zip(ids,(dict(kind='split',hub_id=ids[0],results=[dict(hub_id=branch)]),
-                    dict(kind='merge',hub_id='retired',target_id=ids[1]),
-                    dict(kind='reassign',hub_id='elsewhere',target_id=ids[2])))):
+            for n,(cid,event) in enumerate(zip(ids,(dict(kind='split',hub_id=ids[0],results=[dict(hub_id=branch,moved_ids=['note'])]),
+                    dict(kind='merge',hub_id='retired',target_id=ids[1],moved_ids=[]),
+                    dict(kind='reassign',hub_id='elsewhere',target_id=ids[2],moved_ids=['note',moved])))):
                 s['structure_history'].append(dict(event,cluster_id=cid,id=str(n),at=f'2026-08-2{n} 10:00 (KST)'))
             organization.save_state(VAULT,s)
             changes(*ids,kind='keep')
             hubs=offer()['overview']['hubs']
-            assert [hubs[h]['changed'] for h in (*ids,branch)]==[['split','2026-08-20'],['merge','2026-08-21'],
-                                                                 ['reassign','2026-08-22'],['split','2026-08-20']]
+            assert [hubs[h]['changed'] for h in (*ids,branch,moved)]==[['split','2026-08-20'],['merge','2026-08-21'],
+                ['reassign','2026-08-22'],['split','2026-08-20'],['reassign','2026-08-22']]
             assert all(hubs[c]['kept']==core.now_kst()[:10] for c in ids) and 'kept' not in hubs[branch]
         """)
 
@@ -2041,7 +2066,9 @@ class OverviewTests(OrganizationCase):
                 assert not any(k in text for k in ('from_overview','history_size','score'))
                 role=env[hub_review.ENV]
                 calls.append(role)
-                if role==hub_review.OVERVIEW:
+                if role==hub_review.META:
+                    reply={'osk_meta':dict(enqueue=[],skip=[c['cluster_id'] for c in data['candidates']])}
+                elif role==hub_review.OVERVIEW:
                     assert data['overview']['hubs'][root]['created']==1
                     assert [c['cluster_id'] for c in data['candidates']]==[root]
                     reply={'osk_meta':dict(overview_report='PRIVATE REPORT',enqueue=[ids[0]],skip=[root])}
@@ -2057,6 +2084,12 @@ class OverviewTests(OrganizationCase):
                     assert result['ok'] and result['review_role']==expected,result
             assert calls[0]==hub_review.OVERVIEW and len(calls)==2 and served==[True,True]
             assert not totals() and not state()['review_queue']
+            node('More activity')
+            day(15)
+            with patch.object(growth,'_launch',worker), patch.object(growth.adapters.claude,'private_argv',argv):
+                assert growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,
+                                  daily={'day':activity.today().isoformat(),'kind':'light'})['ok']
+            assert calls[2:]==[hub_review.META] and served[2:]==[False]
             ledger=str(growth_ledger.ledger_records(VAULT))
             assert 'PRIVATE REPORT' not in ledger and 'from_overview' not in ledger
         """)
@@ -2626,7 +2659,7 @@ class HubActivityTests(OrganizationCase):
                                       daily={'day':activity.today().isoformat(),'kind':'light'},capture=False)
                 assert len(seen)==len(answers)
                 return result
-            assert not run({'enqueue':[]})['ok']
+            assert not run([])['ok']
             assert not run(large,{'enqueue':[]})['ok']
             assert not run(large,large)['ok']
             assert activity.meta_input(VAULT)==prior and state()==before

@@ -348,11 +348,16 @@ def _overview_due(state):
     return len(changed) >= OVERVIEW_CLUSTERS
 
 
-def postpone_overview(vault: Vault) -> None:
-    """The reviewer ran without an accepted answer. Keep the changes for the next overview."""
+def mark_overview(vault: Vault, *, started: bool) -> None:
+    """Note an attempt before the call, so that one cut off half-way waits as well. Take it back only if
+    the model did nothing. An accepted answer replaces it."""
     with core.mutation_lock(vault):
         state = organization.load_state(vault)
-        state.setdefault("meta_context", {})["overview_tried"] = core.now_iso()
+        context = state.setdefault("meta_context", {})
+        if started:
+            context["overview_tried"] = core.now_iso()
+        else:
+            context.pop("overview_tried", None)
         organization.save_state(vault, state)
 
 
@@ -401,7 +406,9 @@ def _overview(idx, state, roots, through):
         # Every review ends by keeping the top hub. That must not hide what it changed.
         day = event["at"][:10]
         mark = {"kept": day} if event["kind"] == "keep" else {"changed": [event["kind"], day]}
-        for hid in (event["hub_id"], event.get("target_id"), *(b["hub_id"] for b in event.get("results", ()))):
+        parts = event.get("results") or [event]
+        for hid in (event["hub_id"], event.get("target_id"), *(p["hub_id"] for p in parts),
+                    *(m for p in parts for m in p.get("moved_ids", ()))):
             if hid in hubs:
                 hubs[hid].update(mark)
     notes = []

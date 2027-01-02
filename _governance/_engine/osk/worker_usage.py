@@ -276,6 +276,14 @@ def limited(vault: Vault, output: Path, command: list[str]) -> bool:
     return limits["signal"] and limits["exhausted"]
 
 
+def worked(output: Path) -> bool:
+    """Did the model do anything before the run ended? A refusal at the start leaves a Claude notice without
+    tokens, or nothing but error items from Codex."""
+    return any(sum(claude_tokens((e.get("message") or {}).get("usage") or {})) > 0 if e.get("type") == "assistant" else
+               str(e.get("type")).startswith("item.") and (e.get("item") or {}).get("type") != "error"
+               for e in output_events(output))
+
+
 def claude_tokens(u: dict) -> tuple[int, int, int]:
     """Claude 사용량 한 건의 (입력 전체, 캐시 읽기, 출력) — 입력은 새 입력, 캐시 쓰기, 캐시 읽기로 나뉘어 온다."""
     cached = u.get("cache_read_input_tokens", 0)

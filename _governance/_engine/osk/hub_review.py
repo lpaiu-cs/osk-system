@@ -41,8 +41,8 @@ Counts cover unconsumed recent activity only. changed gives the kind and day of 
 change that involved a hub, kept the day a review last left it as it is, and review the outcome and
 day of routine tidying. No count measures reuse. Compare with the previous assessment when available.
 Memos you keep on other clusters are not supplied. On a top-level hub, notebook is the length of one.
-Open it with read_node(name=hub ID) only if it could change a decision. It is for reading here, so do
-not return it. read_node opens nothing else.
+Open it with read_node(name=hub ID) only if it could change a decision. That is the only lookup to
+make. It is for reading here, so do not return it. read_node opens nothing else.
 You may also enqueue top-level IDs marked queued=false. Leave other clusters alone. Organization
 reviewers check notes, previous reasons and constraints independently. Do not direct those reviews.
 If changes together would broadly restructure or discard knowledge, propose them for user approval
@@ -138,24 +138,29 @@ def prompt(data: dict, *, meta: bool) -> str:
     return instructions + json.dumps(visible, ensure_ascii=False)
 
 
+_SHAPES = (("enqueue", list, "a list of cluster IDs, [] for none"), ("skip", list, "a list of cluster IDs, [] for none"),
+           ("common", str, "text"), ("notebooks", dict, "an object of cluster IDs and their text"))
+
+
 def apply_selection(vault: Vault, offer: dict, result: dict) -> None:
-    fields = {"enqueue", "skip", "common", "notebooks"}
-    if "overview" in offer:
-        fields.add("overview_report")
-    if (not isinstance(result, dict) or set(result) - fields
-            or any(not isinstance(result.get(k), list) or not all(isinstance(c, str) for c in result[k])
-                   for k in ("enqueue", "skip"))):
+    if not isinstance(result, dict):
         raise ValueError("Invalid cluster selection")
-    notes = result.get("notebooks", {})
-    if not isinstance(notes, dict):
-        raise ValueError("Invalid private notebook")
-    # An accepted response replaces only the memos this reviewer saw.
-    memos = {None: result.get("common", ""), **{cid: notes.get(cid, "") for cid in offer["notebooks"]}}
-    if not all(isinstance(text, str) for text in memos.values()):
-        raise ValueError("Invalid private memo")
-    enqueue, skip, report = result["enqueue"], result["skip"], result.get("overview_report")
     # There is only one correction. Name every problem in it.
     problems = []
+    answer = {"common": "", "notebooks": {}, **result}  # Leaving a memo out erases it. Both lists are required.
+    for key, kind, expected in _SHAPES:
+        value = answer.get(key)
+        parts = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+        if not isinstance(value, kind) or not all(isinstance(part, str) for part in parts):
+            problems.append(f"Give {key} as {expected}.")
+            answer[key] = kind()
+    enqueue, skip, common, notes = (answer[key] for key, _, _ in _SHAPES)
+    # An accepted response replaces only the memos this reviewer saw.
+    memos = {None: common, **{cid: notes.get(cid, "") for cid in offer["notebooks"]}}
+    report = result.get("overview_report")
+    fields = {"enqueue", "skip", "common", "notebooks", *(("overview_report",) if "overview" in offer else ())}
+    if extra := result.keys() - fields:
+        problems.append("Leave out " + ", ".join(sorted(extra)) + ".")
     if "overview" in offer and (not isinstance(report, str) or not report.strip()):
         problems.append("Include a short overview_report even when no change is needed.")
     candidates, allowed = hub_activity.choices(offer["candidates"], offer.get("overview"))
