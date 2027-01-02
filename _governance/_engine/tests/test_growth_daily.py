@@ -1037,12 +1037,39 @@ class DailyTests(unittest.TestCase):
             check = "import os; [j]=p['scope_jobs']; assert os.environ['OSK_PERSON_REVIEW']==j['key']; "
             check += "assert list(json.loads(os.environ['OSK_PERSON_REFS']))==j['pending_refs']"
             for left in (1, 0):
-                result = growth.run(VAULT, [sys.executable, '-c', packet_worker(check)], limit=1,
-                                    queues=('scope_jobs',), scope_bundle=9, capture=False)
+                with patch.object(integration, 'prompt', wraps=integration.prompt) as prepare:
+                    result = growth.run(VAULT, [sys.executable, '-c', packet_worker(check)], limit=1,
+                                        queues=('scope_jobs',), scope_bundle=9, capture=False)
+                # A dedicated worker cannot take another chat. Don't prepare or snapshot it.
+                assert prepare.call_count == 1, prepare.call_count
                 plan = [r for r in growth_ledger.ledger_records(VAULT) if r['kind'] == 'plan'][-1]
                 assert result['ok'] and result['selected'] == 1 and plan['scope_remaining'] == left, result
                 assert 'search_person' in (VAULT.root / result['output'] / 'prompt.txt').read_text('utf8')
                 assert growth_daily.backlog(VAULT)['conversations'] == left
+        """)
+
+    def test_profile_restart_allows_an_older_bundle_before_the_first_dedicated_chat(self):
+        self.check_case("""
+            import uuid
+            for day, sid in enumerate(('a','b','c','d'), 1):
+                at = f'2020-01-0{day}T00:00:00Z'
+                path = lines(VAULT.root / (sid + '.jsonl'), [
+                    dict(type='user', sessionId=sid, timestamp=at, uuid=str(uuid.uuid4()),
+                         message=dict(role='user', content='question')),
+                    dict(type='assistant', sessionId=sid, timestamp=at, uuid=str(uuid.uuid4()),
+                         message=dict(role='assistant', id=sid, content=[dict(type='text', text='answer')],
+                                      stop_reason='end_turn'))])
+                os.utime(path, (time.time() - 86400,) * 2)
+                conversation_capture.capture(VAULT, 'claude', sid, str(path), sid, space='00_Scope/W1')
+            with patch.object(growth.person_setup, 'review_start', return_value='2020-01-03T00:00:00Z'), \\
+                    patch.object(integration, 'prompt', wraps=integration.prompt) as prepare:
+                result = growth.run(VAULT, [sys.executable, '-c', packet_worker()], limit=1,
+                                    queues=('scope_jobs',), scope_bundle=9, capture=False)
+            plan = [r for r in growth_ledger.ledger_records(VAULT) if r['kind'] == 'plan'][-1]
+            assert result['ok'] and plan['scope_remaining'] == 2, result
+            assert [j['conversation_id'] for j in plan['scope_jobs']] == ['a','b']
+            # c needs its own worker. Don't inspect d after that boundary.
+            assert [call.args[2] for call in prepare.call_args_list] == ['a','b','c']
         """)
 
     def test_scope_batch_bundles_small_tails_of_its_scope(self):
