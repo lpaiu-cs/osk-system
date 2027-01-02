@@ -116,7 +116,7 @@ Claude Code에서 백그라운드 검토를 켜면 최종 답변 9회마다 OSK�
 id: "261213-0ovp-bptagwi7"
 created: "2026-12-13 08:57 (KST)"
 updated: "2026-12-13 08:57 (KST)"
-author: "agent"
+author: "fable-5"
 drafter: "fable-5"
 summary: "매출 집계는 백업이 끝난 뒤인 새벽 4시에 시작한다."
 derived-from: "[[주문 데이터 백업 시간]]"
