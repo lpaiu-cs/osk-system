@@ -112,12 +112,23 @@ class DailyTests(unittest.TestCase):
             assert not ops.status(VAULT) and not alerts()['run_problems']
             observe('worker.timeout')
             assert ops.status(VAULT)[0]['count']==1
+            observe(None)
+            # A chat's own review goes back to the chat and is tried again. It is listed, but is no scheduled run.
+            def failed(invocation):
+                with core.device_lock(VAULT):
+                    ops.run_locked(VAULT,{'invocation':invocation},dict(state='failed',ok=False,provider='claude',error='worker.timeout'))
+            for work in ('stop_hook','recovery'):
+                failed(work); failed(work)
+            assert [i['count'] for i in ops.status(VAULT)]==[2,2] and not alerts()['run_problems'],ops.status(VAULT)
+            failed('scheduled'); failed('scheduled')
+            assert alerts()['run_problems']==['worker.timeout']
             # Listing a problem never starts a worker.
             with patch.object(growth,'_launch',side_effect=AssertionError('unexpected worker')):
                 day=growth_daily.daily(VAULT,[[sys.executable,'-c','pass']],invocation='manual')
             assert day['ok'],day
             (VAULT.root/ops._RECORD).write_text('{',encoding='utf-8')
-            assert 'Could not check scheduled run problems' in alerts()['alerts']
+            found=alerts()
+            assert 'Could not check scheduled run problems' in found['alerts'] and usage_health.partial(found),found
         """)
 
     def test_operations_aborted_day_is_retryable(self):

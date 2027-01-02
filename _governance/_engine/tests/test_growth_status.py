@@ -78,7 +78,31 @@ class GrowthStatusTests(unittest.TestCase):
             log = VAULT.root / growth_ledger.LOCAL_DAYS
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(json.dumps({'day':'2026-10-01','batches':1}))
-            assert list(observe()['alerts']) == [U.IDLE]
+            data = observe()
+            assert list(data['alerts']) == [U.IDLE]
+            H.record(VAULT, 'PASS', {}, usage=data)
+            assert not H.session_notice(VAULT)[1], 'setting up the daily run told the same wait again'
+        ''')
+
+    def test_each_provider_that_needs_sign_in_is_news(self):
+        self.check_case('''
+            from osk import usage_health as U, health_check as H, growth_ops
+            import time
+            def told():
+                with patch.object(U, "_backup", return_value={"state":"no_repository"}), \\
+                     patch.object(U, "_environment", return_value={"state":"unobserved"}):
+                    H.record(VAULT, 'PASS', {}, usage=U.collect(VAULT, time.time(), {}, {}, {}))
+                _, user, news = H.session_notice(VAULT)
+                H.mark_told(VAULT, news or {})
+                return user
+            growth_ops.sign_in_required(VAULT, 'codex', 'scope')
+            assert U.SIGN_IN + ' (1)' in told() and not told()
+            growth_ops.sign_in_required(VAULT, 'claude', 'scope')
+            assert U.SIGN_IN + ' (2)' in told() and not told()
+            growth_ops.observe(VAULT, [('auth:claude', 'scope', None)])
+            assert not told()
+            growth_ops.sign_in_required(VAULT, 'claude', 'scope')
+            assert U.SIGN_IN + ' (2)' in told(), 'signed out again'
         ''')
 
     def test_usage_separates_decisions_receipts_and_capture_errors(self):
@@ -165,6 +189,15 @@ class GrowthStatusTests(unittest.TestCase):
             unknown = observe()
             assert unknown['growth']['state'] == 'unknown' and 'apps' not in unknown['growth']
             assert 'Could not check growth' in unknown['alerts']
+            # What could not be read is not solved.
+            H.record(VAULT, 'PASS', {}, usage=unknown)
+            _, user, news = H.session_notice(VAULT)
+            assert 'Could not check growth (1)' in user
+            H.mark_told(VAULT, news)
+            bad.unlink()
+            H.record(VAULT, 'PASS', {}, usage=observe())
+            agent, user, _ = H.session_notice(VAULT)
+            assert 'Blocked capture (2)' in agent and not user, user
         ''')
 
     def test_usage_tallies_scope_brief_and_legacy_summary_outcomes(self):

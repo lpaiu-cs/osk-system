@@ -85,6 +85,8 @@ def _event(vault: Vault, host: str, sid: str, key: str, change, *, start: bool =
         if prior and row.get("start_completed") and not row.get("start_input"):
             row["resolved_start_warning"] = prior.receipt
         row["at"] = now
+        if row.get("last_stop"):
+            state["stop_ran"] = True  # 대화의 기록은 다음 시작이 비운다. 이 앱에서 돈 적이 있다는 사실은 남긴다.
         chats[sid] = row
         if len(chats) > runs.KEEP:
             recent = sorted(chats, key=lambda k: chats[k]["at"])
@@ -432,6 +434,15 @@ def _no_stop_hook(chat: dict) -> bool:
     return bool(wiring.get("known")) and "stop" not in wiring.get("events", []) and not chat.get("last_stop")
 
 
+def _start_fails(chats: dict) -> bool:
+    """이 앱의 마지막 세 대화가 모두 시작 훅을 제한 시간 안에 마치지 못했는가. 한 번은 기기가 바빠서일 수 있다."""
+    last = sorted((c for c in chats.values() if c.get("start_entered")), key=lambda c: c["start_entered"])[-3:]
+    now = time.time()
+    return len(last) == 3 and all(
+        not c.get("start_completed") and now - c["start_entered"] >= (c.get("start_timeout") or base.HOOK_TIMEOUT)
+        for c in last)
+
+
 def _gaps(state: dict, since: float = 0) -> tuple[dict, dict]:
     """훅 실행이 빠진 대화와 그 구간. 다른 대화의 시작·종료는 이 구간을 닫지 않는다. 진단(`doctor`)은 모두 보이고,
     사용자에게 알리는 것은 그 가운데 사용자가 할 일이 있는 것이다(`_warning`)."""
@@ -447,7 +458,7 @@ def _gaps(state: dict, since: float = 0) -> tuple[dict, dict]:
             continue
         # 종료 훅이 없는 대화만 첫 입력 뒤부터 센다.
         if c["waiting"] >= 2 or _no_stop_hook(c):
-            missing_stop[sid] = c.get("last_stop") or c.get("input") or c.get("start")
+            missing_stop[sid] = c.get("last_stop", 0)
     return missing_stop, missing_start
 
 
@@ -602,6 +613,7 @@ def _codex_start_hint(vault: Vault, adapter) -> str:
 class _Warning(NamedTuple):
     receipt: str
     start: bool
+    start_fails: bool
     no_stop: bool
     no_mcp: bool
     row: dict
@@ -611,17 +623,20 @@ def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = No
              supplying_for: float | None = None) -> _Warning | None:
     """사용자가 할 일이 있는 누락만 알린다. 종료 훅은 등록되지 않았거나, 등록됐어도 이 앱의 어느 대화에서도 돈 적이 없을
     때다(앱이 신뢰하지 않은 훅). 돌던 종료 훅이 놓친 턴은 다음 입력이나 하루 묶음이 포착하고, 포착이 실제로 실패하면 따로
-    알린다(`notices.CAPTURE`). 첫 입력이 기억을 실었으면 시작 훅이 끝나지 않았어도 빠진 것이 없다.
+    알린다(`notices.CAPTURE`). 첫 입력이 기억을 실었으면 끝나지 않은 시작 훅은 이어질 때만 알린다 — 점검·백업·새 릴리스
+    안내는 시작 훅만 전한다.
 
     같은 누락 구간의 전달 표는 문구나 이후의 설정 변경에 좌우되지 않는다."""
-    chats = _chats(state)
-    never = not any(c.get("last_stop") for c in chats.values())
+    chats = everyone = _chats(state)
+    never = not (state.get("stop_ran") or any(c.get("last_stop") for c in everyone.values()))
     if sid is not None:
-        chats = {sid: chats.get(sid, {})}
+        chats = {sid: everyone.get(sid, {})}
     stops, starts = _gaps({"chats": chats})
     stops = {s: at for s, at in stops.items() if never or _no_stop_hook(chats[s])}
-    starts = {s: at for s, at in starts.items() if not chats[s].get("start_memory")
-              and not (supplying_for and chats[s].get("start_entered") == supplying_for)}
+    supplied = {s for s in starts if chats[s].get("start_memory")
+                or supplying_for and chats[s].get("start_entered") == supplying_for}
+    if supplied and not _start_fails(everyone):
+        starts = {s: at for s, at in starts.items() if s not in supplied}
     latest = max(chats.values(), key=lambda c: c.get("at", 0), default={})
     if snapshot is None:
         snapshot = latest.get("wiring") or {}
@@ -638,9 +653,10 @@ def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = No
     if sid is not None:
         # Stop 누락이 잠시 더해져도 이미 보인 Start 경고를 반복하지 않는다.
         kind = notices.token(kind, (sid, bool(stops)))
-    # 넷째 값은 `stops`에서 나오지만, 이전 판이 이미 전한 경고를 되풀이하지 않도록 표의 꼴을 지킨다.
+    # 넷째 값은 `stops`에서 나오지만, 이전 판이 이미 전한 시작·MCP 경고를 되풀이하지 않도록 표의 꼴을 지킨다.
     receipt = notices.token(kind, (state.get("since"), stops, starts, bool(stops), no_mcp))
-    return _Warning(receipt, bool(starts), bool(stops), no_mcp, latest if sid is not None else {})
+    return _Warning(receipt, bool(starts.keys() - supplied), bool(starts.keys() & supplied), bool(stops), no_mcp,
+                    latest if sid is not None else {})
 
 
 def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str:
@@ -649,14 +665,15 @@ def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str
     if issue.no_stop:
         why.append("The Stop hook was not registered at startup or has never run in this app. Reply capture may be "
                    f"delayed. Check setup.py --harness {host} and hook trust.")
-    if issue.start:
+    if issue.start or issue.start_fails:
         row = issue.row
         if row.get("start_input") and row.get("start_entered"):
             why.append("SessionStart began but completion is unconfirmed.")
             if _possible_timeout(row):
                 elapsed = row["start_input"] - row["start_entered"]
                 why.append(f"Possible timeout ({elapsed:.1f}s until input, {row['start_timeout']:g}s limit).")
-            why.append("Startup memory may be missing. Open a new chat to retry loading memory.")
+            why.append("Startup memory may be missing. Open a new chat to retry loading memory." if issue.start else
+                       "It did not finish in the last three chats, so check, backup and release notices may not arrive.")
         else:
             why.append("OSK received input without a SessionStart record. Startup memory may be missing.")
             if scoped and host == "codex":
@@ -674,6 +691,7 @@ def warning(vault: Vault, host: str, snapshot: dict | None = None, *, sid: str |
         return "", ""
     if brief:
         impacts = [text for found, text in ((issue.start, "saved memory may not have loaded"),
+                                            (issue.start_fails, "session startup keeps failing"),
                                             (issue.no_stop, "some replies may not be saved yet"),
                                             (issue.no_mcp, "access to OSK may be limited")) if found]
         return issue.receipt, (notices.WARNING + f"{harness.get(host).title} in this chat — "

@@ -2665,6 +2665,12 @@ class RecheckCases:
             path.write_bytes(data)
             doctor.vault(VAULT, cli.published_tools)
             assert 'Evidence section' not in (health_check.surface(VAULT) or {'failures': {}})['failures']
+            # It keeps the check's own name, like the daily measure. The printed one holds the number of notes, so
+            # the same failure would look like a new kind each time.
+            path.write_bytes(data.replace(b'summary: "old"', b'summary: ""', 1))
+            assert doctor.vault(VAULT, cli.published_tools)[1] == 1
+            assert health_check.surface(VAULT)['failures'] == {'Node contract': 1}, health_check.surface(VAULT)
+            path.write_bytes(data)
 
             # The hooks' worker is what asks for the daily measure.
             conversation_state.state_path(VAULT, 'claude', 's').parent.mkdir(parents=True, exist_ok=True)

@@ -68,6 +68,9 @@ for sid in ('private-session-a', 'private-session-b'):
     with mock.patch.object(adapter,'registrations',side_effect=AssertionError('re-read settings')):
         assert doctor.told(VAULT, receipt)['ok']
         assert notice(sid) == ('', '', '')
+at = runs.evidence(VAULT, host)['chats'][sid]['input']
+assert receipt == notices.token(notices.token('activation:' + host, (sid, False)), (None, {}, {sid: at}, False, False)), \
+    'an update would repeat the start warnings that the previous version told'
 assert notice('private-session-a') == ('', '', '')
 assert notice('healthy') == ('', '', '')
 prior = 'private-session-a'
@@ -87,6 +90,9 @@ assert notice('no-stop', unwired)[2] == wired and notice('no-stop', snap) == (''
 assert notices.mark(VAULT, wired) and notice('no-stop') == ('', '', '')
 A.prompted(VAULT, host, 'no-stop', key, 0, 2, False)
 assert notice('no-stop') == ('', '', ''), 'the same missing hook was told twice'
+A.started(VAULT, host, 'no-stop', key, 'code', unwired)
+A.prompted(VAULT, host, 'no-stop', key, 0, 3, False)
+assert notice('no-stop') == ('', '', ''), 'a compaction told the same missing hook again'
 assert notice(sid, snap) == ('', '', ''), 'do not replay old failures as Start is completing'
 A.started(VAULT, host, sid, key, 'code', snap)
 assert not doctor.told(VAULT, receipt)['ok']
@@ -114,6 +120,20 @@ with mock.patch.object(A, '_lookup_registration', return_value=(set(harness.SCRI
     A.stopped(VAULT, host, 'other', key)
     A.prompted(VAULT, host, 'untrusted', key, 0, 3, False)
     assert notice('untrusted') == ('', '', '') and not A.lookup_notice(VAULT, host, '', time.time(), key)
+# One chat shows that the hook works, even after a resume starts its record over.
+assert A.applied(VAULT, host)
+def ask(n):
+    A.prompted(VAULT, host, 'only', key, 0, n, False)
+A.started(VAULT, host, 'only', key, 'code', snap)
+ask(1)
+A.stopped(VAULT, host, 'only', key)
+ask(2)
+A.started(VAULT, host, 'only', key, 'code', snap)
+ask(3)
+assert 'only' in A._gaps(runs.evidence(VAULT, host))[0] and notice('only') == ('', '', '')
+# Records of the previous version say it with another chat's last Stop.
+A.stopped(VAULT, host, 'earlier', key)
+assert runs.amend(VAULT, host, lambda state: state.pop('stop_ran')) and notice('only') == ('', '', '')
 ''')
 
     def test_missing_start_reports_only_local_facts_in_the_input_warning(self):
@@ -305,6 +325,21 @@ assert all(x in item['detail'] for x in ('Missing Stop: 1', 'completion record: 
 A.entered(VAULT, host, sid, key, start + 60, snap)
 submit(61, 'next')
 assert 'saved memory may not have loaded' in told() and 'replies' not in told()
+# Only Start delivers the check, backup and release notices. Three chats in a row without them are no busy moment.
+def chat(name, entered, seconds, finish=False):
+    A.entered(VAULT, host, name, key, entered, snap)
+    with mock.patch.object(A.time, 'time', return_value=entered + seconds):
+        A.prompted(VAULT, host, name, key, 0, 1, False, turn_id='t')
+        A.note_start_memory(VAULT, host, name, entered)
+        if finish:
+            A.started(VAULT, host, name, key, 'code', snap)
+        return A.warning(VAULT, host, sid=name, brief=True)[1], A.warning(VAULT, host, sid=name)[1]
+assert chat('second', start + 100, 31) == ('', '')
+assert chat('third', start + 200, 5) == ('', ''), 'this Start may still finish'
+said, detail = chat('third', start + 200, 31)
+assert 'session startup keeps failing' in said and 'memory' not in said and 'last three chats' in detail, (said, detail)
+assert chat('fourth', start + 300, 3, finish=True) == ('', '')
+assert chat('fifth', start + 400, 31) == ('', ''), 'a Start finished in between'
 ''')
 
     def test_codex_abort_only_replaces_the_matching_outstanding_stop(self):

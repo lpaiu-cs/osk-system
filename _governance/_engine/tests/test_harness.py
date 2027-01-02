@@ -1056,6 +1056,9 @@ assert runs.evidence(VAULT, 'codex')['chats']['checked']['last_start'] and not n
 at(1400, A.stopped, 'checked')
 at(1500, A.started, 'checked', 'code', snap)
 assert notice() == 'partial'
+at(1600, A.started, 'unlisted', 'code', {**snap, 'mcp':False})
+at(1610, A.prompted, 'unlisted', 0, 1, False, turn_id='u1')
+assert not notice(), 'the lookup itself shows that MCP works'
 ''')
 
     def test_recent_project_hooks_do_not_prompt_for_duplicate_registration(self):

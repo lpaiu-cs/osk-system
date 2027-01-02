@@ -16,6 +16,10 @@ DAY = 86400
 # The daily run works off older chats over four weeks (`growth_daily.OLD_SHARE`). Only a longer wait is a problem.
 IDLE = "Unreviewed chats idle for four weeks"
 IDLE_NO_LOG = IDLE + " with no daily review log on this device"
+SIGN_IN, PACKAGES = "Review sign-in required", "Missing dependencies"
+EACH = (SIGN_IN, PACKAGES)  # One more provider or package is one more step for the user.
+# A chat's own review falls back to the chat and is tried again (`response_growth.route`). It is no scheduled run.
+_CHAT_REVIEWS = {"stop_hook", "recovery"}
 _FAILED = (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError, subprocess.SubprocessError)
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -155,6 +159,11 @@ def _sidecars(vault: Vault) -> dict:
     return {"state": "observed", "files": count}
 
 
+def partial(usage: dict) -> bool:
+    """Whether a part of the measurement failed. What it did not see may still be open."""
+    return any(isinstance(part, dict) and part.get("state") == "unknown" for part in usage.values())
+
+
 def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: dict, *, queue=None) -> dict:
     """An unavailable measurement is distinct from zero. Nothing here repairs or sends data.
 
@@ -175,16 +184,17 @@ def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: 
             alerts[label] = {"count": count, "priority": priority}
     env = out["environment"]
     flag("Missing vault environment", int(env["state"] == "missing_venv"), "urgent")
-    flag("Missing dependencies", len(env.get("missing", [])), "urgent")
+    flag(PACKAGES, len(env.get("missing", [])), "urgent")
     apps = out["growth"].get("apps", {})
     try:
         problems = growth_ops.status(vault)
-        flag("Review sign-in required", sum(i["affected"] for i in problems if i["code"] == growth_ops.SIGN_IN), "urgent")
+        flag(SIGN_IN, sum(i["affected"] for i in problems if i["code"] == growth_ops.SIGN_IN), "urgent")
         # One failure can pass on its own.
-        out["run_problems"] = sorted({i["code"] for i in problems
-                                      if i["count"] > i["affected"] and i["code"] != growth_ops.SIGN_IN})
+        out["run_problems"] = sorted({i["code"] for i in problems if i["count"] > i["affected"]
+                                      and i["code"] != growth_ops.SIGN_IN and not _CHAT_REVIEWS.issuperset(i["work"])})
         flag("Recurring scheduled run problems", len(out["run_problems"]))
     except _FAILED:
+        out["operations"] = {"state": "unknown"}
         flag("Could not check scheduled run problems", 1)
     flag("Blocked capture", sum(a["blocked_needs_user"] for a in apps.values()), "urgent")
     # A missing log alone is normal on a second device. Only surface it with

@@ -485,7 +485,7 @@ only if the user explicitly asks for it.
 | A hook is registered but never ran | Open a new conversation. In Codex, use `/hooks` to check the exact event and matcher named by `doctor`. In Kiro, check workspace trust. |
 | Side chats miss startup memory | Check that exactly one osk `SessionStart` group covers `fork`. In Codex, count `hooks.json` and `config.toml` together. Setup can add what is missing. In Codex, review only the added entry in `/hooks`. |
 | `Trust status unknown` | Check the named entry in `/hooks`. An unknown status alone does not mean the user needs to grant trust again. |
-| `SessionStart began but completion is unconfirmed` | The hook recorded entry. Compare the input delay with the configured limit. `Possible timeout` is an estimate. Check the host log for the actual failure. |
+| `SessionStart began but completion is unconfirmed` (`session startup keeps failing` in the chat) | The hook recorded entry. Compare the input delay with the configured limit. `Possible timeout` is an estimate. Check the host log for the actual failure. |
 | `Hook history` | Counts reflect gaps in retained conversations. A previous chat can still appear here after a new activation check passes. A missing Stop needs no repair once the hook has run for this app: the next input or the daily run captures the reply. |
 | `MCP attribution` | Calls may work without being linked to the host. Check `--harness HOST` in the server arguments, preserve permissions and restart after an edit. |
 | Missing hook registrations | [Restore missing hooks](#restore-missing-hooks) for the selected app. |
@@ -543,8 +543,9 @@ validation failures: …]` with the count per check and the time it was measured
 `overview` has a `health` field. The screen notice shows the last check time
 in KST and the failure counts. Work can continue. Run
 `doctor --vault` for a fresh result. The user is told when a new kind of
-problem appears or validation failures increase. A solved problem that comes
-back counts as new. When a notice needs translation or the
+problem appears, or when validation failures, providers that need sign-in or
+missing dependencies increase. A solved problem that comes back counts as new.
+When a notice needs translation or the
 app has no separate notice area, tell the user, then run the `doctor --told …`
 command the line carries, or it asks again at every session. Do not start a
 repair on the notice alone: do it when the user asks. `doctor --vault` records what it
@@ -590,8 +591,8 @@ with the same verdict line:
   stuck captures, a scope memory waiting for recovery, tidy work, and protected
   folders with pending changes. Each line says who does what; pending changes
   are the user's to approve or revert. `Repeated review failures` and
-  `Unreviewed chats idle for a week` are information: OSK retries these
-  reviews or works through them by itself.
+  `Unreviewed chats idle for a week` are information: OSK retries the first,
+  and scheduled review works through the second where it is set up.
 
 **Check the installed doctor before suggesting changes.** From the vault root run
 `python _governance/_engine/scripts/setup.py doctor --help`. If it lists

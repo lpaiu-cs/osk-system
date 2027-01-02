@@ -948,7 +948,8 @@ def _checked(vault: Vault, read_tools, idx) -> tuple:
     """검증을 돌리고 그 결과를 이 기기에 남긴다(`health_check.record`). 세션 시작의 점검 알림이 그 기록을
     읽으므로, 고친 뒤 `doctor --vault`를 돌리면 알림이 그 자리에서 사라진다."""
     started = time.time()       # 결과는 재기 시작한 시각으로 가린다 — 늦게 끝난 옛 점검이 이것을 덮지 않는다
-    rep = validate.run(vault, read_tools, idx=idx)
+    # 하루 한 번의 점검과 같은 이름으로 남긴다. 보이는 이름은 노드 수를 품어, 같은 실패가 새 문제로 다시 뜬다.
+    rep = validate.run(vault, read_tools, full=True, idx=idx)
     plans = _due(vault)
     queue = []  # Keep cursors for the detailed report only. Never cache them in the health record.
     usage = health_check.collect(vault, started,
@@ -1083,11 +1084,11 @@ def _usage_items(usage: dict) -> list[dict]:
     if failed:
         items.append(_item("info", "Repeated review failures",
                            f"Chats: {failed}. Each is reviewed in the chat, then retried in the background a day after "
-                           "its last failure. Scheduled review takes the chats that have ended."))
+                           "its last failure. Scheduled review, where it runs, takes the chats that have ended."))
     if week:
         items.append(_item("info", "Unreviewed chats idle for a week",
-                           f"Chats: {week} (four weeks or longer: {four_weeks}). Scheduled review works through older chats "
-                           "over about four weeks. Only a longer wait raises a notice."))
+                           f"Chats: {week} (four weeks or longer: {four_weeks}). Scheduled review, where it runs, works "
+                           "through older chats over about four weeks. Only a longer wait raises a notice."))
     if legacy := growth.get("legacy_eligible_turns"):
         items.append(_item("info", "Older stored turns",
                            f"The backlog includes {legacy} stored {'turn' if legacy == 1 else 'turns'} "

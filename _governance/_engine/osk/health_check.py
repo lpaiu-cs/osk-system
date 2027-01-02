@@ -83,7 +83,8 @@ def record(vault: Vault, verdict: str, failures: dict[str, int], started: float 
     """점검을 잰 쪽이 결과를 남긴다 — 검증기의 verdict와 실패한 검사마다의 건수. `started`는 그 점검을 재기
     시작한 시각이다. 더 늦게 시작한 점검의 결과가 이미 남아 있으면 남기지 않고 False다 — 먼저 시작해 늦게
     끝난 결과가 새 결과를 덮지 않는다. 사용자에게 무엇을 알렸는지(`told`)는 문제가 이어지는 동안만 둔다.
-    풀린 문제는 지우고 줄어든 검증 실패는 그 수로 낮춘다 — 다시 생기거나 다시 늘면 새 소식이다."""
+    풀린 문제는 지우고 줄어든 검증 실패는 그 수로 낮춘다 — 다시 생기거나 다시 늘면 새 소식이다. 이번에 재지 못한
+    사용 경고는 풀린 것이 아니므로 그대로 둔다."""
     started = time.time() if started is None else started
     with conversation_state.locked_path(_path(vault)):
         state = _read(vault)
@@ -93,8 +94,9 @@ def record(vault: Vault, verdict: str, failures: dict[str, int], started: float 
                   "failures": {name: n for name, n in sorted(failures.items()) if n}}
         if result.get("error_at", 0) <= started:
             result.pop("error_at", None)
-        issues = _issues(result)
-        result["told"] = {name: min(n, issues[name]) for name, n in state.get("told", {}).items() if name in issues}
+        issues, unseen = _issues(result), usage_health.partial(result["usage"])
+        result["told"] = {name: min(n, issues.get(name, n)) for name, n in state.get("told", {}).items()
+                          if name in issues or unseen and name.startswith("usage/")}
         _write(vault, result)
     return True
 
@@ -155,9 +157,11 @@ def _issues(state: dict) -> dict:
     # issue needs a new receipt. Health measurements contain no conversation text.
     failures = state.get("failures") if state.get("verdict") == "FAIL" else {}
     issues = dict(failures) if isinstance(failures, dict) else {}
-    # Usage counts move every day. Whether one is open is the issue, not how many.
-    for name in (state.get("usage") or {}).get("alerts", {}):
-        issues["usage/" + name] = 1
+    # A waiting count moves every day. Whether one is open is the issue, not how many. Nor is setting up
+    # the daily run, which only changes the words of the same wait.
+    for name, item in (state.get("usage") or {}).get("alerts", {}).items():
+        kind = usage_health.IDLE if name == usage_health.IDLE_NO_LOG else name
+        issues["usage/" + kind] = item["count"] if name in usage_health.EACH else 1
     if "error_at" in state:
         issues["usage/Latest health check failed"] = 1
     return issues
@@ -253,11 +257,12 @@ def mark_told(vault: Vault, failures: dict) -> None:
     """그 실패를 사용자에게 알렸다고 적는다 — 같은 실패는 다시 사용자에게 알리지 않는다. `failures`는
     알림이 실제로 전한 것이다(`session_notice`의 셋째 값): 알림을 만든 뒤 점검 결과가 바뀌었으면 지금의
     실패는 그것과 다르므로 다음 세션에 알린다. 그 사이 점검이 통과했으면 적지 않는다 — 통과 뒤의 실패는
-    같은 것이어도 새 소식이다."""
+    같은 것이어도 새 소식이다. 이번에 재지 못해 남겨 둔 것(`record`)은 함께 둔다."""
     with conversation_state.locked_path(_path(vault)):
         state = _read(vault)
-        if failures and _issues(state) == failures and state.get("told") != failures:
-            _write(vault, {**state, "told": failures})
+        told = {**state.get("told", {}), **failures}
+        if failures and _issues(state) == failures and state.get("told") != told:
+            _write(vault, {**state, "told": told})
 
 
 def acknowledge(vault: Vault, said: str) -> dict:
