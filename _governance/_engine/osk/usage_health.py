@@ -172,9 +172,9 @@ def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: 
     try:
         problems = growth_ops.status(vault)
         flag("Review sign-in required", sum(i["affected"] for i in problems if i["code"] == growth_ops.SIGN_IN), "urgent")
-        # One failure can pass on its own. Failed captures are counted below, from the chats themselves.
-        out["run_problems"] = sorted({i["code"] for i in problems if i["count"] > i["affected"]
-                                      and i["code"] not in (growth_ops.SIGN_IN, growth_ops.CAPTURE)})
+        # One failure can pass on its own.
+        out["run_problems"] = sorted({i["code"] for i in problems
+                                      if i["count"] > i["affected"] and i["code"] != growth_ops.SIGN_IN})
         flag("Recurring scheduled run problems", len(out["run_problems"]))
     except _FAILED:
         flag("Could not check scheduled run problems", 1)

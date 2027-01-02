@@ -12,7 +12,6 @@ from .vault import Vault
 
 
 SIGN_IN = "worker.auth_failed"
-CAPTURE = "plan.capture_failed"
 KEEP = timedelta(days=1)            # callers still read the output just after a run
 KEEP_FAILED = timedelta(days=30)    # the ledger has the code, only these files have the details
 _RECORD = Path(".osk/growth/operations.json")
@@ -73,20 +72,6 @@ def observe(vault, checks):
 def sign_in_required(vault, provider, work):
     """The CLI itself said so. The provider's next successful run closes it (`run_locked`)."""
     observe(vault, [("auth:" + provider, work, SIGN_IN)])
-
-
-def capture(vault, result):
-    """A capture can succeed without appending a turn. Only close a known, attempted recovery."""
-    checks = []
-    unknown = False
-    for item in (*result.get("captures", []), *result.get("errors", [])):
-        if not item.get("conversation_id"):
-            unknown = True
-            continue
-        target = f"capture:{item.get('harness')}:{item.get('conversation_id')}"
-        checks.append((target, "scope", None if item.get("ok") else CAPTURE))
-    checks.append(("inventory", "scope", "plan.inventory_failed" if unknown else None))
-    observe(vault, checks)
 
 
 def run_locked(vault, plan, row):

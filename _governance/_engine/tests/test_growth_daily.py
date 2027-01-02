@@ -112,10 +112,6 @@ class DailyTests(unittest.TestCase):
             assert not ops.status(VAULT) and not alerts()['run_problems']
             observe('worker.timeout')
             assert ops.status(VAULT)[0]['count']==1
-            # Failed captures have their own alert, counted from the chats.
-            for _ in range(2):
-                ops.capture(VAULT,{'captures':[dict(harness='c',conversation_id='PRIVATE',ok=False)]})
-            assert not alerts()['run_problems'] and 'PRIVATE' not in str(ops.status(VAULT))
             # Listing a problem never starts a worker.
             with patch.object(growth,'_launch',side_effect=AssertionError('unexpected worker')):
                 day=growth_daily.daily(VAULT,[[sys.executable,'-c','pass']],invocation='manual')

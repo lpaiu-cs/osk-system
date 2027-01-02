@@ -495,7 +495,6 @@ def _work_day(vault, commands, invocation, backlog, now, batches):
     by = _by_provider(commands)
     errors = []
     captured, failed = _capture_first(vault)
-    growth_ops.capture(vault, captured)
     if failed:
         errors.append({"capture": failed})
     rows = growth_ledger.ledger_records(vault)

@@ -1168,8 +1168,6 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                                   timeout, manifest, offer)
             # Selecting profile turns can read whole transcripts. Keep it outside the write lock.
             catchup, since = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
-            if capture and scope_job is None and "scope_jobs" in wanted:
-                growth_ops.capture(vault, catchup)
             scope_jobs = catchup["jobs"]
             with core.mutation_lock(vault):
                 if not recovering:
