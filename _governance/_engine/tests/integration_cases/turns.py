@@ -87,7 +87,57 @@ class TurnCases:
         # A real human turn with missing response still needs a diagnostic.
         rows.insert(2, {'type':'event_msg', 'payload':{'type':'user_message', 'message':'real question'}})
         self.transcript(rows)
-        self.assertTrue(transcripts.read(str(self.path), 'codex', self.sid)['diagnostics'])
+        self.assertEqual(transcripts.read(str(self.path), 'codex', self.sid)['coverage']['skipped_turns'],
+                         [{'id': 'compact', 'reason': 'missing native trace'}])
+
+    def test_codex_closed_gaps_do_not_block_the_verified_turns_or_hide_an_open_tail(self):
+        rows = [{"type": "session_meta", "payload": {"id": self.sid}}] + codex_round(1)
+        empty = codex_round(2)
+        empty[-1]["payload"]["last_agent_message"] = None
+        commentary = codex_round(3)
+        commentary[6]["payload"]["phase"] = "commentary"
+        commentary[-1]["payload"]["last_agent_message"] = None
+        rows += empty[:4] + empty[-1:] + commentary[:7] + commentary[-1:] + codex_round(4)
+        self.transcript(rows)
+        captured = self.capture("codex")
+        self.assertEqual((captured["capture_error"], captured["capture_pending"]), (None, False))
+        self.assertEqual(captured["coverage"]["skipped_turns"], [
+            {"id": "turn-2", "reason": "missing native trace"},
+            {"id": "turn-3", "reason": "missing final answer"}])
+        job = it.prompt(VAULT, "codex", self.sid, include_organization=False)
+        self.assertTrue(conversation_state.review_sources_ready(job))
+        self.assertEqual(job["pending_refs"], [raw.native_ref("codex", self.sid, f"turn-{n}") for n in (1, 4)])
+        reviewed = conversation_review.acknowledge(VAULT, "codex", self.sid, job["through"], "no_value", "Fixture.")
+        self.assertEqual((reviewed["reviewed_rounds"], reviewed["pending"]), (2, False))
+        self.transcript(rows + codex_round(5, finished=False))
+        live = self.capture("codex")
+        self.assertEqual((live["capture_pending"], live["capture_error"], live["appended"]), (True, None, 0))
+        self.assertEqual(live["coverage"], captured["coverage"])
+
+    def test_codex_turn_bound_user_text_only_fills_a_missing_input(self):
+        header = [{"type": "session_meta", "payload": {"id": self.sid}}]
+        rows = codex_round(1)
+        meta = {"turn_id": "turn-1", "content_item_kinds": ["user.text"]}
+        rows[2]["payload"]["internal_chat_message_metadata_passthrough"] = meta
+        self.transcript(header + rows[:3] + rows[4:])
+        [turn] = self.turns("codex")
+        self.assertFalse(turn.get("automatic_input"))
+        self.assertEqual(json.loads(turn["user"]), {"content": [{"type": "text", "text": "question 1"}]})
+        # The primary envelope wins in either order, with the exact bytes already tracked.
+        self.transcript(header + rows[:2] + rows[3:])
+        [original] = self.turns("codex")
+        for inputs in (rows[2:4], rows[3:1:-1]):
+            self.transcript(header + rows[:2] + inputs + rows[4:])
+            [actual] = self.turns("codex")
+            self.assertEqual(conversation_capture.turn_hashes(actual), conversation_capture.turn_hashes(original))
+        for kind, tid in (("environments.environment_context", "turn-1"), ("user.text", None)):
+            meta.update(content_item_kinds=[kind], turn_id=tid)
+            self.transcript(header + rows[:3] + rows[4:])
+            self.assertEqual(self.turns("codex"), [])
+        meta.update(content_item_kinds=["user.text"], turn_id="foreign")
+        self.transcript(header + rows[:3] + rows[4:])
+        with self.assertRaisesRegex(ValueError, "response identity mismatch"):
+            self.turns("codex")
 
 
     def test_failed_codex_turn_and_inputless_retry_keep_observed_evidence(self):
@@ -508,7 +558,7 @@ class TurnCases:
         aborted = {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": "turn-1"}}
         self.transcript(header + rows[:3] + [native, aborted])
         self.assertEqual(transcripts.read(str(self.path), "codex", self.sid)["rounds"][0]["completion"], "aborted")
-        # response_item user also carries injected context; it is not a fallback prompt.
+        # An untyped response_item can also be injected context.
         self.transcript(header + rows[:3] + rows[4:])
         self.assertEqual(transcripts.read(str(self.path), "codex", self.sid)["rounds"], [])
 
@@ -531,8 +581,9 @@ class TurnCases:
         self.transcript([{"type":"session_meta","payload":{"id":self.sid}}] + unknown
                         + [{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn-3"}}])
         parsed = transcripts.read(str(self.path), 'codex', self.sid)
-        self.assertTrue(parsed['pending_tail'])
-        self.assertIn('missing input for aborted', parsed['diagnostics'][0])
+        self.assertFalse(parsed['pending_tail'])
+        self.assertEqual(parsed['coverage']['skipped_turns'],
+                         [{'id': 'turn-3', 'reason': 'missing input for aborted turn'}])
         # Session initialization may abort before any user/agent activity.
         self.transcript([{"type":"session_meta","payload":{"id":self.sid}}, unknown[0],
                          {"type":"response_item","payload":{"type":"message","role":"user",

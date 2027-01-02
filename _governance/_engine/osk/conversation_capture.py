@@ -51,8 +51,20 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
                 "next_action": "If the source becomes available again, capture the same conversation to "
                                "resume. `source_lost.refs` retains references to the original turns that "
                                "could not be reviewed."}
-    if s.get("capture_error"):
+    # Reread skipped Codex turns once per engine, even with no pending refs and an
+    # unchanged source. Earlier readers reported these gaps as read errors.
+    error = s.get("capture_error")
+    if error:
         phase, basis = _failure_phase(s)
+        incomplete = s.get("capture_refused") is False
+    else:
+        phase, basis = "read", "coverage"
+        incomplete = bool((s.get("coverage") or {}).get("skipped_turns"))
+    if (phase == "read" and incomplete and s["harness"] == "codex" and s.get("native_fingerprint")
+            and s.get("capture_read_engine") != epoch.loaded()):
+        return {"state": "retryable", "phase": phase, "basis": basis,
+                "next_action": "Retry the incomplete Codex transcript with the current reader."}
+    if error:
         if phase == "source":
             # A recorded miss is checked too: Codex compresses a cold rollout in place (#203).
             try:
@@ -74,12 +86,6 @@ def _capture_recovery(vault: Vault, s: dict) -> dict:
                     phase = "awaiting_native"
         if refused(s, phase):
             return _refusal_advice(s, phase, basis)
-        # An older reader could accept a Codex file but skip its first turn.
-        # With no other turns, neither the fingerprint nor pending refs trigger a retry.
-        if (phase == "read" and s["harness"] == "codex" and s.get("native_fingerprint")
-                and s.get("capture_refused") is False and s.get("capture_read_engine") != epoch.loaded()):
-            return {"state": "retryable", "phase": phase, "basis": basis,
-                    "next_action": "Retry the incomplete Codex transcript with the current reader."}
         actions = {
             "awaiting_native": "Capture the same conversation again once its source has been created.",
             "landing": "Keep the conversation's existing scope and verify the specified project key and "
@@ -245,8 +251,9 @@ def _fork_parent_turns(s: dict, parsed: dict) -> list:
         raise ValueError("Codex fork parent turns must precede the conversation's own; not captured")
     inherited = s.get("inherited") or {}
     known = inherited.get("rounds")
-    # Pre-6.4.2 readers skipped some thread deliveries and explicit resumes.
-    recover = (known is not None and not inherited.get("inputs_checked")
+    # The earlier True marker covered thread deliveries and resumes only.
+    checked = inherited.get("inputs_checked")
+    recover = (known is not None and checked != "user.text"
                and len(parent) > len(known) and _same_fork_base(s, parsed))
     pinned = []
     pos = 0
@@ -259,14 +266,15 @@ def _fork_parent_turns(s: dict, parsed: dict) -> list:
                 raise ValueError("inherited native prefix changed; not captured")
             pinned.append(saved)
             pos += 1
-        elif known is None or (recover and r.get("recovered_input")):
+        elif known is None or (recover and r.get("recovered_input")
+                               and (not checked or r["recovered_input"] == "user.text")):
             pinned.append({"id": r["id"], "ref": ref, "hash": hashes[0]})
         else:
             raise ValueError("inherited native prefix changed; not captured")
     if known is not None and pos != len(known):
         raise ValueError("inherited native prefix changed; not captured")
     if pinned:
-        s["inherited"] = {"rounds": pinned, "inputs_checked": True}
+        s["inherited"] = {"rounds": pinned, "inputs_checked": "user.text"}
     return rounds[len(parent):]
 
 
@@ -779,8 +787,8 @@ def _capture_apply(vault: Vault, p: Path, s: dict, parsed: dict, native_path: st
         s.pop("codex_revert_pending", None)
         s["coverage"] = coverage
         if s["capture_error"]:
-            s["capture_failure_phase"], s["capture_refused"] = "read", False   # 쓰이는 중인 꼬리 — 다시 읽으면 풀린다
-        else:
+            s["capture_failure_phase"], s["capture_refused"] = "read", False
+        elif not coverage.get("skipped_turns"):
             s.pop("capture_read_engine", None)
         s["native_fingerprint"] = parsed["native_fingerprint"]
         conversation_state.save_state(p, s)
