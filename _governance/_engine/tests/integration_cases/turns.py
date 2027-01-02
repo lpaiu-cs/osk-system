@@ -114,31 +114,31 @@ class TurnCases:
         self.assertEqual((live["capture_pending"], live["capture_error"], live["appended"]), (True, None, 0))
         self.assertEqual(live["coverage"], captured["coverage"])
 
-    def test_codex_turn_bound_user_text_only_fills_a_missing_input(self):
+    def test_codex_reads_the_unnamed_answer_of_a_converted_chat(self):
         header = [{"type": "session_meta", "payload": {"id": self.sid}}]
         rows = codex_round(1)
-        meta = {"turn_id": "turn-1", "content_item_kinds": ["user.text"]}
-        rows[2]["payload"]["internal_chat_message_metadata_passthrough"] = meta
-        self.transcript(header + rows[:3] + rows[4:])
-        [turn] = self.turns("codex")
-        self.assertFalse(turn.get("automatic_input"))
-        self.assertEqual(json.loads(turn["user"]), {"content": [{"type": "text", "text": "question 1"}]})
-        # The primary envelope wins in either order, with the exact bytes already tracked.
-        self.transcript(header + rows[:2] + rows[3:])
-        [original] = self.turns("codex")
-        for inputs in (rows[2:4], rows[3:1:-1]):
-            self.transcript(header + rows[:2] + inputs + rows[4:])
-            [actual] = self.turns("codex")
-            self.assertEqual(conversation_capture.turn_hashes(actual), conversation_capture.turn_hashes(original))
-        for kind, tid in (("environments.environment_context", "turn-1"), ("user.text", None)):
-            meta.update(content_item_kinds=[kind], turn_id=tid)
-            self.transcript(header + rows[:3] + rows[4:])
-            self.assertEqual(self.turns("codex"), [])
-        meta.update(content_item_kinds=["user.text"], turn_id="foreign")
-        self.transcript(header + rows[:3] + rows[4:])
-        with self.assertRaisesRegex(ValueError, "response identity mismatch"):
-            self.turns("codex")
-
+        del rows[7]  # a converted chat has no agent_message event
+        rows[-1]["payload"]["last_agent_message"] = None
+        context = {"type": "response_item", "payload": {"type": "message", "role": "user",
+                   "content": [{"type": "input_text", "text": "# Context from my IDE setup"}]}}
+        for phase in ({}, {"phase": None}):
+            rows[6]["payload"] = {**rows[6]["payload"], **phase}
+            for before_end in ([], [context]):
+                self.transcript(header + rows[:-1] + before_end + rows[-1:] + codex_round(2))
+                parsed = transcripts.read(str(self.path), "codex", self.sid)
+                self.assertEqual([(r["id"], r["completion"]) for r in parsed["rounds"]],
+                                 [("turn-1", "completed"), ("turn-2", "completed")])
+                self.assertIn("answer 1", parsed["rounds"][0]["agent"])
+                self.assertNotIn("skipped_turns", parsed["coverage"])
+        # Work after the message, or a message named as commentary, leaves no answer.
+        named = json.loads(json.dumps(rows[6]))
+        named["payload"]["phase"] = "commentary"
+        for middle in (rows[6:7] + rows[4:6], [named], rows[6:7] + [named]):
+            self.transcript(header + rows[:4] + middle + rows[-1:] + codex_round(2))
+            parsed = transcripts.read(str(self.path), "codex", self.sid)
+            self.assertEqual([r["id"] for r in parsed["rounds"]], ["turn-2"])
+            self.assertEqual(parsed["coverage"]["skipped_turns"],
+                             [{"id": "turn-1", "reason": "missing final answer"}])
 
     def test_failed_codex_turn_and_inputless_retry_keep_observed_evidence(self):
         failed = codex_round(1)
@@ -558,9 +558,15 @@ class TurnCases:
         aborted = {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": "turn-1"}}
         self.transcript(header + rows[:3] + [native, aborted])
         self.assertEqual(transcripts.read(str(self.path), "codex", self.sid)["rounds"][0]["completion"], "aborted")
-        # An untyped response_item can also be injected context.
-        self.transcript(header + rows[:3] + rows[4:])
-        self.assertEqual(transcripts.read(str(self.path), "codex", self.sid)["rounds"], [])
+        # response_item user also carries injected context; it is not a fallback prompt.
+        # Its user.text mark is no proof either: a parent agent's instruction has the same one.
+        for meta in ({}, {"turn_id": "turn-1", "content_item_kinds": ["user.text"]}):
+            rows[2]["payload"]["internal_chat_message_metadata_passthrough"] = meta
+            self.transcript(header + rows[:3] + rows[4:])
+            parsed = transcripts.read(str(self.path), "codex", self.sid)
+            self.assertEqual(parsed["rounds"], [])
+            self.assertEqual(parsed["coverage"]["skipped_turns"],
+                             [{"id": "turn-1", "reason": "missing input for completed turn"}])
 
     def test_aborted_turn_is_separate_terminal_evidence(self):
         rows = [{"type": "session_meta", "payload": {"id": self.sid}}] + codex_round(1, finished=False)

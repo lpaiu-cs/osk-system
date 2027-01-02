@@ -154,6 +154,12 @@ class GrowthStatusTests(unittest.TestCase):
             assert moved.read_bytes() == before, 'the check landed the chat'
             shown, = [i for i in doctor._usage_items(data) if i['check'] == 'Repeated review failures']
             assert shown['level'] == 'info' and 'Chats: 1.' in shown['detail'], shown
+            # A turn that Codex ended without a reply has nothing for the user to do either.
+            assert 'Turns not captured' not in str(doctor._usage_items(data))
+            cursor('gap', 1, 1, prompt_count=1, coverage={'skipped_turns':[{'id':'t','reason':'missing native trace'}]})
+            data = observe()
+            shown, = [i for i in doctor._usage_items(data) if i['check'] == 'Turns not captured']
+            assert shown['level'] == 'info' and 'Turns: 1.' in shown['detail'] and not data['alerts'], shown
             H.record(VAULT, 'PASS', {}, usage=data)
             assert H.session_notice(VAULT) == ('', '', None)
             # These wait for the user: a destination that is gone, a missing package, two copies of one source.

@@ -96,7 +96,7 @@
  "16-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
   {"label": "none", "rules": null, "expect": {"raised": "ValueError: Codex page contains a foreign session identity"}}]},
  "17-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
-  {"label": "none", "rules": null, "expect": {"rounds": [], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "skipped_turns": [{"id": "u2", "reason": "missing final answer"}], "sha256": "39b1c0da51f19e108ba1922b78dded1e68aecc407ebeea13f7f7ada35a4bb00d"}}]},
+  {"label": "none", "rules": null, "expect": {"rounds": [["u2", "completed", 57]], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "sha256": "22dfb987c36198268ba471e6678fc5264ab35f25bf26c28222b0cca4ee76d7fe"}}]},
  "18-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
   {"label": "none", "rules": null, "expect": {"rounds": [["u2", "completed", 38], ["u21", "completed", 49], ["u26", "completed", 58]], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "sha256": "9d9082466f441d279d32ce9c9832b7f2abacf3997f68339a0ac77cefd2177da0"}}]},
  "19-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [

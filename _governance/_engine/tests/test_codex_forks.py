@@ -470,18 +470,23 @@ class CodexForkTests(unittest.TestCase):
                     self.assertEqual(saved["rounds"], old["rounds"])
                     self.assertEqual(saved["reviews"], old["reviews"])
 
-    def test_fork_can_recover_typed_parent_text_after_trigger_inputs_were_checked(self):
-        first = turn(self.parent, "p1")
-        first[1] = event("response_item", type="message", role="user",
-                         content=[{"type": "input_text", "text": "parent question"}],
-                         internal_chat_message_metadata_passthrough={"turn_id": "p1", "content_item_kinds": ["user.text"]})
-        cursor, old, complete = self.inherited_cursor(first, "typed")
-        old["inherited"]["inputs_checked"] = True
-        conversation_state.save_state(cursor, old)
-        restored = conversation_capture.capture(VAULT, "codex", self.child, None, "forks")
-        self.assertTrue(restored["ok"], restored["capture_error"])
-        self.assertEqual(restored["pending_refs"], [])
-        self.assertEqual(json.loads(cursor.read_text(encoding="utf-8"))["inherited"], complete)
+    def test_fork_recovers_the_unnamed_answer_of_a_converted_parent_once(self):
+        for checked in (False, True):
+            with self.subTest(checked=checked):
+                first = turn(self.parent, "p1")
+                first[-1]["payload"]["last_agent_message"] = None
+                for row in first:
+                    row["payload"].pop("phase", None)
+                cursor, old, complete = self.inherited_cursor(first, str(checked))
+                self.assertTrue(complete["inputs_checked"] and complete["answers_checked"])
+                # v7.3.0 had already checked the inputs when it left this turn out.
+                old["inherited"].update({"inputs_checked": True}, **({"answers_checked": True} if checked else {}))
+                conversation_state.save_state(cursor, old)
+                found = conversation_capture.capture(VAULT, "codex", self.child, None, "forks")
+                self.assertEqual(found["ok"], not checked, found["capture_error"])
+                self.assertEqual(found["pending_refs"], [])
+                saved = json.loads(cursor.read_text(encoding="utf-8"))
+                self.assertEqual(saved["inherited"], old["inherited"] if checked else complete)
 
     def test_fork_refuses_other_parent_edits_even_beside_a_recovered_trigger(self):
         for case in ("ordinary", "late_input", "delivered", "hash", "owner", "removed", "order",

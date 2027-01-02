@@ -54,6 +54,7 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
         counts["blocked"] += recovery["state"] in ("action_required", "refused")
         counts["blocked_needs_user"] += conversation_capture.needs_user(vault, s, recovery)
         counts["lost_turns"] += len((s.get("source_lost") or {}).get("refs", []))
+        counts["skipped_turns"] += len((s.get("coverage") or {}).get("skipped_turns", ()))
         refs = view["pending_refs"]
         counts["pending_turns"] += len(refs)
         counts["eligible_turns"] += eligible

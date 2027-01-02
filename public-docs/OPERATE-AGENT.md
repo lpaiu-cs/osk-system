@@ -327,6 +327,9 @@ Check `tracking` for a read-only comparison with the original chat.
 - Report completed turns as up to date only when `tracking.state` is
   `current` and there is no `capture_error`. A true `pending_tail` means
   the last turn is still open. Do not count it as a missing reply.
+- `skipped_turns` counts turns that ended without an input or a reply OSK
+  can read. OSK does not store them. Report a count above zero, also for
+  `current` and `empty`. The original chat still has what the app recorded.
 - For `behind`, report `uncaptured_rounds` completed turns awaiting capture.
   A zero count here means earlier turns changed. Keep the original chat.
 - For `empty` there are no completed turns of this chat to check. For
@@ -590,9 +593,10 @@ with the same verdict line:
 - **Leftovers** the scheduled review did not finish: recheck candidates,
   stuck captures, a scope memory waiting for recovery, tidy work, and protected
   folders with pending changes. Each line says who does what; pending changes
-  are the user's to approve or revert. `Repeated review failures` and
-  `Unreviewed chats idle for a week` are information: OSK retries the first,
-  and scheduled review works through the second where it is set up.
+  are the user's to approve or revert. `Repeated review failures`,
+  `Unreviewed chats idle for a week` and `Turns not captured` are information:
+  OSK retries the first, scheduled review works through the second where it is
+  set up, and the third needs no action.
 
 **Check the installed doctor before suggesting changes.** From the vault root run
 `python _governance/_engine/scripts/setup.py doctor --help`. If it lists

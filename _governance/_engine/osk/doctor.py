@@ -1078,9 +1078,14 @@ def _usage_items(usage: dict) -> list[dict]:
         if a["projectless"]:
             items.append(_item("info", f"Project folders ({name})", f"Chats without a project: {a['projectless']}",
                                "Open a dedicated folder to group future chats."))
-    # OSK gets through these by itself, so they raise no alert (`usage_health.collect`).
-    failed, week, four_weeks = (sum(a[key] for a in growth.get("apps", {}).values())
-                           for key in ("repeated_failures", "idle_week", "idle_four_weeks"))
+    # OSK gets through these by itself, or nobody can fill them in. They raise no alert (`usage_health.collect`).
+    failed, week, four_weeks, skipped = (
+        sum(a[key] for a in growth.get("apps", {}).values())
+        for key in ("repeated_failures", "idle_week", "idle_four_weeks", "skipped_turns"))
+    if skipped:
+        items.append(_item("info", "Turns not captured",
+                           f"Turns: {skipped}. They ended without an input or a reply that OSK can read. The other "
+                           "turns of those chats are reviewed as usual."))
     if failed:
         items.append(_item("info", "Repeated review failures",
                            f"Chats: {failed}. Each is reviewed in the chat, then retried in the background a day after "

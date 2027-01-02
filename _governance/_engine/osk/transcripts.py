@@ -1013,9 +1013,9 @@ class _CodexTurns:
     def open(self, turn) -> None:
         """턴 하나의 것을 비운다. `turn`은 새로 열린 턴이거나, 닫힌 뒤의 None이다."""
         self.turn, self.users, self.trace = turn, [], []
-        self.response_texts = []
         self.fallback_input, self.delivery = None, None
         self.evidence, self.has_native_trace, self.compaction_seen = [], False, False
+        self.unnamed_answer = False
         self.user_formats.clear()
 
     def skip(self, reason: str) -> None:
@@ -1027,16 +1027,12 @@ class _CodexTurns:
                                 if self.resumable else [])
         # A later user message can supply the input. Only fill a gap at the end
         # of the turn, keeping every previously readable turn's hash intact.
-        recovered = None
-        if not inputs and self.fallback_input is not None:
-            recovered = "trigger"
+        recovered = not inputs and self.fallback_input is not None
+        if recovered:
             inputs = [self.fallback_input]
             if self.delivery:
                 results, index = self.delivery
                 del results[index]  # the delivery is now input, not also a tool result
-        if not inputs and self.response_texts:
-            recovered = "user.text"
-            inputs = [_dump({"content": [{"type": "text", "text": text}]}) for text in self.response_texts]
         if not inputs:
             if completion != "aborted" or self.has_native_trace:
                 self.skip(f"missing input for {completion} turn")
@@ -1047,11 +1043,11 @@ class _CodexTurns:
                 "agent": "\n\n".join(self.trace + _tool_evidence(self.evidence, f"codex:{self.sid}:{self.turn}")
                                       + ([_dump(_terminal(terminal))] if terminal else [])),
                 "end_line": line, "completion": completion})
-            if recovered != "user.text" and all(origin == "trigger" for origin, _ in self.user_formats):
+            if all(origin == "trigger" for origin, _ in self.user_formats):
                 self.rounds[-1]["automatic_input"] = True
             if recovered:
                 # Parser evidence only. A user message can quote the same trigger text.
-                self.rounds[-1]["recovered_input"] = recovered
+                self.rounds[-1]["recovered_input"] = True
             self.seen.add(self.turn)
         if completion in ("failed", "aborted", "interrupted"):
             if self.users:
@@ -1111,7 +1107,7 @@ class _CodexTurns:
             self.aborted(line, p)
 
     def started(self, line: int, p: dict) -> None:
-        if self.turn and (self.users or self.response_texts or self.has_native_trace):
+        if self.turn and (self.users or self.has_native_trace):
             self.finish("interrupted", line - 1, {
                 "type": "superseded", "turn_id": self.turn, "next_turn_id": p.get("turn_id")})
         self.open(p.get("turn_id"))
@@ -1156,14 +1152,6 @@ class _CodexTurns:
         meta = p.get("internal_chat_message_metadata_passthrough") or {}
         if meta.get("turn_id") not in (None, self.turn):
             raise ValueError(f"Codex response identity mismatch at line {line}")
-        # role=user also carries instructions and environment context. Only a turn-bound
-        # user.text item can stand in for a missing user_message or UserMessage.
-        if (event == "message" and p.get("role") == "user" and meta.get("turn_id") == self.turn
-                and meta.get("content_item_kinds") == ["user.text"]):
-            match p.get("content"):
-                case [{"type": "input_text", "text": str(text)}] if text.strip():
-                    self.response_texts.append(text)
-            return
         kind = self.trigger(p, event, meta)
         if kind == "thread_start":
             # Keep the ordinary tool result in place until finish knows who supplied the input.
@@ -1173,8 +1161,13 @@ class _CodexTurns:
             self.users.append(self.trigger_text(kind, p))
             self.user_formats.append(("trigger", None))
             return
-        if event == "message" and p.get("role") == "assistant" and p.get("phase") == "final_answer":
-            self.final_seen = True  # A quiet heartbeat may intentionally finish with empty text.
+        if event == "message" and p.get("role") == "assistant":
+            if p.get("phase") == "final_answer":
+                self.final_seen = True  # A quiet heartbeat may intentionally finish with empty text.
+            # A chat converted from Codex's old format has no phase, and its task_complete no answer.
+            self.unnamed_answer = "phase" not in p or p["phase"] is None
+        elif event != "message":
+            self.unnamed_answer = False  # Work went on after that message. It was no answer.
         # event_msg user/agent text mirrors response_item. Keep native tool
         # items and assistant responses once; never mistake tool output for
         # the human's next prompt.
@@ -1188,8 +1181,8 @@ class _CodexTurns:
 
     def maintenance(self, p: dict) -> bool:
         """Native maintenance completion has no dialogue to capture."""
-        return bool(self.compaction_seen and not self.users and not self.response_texts and not self.trace
-                    and not self.has_native_trace and not p.get("error") and not p.get("last_agent_message"))
+        return bool(self.compaction_seen and not self.users and not self.trace and not self.has_native_trace
+                    and not p.get("error") and not p.get("last_agent_message"))
 
     def completed(self, line: int, p: dict) -> None:
         if not self.turn or p.get("turn_id") != self.turn:
@@ -1198,16 +1191,19 @@ class _CodexTurns:
             self.trace.append(_dump({"type": "message", "role": "assistant", "phase": "final_answer",
                                      "content": p["last_agent_message"]}))
         # task_complete is authoritative; final_answer alone never commits.
+        named = bool(str(p.get("last_agent_message") or "").strip() or self.final_seen)
         if self.maintenance(p):
             pass
         elif p.get("error"):
             self.finish("failed", line, p)
         elif not self.has_native_trace:
             self.skip("missing native trace")
-        elif not (str(p.get("last_agent_message") or "").strip() or self.final_seen):
+        elif not (named or self.unnamed_answer):
             self.skip("missing final answer")
         else:
             self.finish("completed", line, p if not p.get("last_agent_message") else None)
+            if not named and self.rounds and self.rounds[-1]["id"] == self.turn:
+                self.rounds[-1]["recovered_answer"] = True  # Parser evidence, like `recovered_input`.
         self.open(None)
 
     def aborted(self, line: int, p: dict) -> None:

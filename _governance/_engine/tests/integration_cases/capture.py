@@ -25,8 +25,8 @@ class CaptureCases:
 
         def check(state, missing, tail):
             report = conversation_capture.tracking_status(VAULT, "claude", self.sid)
-            self.assertEqual(report["tracking"], {"state": state, "uncaptured_rounds": missing,
-                                                  "pending_tail": tail})
+            self.assertEqual(report["tracking"], {"state": state, "uncaptured_rounds": missing, "pending_tail": tail,
+                                                  "skipped_turns": None if state == "unverified" else 0})
             self.assertEqual(report["captured_rounds"], 1)
             self.assertEqual(path.read_bytes(), before)
             self.assertNotIn("answer 2", json.dumps(report))
@@ -52,10 +52,17 @@ class CaptureCases:
         report = json.loads(result.stdout)
         self.assertEqual(report["capture_recovery"]["state"], "ready")
         self.assertEqual(report["tracking"], {"state": "behind", "uncaptured_rounds": 1,
-                                              "pending_tail": False})
+                                              "pending_tail": False, "skipped_turns": 0})
         self.assertEqual(self.capture("codex")["appended"], 1)
         self.assertEqual(conversation_capture.tracking_status(VAULT, "codex", self.sid)["tracking"]["state"],
                          "current")
+        # A turn without a reply is not stored. The check says so beside `current`.
+        unanswered = codex_round(3)
+        unanswered[-1]["payload"]["last_agent_message"] = None
+        self.transcript(first + codex_round(2) + unanswered[:4] + unanswered[-1:])
+        self.assertEqual(self.capture("codex")["appended"], 0)
+        self.assertEqual(conversation_capture.tracking_status(VAULT, "codex", self.sid)["tracking"],
+                         {"state": "current", "uncaptured_rounds": 0, "pending_tail": False, "skipped_turns": 1})
 
     def test_missing_claude_native_file_persists_retry_before_harness_detection(self):
         base = Path(TMP.name) / "claude-home"

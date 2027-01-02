@@ -203,7 +203,7 @@ def tracking_status(vault: Vault, harness: str, conversation_id: str) -> dict:
     with conversation_state.state_lock(vault, harness, conversation_id) as p:
         s = conversation_state.load_state(vault, p, harness, conversation_id)
     view = state_view(vault, s)
-    view["tracking"] = {"state": "unverified", "uncaptured_rounds": None, "pending_tail": None}
+    view["tracking"] = {"state": "unverified", "uncaptured_rounds": None, "pending_tail": None, "skipped_turns": None}
     try:
         path = locate_transcript(vault, harness, conversation_id, s.get("capture_path") or s["transcript_path"])
         if not path:
@@ -225,7 +225,8 @@ def tracking_status(vault: Vault, harness: str, conversation_id: str) -> dict:
     except (OSError, ValueError, KeyError):
         return view
     state = "behind" if probe["rounds"] != s["rounds"] else "current" if rounds else "empty"
-    view["tracking"] = {"state": state, "uncaptured_rounds": appended, "pending_tail": parsed["pending_tail"]}
+    view["tracking"] = {"state": state, "uncaptured_rounds": appended, "pending_tail": parsed["pending_tail"],
+                        "skipped_turns": len(parsed["coverage"].get("skipped_turns", ()))}
     return view
 
 
@@ -267,10 +268,11 @@ def _fork_parent_turns(s: dict, parsed: dict) -> list:
         raise ValueError("Codex fork parent turns must precede the conversation's own; not captured")
     inherited = s.get("inherited") or {}
     known = inherited.get("rounds")
-    # The earlier True marker covered thread deliveries and resumes only.
-    checked = inherited.get("inputs_checked")
-    recover = (known is not None and checked != "user.text"
-               and len(parent) > len(known) and _same_fork_base(s, parsed))
+    # Earlier readers skipped some parent turns: thread deliveries and explicit resumes before 6.4.2,
+    # the unnamed answers of converted chats before #687. Each kind is added once.
+    late = [found for checked, found in (("inputs_checked", "recovered_input"), ("answers_checked", "recovered_answer"))
+            if not inherited.get(checked)]
+    recover = known is not None and len(parent) > len(known) and _same_fork_base(s, parsed)
     pinned = []
     pos = 0
     for r in parent:
@@ -282,15 +284,14 @@ def _fork_parent_turns(s: dict, parsed: dict) -> list:
                 raise ValueError("inherited native prefix changed; not captured")
             pinned.append(saved)
             pos += 1
-        elif known is None or (recover and r.get("recovered_input")
-                               and (not checked or r["recovered_input"] == "user.text")):
+        elif known is None or (recover and any(r.get(found) for found in late)):
             pinned.append({"id": r["id"], "ref": ref, "hash": hashes[0]})
         else:
             raise ValueError("inherited native prefix changed; not captured")
     if known is not None and pos != len(known):
         raise ValueError("inherited native prefix changed; not captured")
     if pinned:
-        s["inherited"] = {"rounds": pinned, "inputs_checked": "user.text"}
+        s["inherited"] = {"rounds": pinned, "inputs_checked": True, "answers_checked": True}
     return rounds[len(parent):]
 
 
