@@ -1063,8 +1063,9 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
         if status == "incomplete" and (not attempted or code) and output.exists():
             # A denial before any answer is free. A follow-up already used this assignment.
             if worker_usage.limited(vault, output, command):
-                if overview and not attempted and worker_usage.worked(output):
-                    cause = "worker.limit_reached"  # Sending the whole map again tomorrow could end the same way.
+                # Codex prints nothing while the model reasons, so a deadline alone shows that it worked.
+                if overview and not attempted and (error or worker_usage.worked(output)):
+                    cause = cause if error else "worker.limit_reached"
                 elif not attempted:
                     status = "limited"
             elif code and not error:
@@ -1076,7 +1077,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
             try:
                 if job and unfinished:
                     hub_review.postpone(vault, job, track=record_effort)
-                elif overview and not attempted and (code is None or status == "limited"):
+                elif overview and not attempted and (status == "limited" or code is None and not cleanup):
                     hub_activity.mark_overview(vault, started=False)
             except OSError:
                 status = "fault"

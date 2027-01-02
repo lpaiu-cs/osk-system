@@ -1869,7 +1869,7 @@ class OverviewTests(OrganizationCase):
             ids=known()
             changes(*ids)
             calls=[]
-            def run(n,reply=None,*,error=None,code=0,limited=False,events=()):
+            def run(n,reply=None,*,error=None,code=0,limited=False,events=(),cleanup=None):
                 day(n)
                 def launch(vault,cmd,text,env,cwd,left,directory):
                     data=json.loads(text.splitlines()[-1])
@@ -1877,7 +1877,7 @@ class OverviewTests(OrganizationCase):
                     if error=='killed':
                         raise SystemExit
                     (directory/'stdout.txt').write_text(chr(10).join(map(json.dumps,events)) or json.dumps(reply or {}))
-                    return ('missing',None,None) if 'rejected' in data else (error,code,None)
+                    return ('missing',None,None) if 'rejected' in data else (error,code,cleanup)
                 with (patch.object(growth,'_launch',launch),
                       patch.object(growth.worker_usage,'limited',return_value=limited),
                       patch.object(core,'now_iso',return_value=f'2026-09-{n:02}T10:00:00+09:00')):
@@ -1896,6 +1896,8 @@ class OverviewTests(OrganizationCase):
             opened=dict(type='item.completed',item=dict(type='mcp_tool_call'))
             for failure in (dict(reply={'osk_meta':dict(enqueue=[],skip=[])}),dict(code=1),
                             dict(error='timed out',code=1),dict(reply={'osk_meta':'all'}),
+                            dict(error='timed out',code=None,cleanup='still running'),
+                            dict(error='timed out',code=1,limited=True,events=[dict(type='turn.started')]),
                             dict(code=1,limited=True,events=[answered]),dict(code=1,limited=True,events=[opened])):
                 s=state()
                 s.get('meta_context',{}).pop('overview_tried',None)
@@ -1908,7 +1910,7 @@ class OverviewTests(OrganizationCase):
             organization.save_state(VAULT,s)
             try: run(8,error='killed')
             except SystemExit: pass
-            assert state()['meta_context']['overview_tried'] and calls==[True]*12
+            assert state()['meta_context']['overview_tried'] and calls==[True]*14
             assert run(9,{'osk_meta':dict(enqueue=[],skip=[root])})['ok']
             assert calls.pop() is False and not totals()
             # Ordinary selection succeeded, yet the failed overview stays an open problem.
