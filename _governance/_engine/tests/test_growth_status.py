@@ -17,6 +17,8 @@ from osk.vault import Vault
 VAULT = Vault.open()
 validate.make_mini_vault(VAULT, VAULT.root)
 (VAULT.root / '.git').mkdir(exist_ok=True)
+from osk import hub_activity
+hub_activity.install(VAULT, first=True)
 START = '2026-10-01T00:00:00+09:00'
 AT = '2026-10-01T12:00:00+09:00'
 END = '2026-10-02T00:00:00+09:00'

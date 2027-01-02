@@ -518,6 +518,56 @@
       ],
       "commands": {}
      },
+     "handoff": {
+      "help": "Designate the first shared reviewer or transfer it between checkouts",
+      "options": [
+       {
+        "flags": [
+         "--initial"
+        ],
+        "action": "_StoreTrueAction",
+        "nargs": 0,
+        "required": false,
+        "default": false,
+        "help": "Designate this checkout for an existing unassigned vault"
+       },
+       {
+        "flags": [
+         "--to"
+        ],
+        "action": "_StoreAction",
+        "required": false,
+        "help": "Relinquish shared reviews to this checkout ID"
+       },
+       {
+        "flags": [
+         "--from"
+        ],
+        "action": "_StoreAction",
+        "required": false,
+        "help": "Accept a transfer after syncing"
+       },
+       {
+        "flags": [
+         "--out"
+        ],
+        "action": "_StoreAction",
+        "required": false,
+        "help": "New private transfer file outside this vault"
+       }
+      ],
+      "commands": {},
+      "exclusive": [
+       {
+        "required": true,
+        "dests": [
+         "initial",
+         "to",
+         "source"
+        ]
+       }
+      ]
+     },
      "plan": {
       "options": [
        {

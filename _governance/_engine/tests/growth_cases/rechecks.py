@@ -167,6 +167,9 @@ class RecheckCases:
             assert 'no scheduled run' in text and 'SETUP' in text, text
             # a loop waits for the scheduled run: the fork does not take it
             assert 'Domain candidates and loops require a scheduled run' in text, text
+            with patch('osk.review_runner.owner', return_value=False):
+                assert not hook._organizes(VAULT)
+                assert 'fork will' not in hook._recheck_note(VAULT, Rechecks)
         """)
 
     def test_a_change_propagates_node_by_node_until_nothing_changes(self):

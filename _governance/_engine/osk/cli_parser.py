@@ -72,6 +72,12 @@ def _growth(sub) -> None:
     q.add_argument("--since", help="Start of the history range, inclusive (ISO timestamp, time zone required)")
     q.add_argument("--until", help="End of the history range, exclusive (ISO timestamp, time zone required, default: now)")
     q.add_argument("--preflight", action="store_true", help="Also use fork doctor to check the CLI and subscription authentication (no inference)")
+    q = gs.add_parser("handoff", help="Designate the first shared reviewer or transfer it between checkouts")
+    action = q.add_mutually_exclusive_group(required=True)
+    action.add_argument("--initial", action="store_true", help="Designate this checkout for an existing unassigned vault")
+    action.add_argument("--to", metavar="RUNNER_ID", help="Relinquish shared reviews to this checkout ID")
+    action.add_argument("--from", dest="source", metavar="FILE", help="Accept a transfer after syncing")
+    q.add_argument("--out", metavar="FILE", help="New private transfer file outside this vault")
     for name in ("plan", "prompt", "run"):
         q = gs.add_parser(name)
         q.add_argument("--limit", type=int, default=3)

@@ -50,7 +50,7 @@ if __name__ == "__main__":
 # 모듈 전역의 `search`를 재결속하면 `search.Searcher`가 죽는다(7차 치명).
 # 서버가 뜬 뒤에 디스크에서 새로 읽는 엔진 모듈이 늘면 안 된다 — 도는 프로세스는 뜬 시각의 코드를
 # 쥔다(`osk.epoch`). 그래서 쓰는 모듈은 함수 안이 아니라 여기서 읽는다. 구조 시험의 `late_loads`가 지킨다.
-from osk import (cases, containment, contract, distillation, epoch, graph, health_check, organization, prose, provenance_query,  # noqa: E402
+from osk import (cases, containment, contract, distillation, epoch, graph, health_check, organization, review_runner, prose, provenance_query,  # noqa: E402
                  raw, rechecks, update_check, validate, write, cluster_gate, node_checks, node_moves, nodefile,
                  conversation_cite, person_review, placement, hub_review)
 from osk.harness import NAMES, activation, runs as hook_runs  # noqa: E402
@@ -655,7 +655,8 @@ def _hook_sections(session: str, include) -> dict:
                 out[name] = ""
             else:
                 with core.mutation_lock(_vault()):
-                    jobs = organization.pending(_vault(), scopes, limit=1, record=False)
+                    jobs = (organization.pending(_vault(), scopes, limit=1, record=False)
+                            if review_runner.owner(_vault()) else [])
                 out[name] = "\n\n".join(t for t in (organization.hook_prompt(_vault(), jobs),
                                                    organization.bindings_prompt(_vault(), session)) if t)
         except Exception as e:                  # 조망은 죽지 않는다(시행령 §11)

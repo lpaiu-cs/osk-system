@@ -69,16 +69,19 @@ def _remaining(current: dict, state: dict) -> list[dict]:
 
 
 def _state_path(vault: Vault) -> Path:
-    # Worktrees share the mutation lock, but selections belong to this checkout.
-    root = os.path.normcase(str(vault.root.resolve()))
-    key = hashlib.sha256(root.encode()).hexdigest()[:16]
-    return core.local_lock_path(f"osk-organization-{key}.json", vault.root)
+    # A checkout keeps its review progress even if Git sync is enabled later.
+    return vault.root / ".osk" / "organization.json"
 
 
 def load_state(vault: Vault) -> dict:
     p = _state_path(vault)
     if not p.exists():
-        return {"version": 1, "plans": {}, "reviews": {}}
+        # v7.3.0 kept the queue beside the mutation lock. The next save uses the checkout.
+        root = os.path.normcase(str(vault.root.resolve()))
+        key = hashlib.sha256(root.encode()).hexdigest()[:16]
+        p = core.local_lock_path(f"osk-organization-{key}.json", vault.root)
+        if not p.exists():
+            return {"version": 1, "plans": {}, "reviews": {}}
     state = json.loads(core.read_shared(p))
     if state.get("version") != 1 or not all(isinstance(state.get(k), dict) for k in ("plans", "reviews")):
         raise ValueError("organization state is damaged; pending")

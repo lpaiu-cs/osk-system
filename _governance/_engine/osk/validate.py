@@ -142,7 +142,8 @@ def _ledgers(s: _Suite) -> list[str]:
     for p in [vault.signatures, vault.candidates, vault.pins, vault.routing, vault.validators, vault.roots,
               approvals.moves_path(vault), vault.evictions, vault.provenance,
               vault.ledger / "migration" / "events.jsonl", vault.ledger / "rechecks.jsonl",
-              vault.ledger / "update.jsonl", vault.ledger / "growth.jsonl", vault.ledger / "release.jsonl"]:
+              vault.ledger / "update.jsonl", vault.ledger / "growth.jsonl", vault.ledger / "hub_activity.jsonl",
+              vault.ledger / "release.jsonl"]:
         try:
             s.ledgers.append((p, ledger_read(p)))
         except (OSError, LedgerDamage) as e:

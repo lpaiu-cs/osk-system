@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from . import (codex_review, conversation_cite, conversation_state, core, growth_ledger, growth_plan, growth_reviews, harness as adapters,
-               hub_activity, hub_changes, hub_review, integration, organization, person_review, person_setup, person_synthesis, raw_view,
+               hub_activity, hub_changes, hub_review, review_runner, integration, organization, person_review, person_setup, person_synthesis, raw_view,
                rechecks, conversation_review, review_feedback, scope_memory, worker_metrics, worker_preflight,
                worker_process, worker_usage)
 from ._portalock import lock_exclusive, unlock
@@ -504,7 +504,7 @@ def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int,
     # 정기 실행이 없으면 이 scope의 조직 검토와 재검토를 fork가 맡는다 — 그런 설치에서는 fork가 유일한 길이다.
     # 정기 실행이 있으면 붙이지 않는다: fork가 같은 scope에 노드를 쓰면 조직 검토는 미뤄야 하고(`_QUEUE_RULES`),
     # 쓰지 않아도 대화 검토에 밀려 판정 없이 남았다(fork에 붙은 224건 가운데 143건).
-    alone = not growth_ledger.daily_active(vault, rows=rows)
+    alone = review_runner.owner(vault) and not growth_ledger.daily_active(vault, rows=rows)
     planned["organization_jobs"] = growth_plan.skip_stalled(
         organization.pending(vault, scopes, limit=min(len(scopes), 20)) if scopes and alone else [],
         stalled, 1, planned)
@@ -1125,6 +1125,16 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 if not scope_job:
                     return {"ok": False, "state": "stale"}
             wanted, exclude = set(growth_ledger.QUEUES if queues is None else queues), set(exclude)
+            context = "stop:unbound" if scope_job is not None else "daily"
+            if scope_job is None:
+                runner = review_runner.status(vault)
+                if daily:
+                    daily = {**daily, "runner_id": runner["runner_id"]}
+                if runner["role"] != "owner":
+                    context = "local"
+                    wanted &= {"scope_jobs"}
+                    if not wanted:
+                        return {"ok": True, "state": "skipped", "selected": 0, "runner": runner}
             if (daily_hubs and "organization_jobs" in wanted and checked["ok"]
                     and hub_review.META not in exclude and (offer := hub_activity.meta_input(vault))):
                 with core.mutation_lock(vault):
@@ -1157,10 +1167,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                                             if key in wanted and j["key"] not in exclude]
                 if daily:
                     planned["daily"] = daily
-                # Queue ownership is not the trigger. Keep older `daily` semantics for
-                # selection/fallback, and record only the caller's explicit attribution.
-                planned.update(work_context="daily" if scope_job is None else "stop:unbound",
-                               invocation=invocation, engine_rev=core.epoch.loaded())
+                # A local chat cannot establish that the vault's shared review queues ran.
+                planned.update(work_context=context, invocation=invocation, engine_rev=core.epoch.loaded())
                 if recovering:
                     planned["work_context"] = "recovery"
                 elif scope_job is not None and scope_job.get("session"):

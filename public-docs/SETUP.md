@@ -198,10 +198,11 @@ python _governance/_engine/scripts/setup.py --harness HOST --hooks-only --apply 
     보관함의 MCP만 연결하며 다른 도구를 차단한다. Claude는 내장 도구를 끄고
     이 보관함의 MCP만 연결한다. Windows에서 배치 파일이 검토 인자를 바꿀 수 있으면
     네이티브 CLI(`codex.exe` 또는 `claude.exe`)를 쓴다.
-    정기 실행은 한 기기에만 둔다 — 결과는 대장으로 모든
-    기기가 나눈다. 대화 원본은 기기마다 따로 있어, 다른 기기의 미검토 대화는 그 대화를
-    나눈 기기에서 검토해야 한다. 짧은 대화나 이전 버전에서 검토가 꺼져 있던 대화가 여기에
-    포함될 수 있다. 먼저 그 기기에서 `doctor --vault`로 대기 현황을 확인한다.
+    여러 기기에서 예약할 수 있다. 각 기기는 자기 기기의 미검토 대화를 처리하고,
+    첫 설치 사본만 메타 선별과 조직 검토 등 공용 작업을 맡는다. 추가 기기의 예약은 선택 사항이다.
+    기존 보관함은 `osk growth status`의 `runner.role`이 `unassigned`이면 기존 검토를 이어갈
+    한 사본에서 `osk growth handoff --initial`을 실행하고 동기화한다.
+    [기기별 실행량과 담당 변경](multi-device-review-design.md)을 참고한다.
   - `--sync` — 동기화 데몬(아래 '동기화 데몬')을 상시 서비스로 등록하고 띄운다. 먼저
     vault가 저장소 루트인지, 로컬 `main`이 있는지, 커밋할 작성자 정보가 있는지, `origin`의 fetch 주소와 모든 push 대상
     (`pushurl`·`pushInsteadOf`를 푼 실제 전송 자리)이 공개 정본이 아닌지, 묻지 않고 push할
@@ -428,7 +429,8 @@ sh osk-cli.sh --help       # vault 루트의 런처 — 같은 것(Windows: .\os
 | `developer show` / `developer exclude` / `developer delete` | 대화별 검토 결과 조회, 한 대화의 평가 삭제와 제외, 모든 평가 삭제 |
 | `developer report` | 이 기기에 남아 있는 피드백 집계와 개선 과제 검토 |
 | `growth plan` / `growth prompt` / `growth run` / `growth review` / `growth checkpoint` | Scope 비교 후보·미리보기·한정 실행·Domain 검토 결과·개별 작업 즉시 기록 |
-| `growth status` | 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
+| `growth handoff` | 기존 보관함의 [공용 검토 담당 지정과 인계](multi-device-review-design.md#3-담당-변경) |
+| `growth status` | 이 사본의 담당 여부, 현재 대기량과 기간별 성장 근거를 구분하는 읽기 전용 보고서 — [분모·판독 한계](growth-status.md) |
 | `fork unseal` | 원본을 확인할 수 없는 과거 차단을 직접 검토한 사용자가 대화형 터미널에서만 해제한다. `--harness <이름>` 필수 |
 | `fork doctor` | 구독 fork 준비 점검 — 시작/입력 훅과 같은 판정과 근거, 상태·설정을 쓰지 않는다 (아래) |
 | `display` | 인자 없이 이 기기의 표시 설정을 조회한다. `--language ko`로 언어를 고정하고 `--language auto`로 자동 판단을 다시 켠다. `--app APP --folder-tip off`로 해당 앱의 폴더 권유만 끈다. |

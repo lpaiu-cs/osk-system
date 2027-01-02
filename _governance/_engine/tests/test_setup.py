@@ -1327,6 +1327,8 @@ with mock.patch.object(S, '_baseline', return_value={'state':'record'}), \
      mock.patch.object(S, '_record_baseline', record):
     assert S.main(['--harness','claude','--no-schedule','--apply']) == 0
 assert not Fake.rows and not (root/'.osk'/'growth-command.json').exists()
+from osk import review_runner
+assert review_runner.status(VAULT)['role']=='owner'
 assert read(root/'.osk'/'response-growth.json')['claude']
 assert S.run(VAULT, apply=True, only=['claude'])[1] == 0 and not Fake.rows
 ''')

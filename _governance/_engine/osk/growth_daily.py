@@ -29,7 +29,7 @@ from pathlib import Path
 import time
 
 from . import (core, growth, integration, growth_plan, growth_status, raw, transcripts, conversation_capture,
-               conversation_review, conversation_state, growth_ledger, person_setup)
+               conversation_review, conversation_state, growth_ledger, person_setup, review_runner)
 from . import harness as adapters
 from ._portalock import lock_exclusive
 from .vault import Vault
@@ -397,19 +397,27 @@ def _week_limit(vault: Vault, rows: list[dict], by: dict, now: datetime, backlog
     return adjustment, fresh
 
 
-def _spent_today(rows: list[dict], day: str) -> tuple:
+def _local(plan, runner_id):
+    # Plans before the first designation still count on the transition day.
+    return not runner_id or (plan.get("daily") or {}).get("runner_id") in (None, runner_id)
+
+
+def _spent_today(rows: list[dict], day: str, runner_id=None) -> tuple:
     """그날 앞선 실행이 쓴 것 — `(다시 고르지 않을 작업, 큐마다 돈 작업 수, 쓴 초)`."""
     plans = {r["rid"]: r for r in rows if r.get("kind") == "plan"}
     today = [(plans[r["manifest"]], r) for r in rows if r.get("kind") == "run" and r.get("manifest") in plans
              and (plans[r["manifest"]].get("daily") or {}).get("day") == day]
-    exclude = {k for _, r in today for k in _excluded_today(r)}
+    # Public work follows the vault across a handoff. Only a conversation retry is local.
+    exclude = {k for p, r in today
+               if p["daily"].get("kind") != "scope" or _local(p, runner_id)
+               for k in _excluded_today(r)}
     # 같은 날 다시 불려도(수동 실행·재시작) L과 벽시계 예산은 그날 전체의 것이다. 한도에 거절된
     # 묶음은 다른 공급자가 다시 돌았으니 작업 수에 넣지 않는다 — 쓴 시간은 넣는다. 적체 일괄 실행의
     # 묶음은 L과 예산에 넣지 않는다 — 넣으면 그날 정기 실행의 재검토·정돈 묶음이 차례를 잃는다(#312 리뷰).
     # 그날 진척 없던 작업을 다시 고르지 않는 것(`exclude`)에는 넣는다.
     done, earlier = dict.fromkeys(QUEUES, 0), 0.0
     for plan, run in today:
-        if plan["daily"].get("backlog"):
+        if plan["daily"].get("backlog") or not _local(plan, runner_id):
             continue
         if plan["daily"].get("kind") in done and run.get("state") not in growth_ledger.WAITS:
             done[plan["daily"]["kind"]] += _counted(plan["daily"]["kind"], run)
@@ -483,12 +491,21 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
     rows = growth_ledger.ledger_records(vault)
     now = datetime.now(timezone.utc).astimezone()
     day = now.date().isoformat()
-    adjustment, fresh = _week_limit(vault, rows, by, now, backlog, errors)
+    runner = review_runner.status(vault)
+    # Existing scheduled checkouts can upgrade via sync without running setup.
+    if runner["runner_id"] is None and runner["role"] != "unavailable":
+        with core.mutation_lock(vault):
+            runner["runner_id"] = review_runner.identity(vault, create=True)
+    local = runner["runner_id"]
+    adjustment, fresh = _week_limit(vault, [r for r in rows if _local(r, local)], by, now, backlog, errors)
     recorded = fresh                 # 새로 정했으면 첫 묶음의 계획에 판단 근거를 싣는다
     limit = adjustment["limit"]
-    exclude, done, earlier = _spent_today(rows, day)
+    exclude, done, earlier = _spent_today(rows, day, local)
     until = _budget_end(started, earlier, backlog)
-    left, off, faults, streak = set(QUEUES), {}, {}, {}
+    shared = runner["role"] == "owner"
+    left = set(QUEUES) if shared else {"scope"}
+    available = limit if shared else limit - LIGHT_SIZE
+    off, faults, streak = {}, {}, {}
     batches, stop, skipped = [], None, {}
     dry = None                       # 재검토 대기열이 비었을 때까지 돈 묶음의 수
     while stop is None:
@@ -497,7 +514,7 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
         if kind is None and dry is not None and len(batches) > dry:      # 그 뒤의 묶음이 고친 노드에서 재검토가 생겼을 수 있다
             left.add("recheck")
             kind, dry = "recheck", None
-        stop = _day_stop(until, done, limit, kind, faults, backlog)
+        stop = _day_stop(until, done, available, kind, faults, backlog)
         if stop:
             break
         who, limits, skipped = _choose(vault, by, off)
@@ -535,7 +552,7 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
             left.discard(kind)       # 이 큐만 그날 멈춘다
     _note_day(vault, day, stop, batches, backlog, errors)
     # `done`과 `day_seconds`는 그날 앞선 실행까지 더한 값이다.
-    return {"ok": not errors, "state": stop, "day": day, "limit": limit, "done": done,
+    return {"ok": not errors, "state": stop, "day": day, "limit": limit, "done": done, "runner": runner,
             "elapsed_seconds": round(time.monotonic() - started),
             "day_seconds": round(time.monotonic() - started + earlier), "skipped": skipped,
             **({"backlog": True} if backlog else {}), "adjustment": adjustment if fresh else {"at": adjustment["at"], "limit": limit},
