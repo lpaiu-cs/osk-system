@@ -149,7 +149,7 @@ def _codex_sign_in_required(vault: Vault, executable: str) -> bool:
                                             str(vault.root), worker_preflight.subscription_env())
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    return worker_preflight.subscription_issue("codex", status) in ("login", "check")
+    return worker_preflight.subscription_issue("codex", status) in worker_preflight.SIGN_IN_ISSUES
 
 
 def pause_reason(vault: Vault, who: str, command: list[str], *, extra: bool = False) -> tuple[str | None, dict | None]:
@@ -244,22 +244,17 @@ def failure(output: Path, code: int | None, error: str | None) -> str | None:
         events = output_events(output)
     except OSError:
         events = []
-    for event in reversed(events):
-        kind = event.get("type")
-        if kind == "result":
-            if event.get("is_error") is not True:
-                break
-            if str(event.get("result", "")).startswith(AUTH_RACE):
-                return "worker.auth_refresh_conflict"
-            if event.get("error") == "authentication_failed":
-                return "worker.auth_failed"
-            return "worker.provider_error"
-        if kind in ("turn.failed", "error"):
-            detail = event.get("error")
-            if isinstance(detail, dict) and detail.get("code") in ("unauthorized", "authentication_failed"):
-                return "worker.auth_failed"
-            return "worker.provider_error"
-    return "worker.abnormal_exit"
+    final = next((e for e in reversed(events) if e.get("type") in ("result", "turn.failed", "error")), None)
+    if final is None or final["type"] == "result" and final.get("is_error") is not True:
+        return "worker.abnormal_exit"
+    if final["type"] == "result":
+        if str(final.get("result", "")).startswith(AUTH_RACE):
+            return "worker.auth_refresh_conflict"
+        # Claude Code names the cause on the message it writes in place of an answer, not on the result.
+        said = next((e for e in reversed(events) if e.get("type") == "assistant"), {})
+        if said.get("error") == "authentication_failed":
+            return "worker.auth_failed"
+    return "worker.provider_error"
 
 
 def limited(vault: Vault, output: Path, command: list[str]) -> bool:

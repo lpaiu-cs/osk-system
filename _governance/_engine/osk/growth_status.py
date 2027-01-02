@@ -5,14 +5,13 @@ entries left by the pre-4.2 receipt recheck). A report is an observation, not an
 acknowledgement or a semantic growth verdict.
 """
 from __future__ import annotations
-from . import growth_ops
 
 from collections import Counter
 from datetime import datetime
 import json
 
 from . import (core, epoch, hub_activity, organization, provenance, rechecks, evictions, distillation, harness, response_growth,
-               conversation_capture, conversation_state, growth_ledger, growth_plan, raw, update_state,
+               conversation_capture, conversation_state, growth_ledger, growth_ops, growth_plan, raw, update_state,
                worker_metrics, review_recovery)
 from .vault import Vault
 
@@ -127,7 +126,7 @@ def _runs(rows: list[dict], since: datetime | None, until: datetime) -> dict:
         items.append({'rid': row['rid'], 'manifest': row.get('manifest'), 'at': row['at'],
                       'invocation': _invocation(plan), 'work_context': plan.get('work_context'),
                       'engine_rev': plan.get('engine_rev'), 'selected': selected,
-                      **{k: row[k] for k in ('review_role', 'abandoned') if row.get(k)},
+                      **{k: row[k] for k in ('review_role', 'abandoned', 'cleanup_error') if row.get(k)},
                       'recorded_ok': row.get('ok'), 'state': row.get('state'),
                       'returncode': row.get('returncode'), 'error': row.get('error'),
                       'final_state': row.get('final_reviews', {}).get('state'), 'queues': queues,

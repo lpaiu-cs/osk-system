@@ -1094,6 +1094,8 @@ def _usage_items(usage: dict) -> list[dict]:
         detail = str(issue["count"])
         if label == "Missing dependencies":
             detail = ", ".join(usage["environment"]["missing"])
+        if label == "Recurring scheduled run problems":
+            detail = ", ".join(usage["run_problems"]) + " (see `operations` in `osk growth status`)"
         if label not in ("Pending migrations", "Blocked capture"):  # detailed items already listed
             items.append(_item("warn", label, detail))
     return items

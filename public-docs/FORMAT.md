@@ -708,7 +708,6 @@ late submissions. Worker input, live results and saved rows have different shape
 can include full job descriptions, output paths and error text. New diagnostics use codes.
 The run folder on the device is `.osk/growth/runs/<plan rid>/`. New regular Claude runs record
 a numeric `seven_day` window or null. An absent field on an older run allows a local output lookup.
-Private operations reviews record the role `operations` here. Their observations stay on the device.
 
 A candidate `key` is `sha256:` of the compact JSON list of `[id, file hash]`
 pairs of its source nodes, sorted. A candidate's decision is the single causal

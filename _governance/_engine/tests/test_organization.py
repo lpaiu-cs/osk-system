@@ -3599,9 +3599,6 @@ class HubChangeTests(OrganizationCase):
             answer=lambda data: {'defer':True}
             first=run(9)
             assert first['abandoned']=={'decision':event['id'],'kind':'split','reason':reason,'arrived':1,'remaining':1}
-            from osk import growth_ops
-            move,=[i for i in growth_ops.offer(VAULT)['issues'] if i['code'].startswith('move.')]
-            assert (move['kind'],move['arrived'],move['remaining'])==('split',1,1) and event['id'] not in str(move)
             repair,=organization.pending(VAULT,['W1'])  # Repairs resume and take the next turn.
             answer=lambda data: {'keep':cluster_keep(data)}
             second=run(10,[repair['key']])

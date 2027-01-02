@@ -170,12 +170,14 @@ def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: 
     flag("Missing dependencies", len(env.get("missing", [])), "urgent")
     apps = out["growth"].get("apps", {})
     try:
-        # A blocked provider may also be the only one available to run the meta check.
-        sign_in = sum(i["affected"] for i in growth_ops.status(vault) if i["code"] == "worker.auth_failed"
-                      and (i["change"] == "ongoing" or i["change"] == "new" and i["count"] > i["affected"]))
-        flag("Review sign-in required", sign_in, "urgent")
+        problems = growth_ops.status(vault)
+        flag("Review sign-in required", sum(i["affected"] for i in problems if i["code"] == growth_ops.SIGN_IN), "urgent")
+        # One failure can pass on its own. Failed captures are counted below, from the chats themselves.
+        out["run_problems"] = sorted({i["code"] for i in problems if i["count"] > i["affected"]
+                                      and i["code"] not in (growth_ops.SIGN_IN, growth_ops.CAPTURE)})
+        flag("Recurring scheduled run problems", len(out["run_problems"]))
     except _FAILED:
-        pass
+        flag("Could not check scheduled run problems", 1)
     flag("Blocked capture", sum(a["blocked"] for a in apps.values()), "urgent")
     flag("Repeated review failures", sum(a["repeated_failures"] for a in apps.values()))
     # A missing log alone is normal on a second device. Only surface it with

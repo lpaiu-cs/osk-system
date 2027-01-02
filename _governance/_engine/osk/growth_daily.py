@@ -264,7 +264,7 @@ def _counted(kind: str, run: dict) -> int:
 def _excluded_today(run: dict) -> list:
     """Selection gets one attempt a day, even if its answer left some candidates undecided."""
     progress = run.get("progress") or {}
-    if run.get("review_role") in ("meta", growth_ops.KEY) and progress.get("made"):
+    if run.get("review_role") == "meta" and progress.get("made"):
         return progress["made"]
     return progress.get("none", [])
 
@@ -281,7 +281,7 @@ def _after_batch(kind: str, result: dict, done: dict, exclude: set, streak: dict
         errors.append({"manifest": result["manifest"], "state": result.get("state"), "error": result.get("error")})
         # A stale assignment can fail before launch, a disk write after a successful exit.
         # Only failures local to this selection or cluster let the light queue continue.
-        if result.get("review_role") == growth_ops.KEY or growth_ledger.local_incomplete(result):
+        if growth_ledger.local_incomplete(result):
             return None
         return "worker_fault"
     if result["progress"]["made"]:
@@ -526,6 +526,7 @@ def _work_day(vault, commands, invocation, backlog, now, batches):
         if skipped.get("codex") == "subscription_required":
             off["codex"] = "subscription_required"
             if who is None:
+                growth_ops.sign_in_required(vault, "codex", kind)
                 errors.append({"provider": "codex", "state": "unavailable",
                                "error": "ChatGPT subscription login is required. Run codex login."})
         if who is None:
@@ -539,7 +540,7 @@ def _work_day(vault, commands, invocation, backlog, now, batches):
             info["adjustment"] = adjustment
         size = {"scope": 1, "light": min(LIGHT_SIZE, _room(done, limit)), "recheck": LIGHT_SIZE}[kind]
         result = _batch(vault, by[who], kind, size, until=until, capture=False, exclude=frozenset(exclude),
-                        daily=info, invocation=invocation, check_operations=not backlog)
+                        daily=info, invocation=invocation)
         state = result.get("state")
         if result.get("manifest"):
             recorded = False         # 판단 근거는 이 계획에 남았다
@@ -547,7 +548,9 @@ def _work_day(vault, commands, invocation, backlog, now, batches):
                                                       "usage", "returncode", "error")}
                            | {"kind": kind, "item_errors": growth_ledger.item_errors(result)})
         if state not in ("busy", "limited"):
-            if not result.get("manifest") and state in ("unavailable", "invalid_command"):
+            if result.get("sign_in"):
+                growth_ops.sign_in_required(vault, who, kind)
+            elif not result.get("manifest") and state in ("unavailable", "invalid_command"):
                 growth_ops.observe(vault, [("preflight:" + who, who, "plan.preflight_failed")])
             elif result.get("manifest"):
                 growth_ops.observe(vault, [("preflight:" + who, who, None)])

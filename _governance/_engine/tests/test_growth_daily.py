@@ -93,40 +93,35 @@ class DailyTests(unittest.TestCase):
             assert growth_ledger.item_errors(r)==1 and r['retry']['reason']=='PRIVATE'
         """)
 
-    def test_operations_only_changed_issues_reach_private_worker(self):
+    def test_operations_list_problems_until_they_recover(self):
         self.check_case("""
-            from osk import growth_ops as ops, growth_status, hub_review
-            def observe(code):
-                with core.device_lock(VAULT):
-                    ops.observe_locked(VAULT,[('PRIVATE', 'scope', code)])
-            def launch(vault,command,text,env,cwd,timeout,directory):
-                assert 'PRIVATE' not in text and 'osk_meta' in text and 'enqueue' not in text
-                assert 'worker.timeout' in text
-                lines(directory/'stdout.txt',[{'osk_meta':{'observation':'affected scope','next':'scope succeeds'}}])
-                return None,0,None
-            def check():
-                return growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],
-                                  capture=False,check_operations=True,daily={'kind':'light','day':'2027-01-01'})
+            from osk import growth_ops as ops, growth_status, usage_health
+            def observe(code, target='PRIVATE'):
+                ops.observe(VAULT,[(target,'scope',code)])
+            def alerts():
+                return usage_health.collect(VAULT,0,{},{},{})
             observe('worker.timeout')
+            assert not alerts()['alerts'].get('Recurring scheduled run problems')   # it can pass on its own
+            observe('worker.timeout')
+            found=alerts()
+            assert found['run_problems']==['worker.timeout'] and 'Recurring scheduled run problems' in found['alerts'],found
+            item,=growth_status.report(VAULT)['operations']
+            assert (item['code'],item['work'],item['count'],item['affected'])==('worker.timeout',['scope'],2,1),item
+            assert 'PRIVATE' not in str(item) and item['first']<=item['last']
             observe(None)
-            assert not ops.offer(VAULT)
+            assert not ops.status(VAULT) and not alerts()['run_problems']
             observe('worker.timeout')
-            observe('worker.timeout')
-            assert ops.offer(VAULT)['issues'][0]['count']==2
-            with patch.object(growth,'_launch',side_effect=launch) as model:
+            assert ops.status(VAULT)[0]['count']==1
+            # Failed captures have their own alert, counted from the chats.
+            for _ in range(2):
+                ops.capture(VAULT,{'captures':[dict(harness='c',conversation_id='PRIVATE',ok=False)]})
+            assert not alerts()['run_problems'] and 'PRIVATE' not in str(ops.status(VAULT))
+            # Listing a problem never starts a worker.
+            with patch.object(growth,'_launch',side_effect=AssertionError('unexpected worker')):
                 day=growth_daily.daily(VAULT,[[sys.executable,'-c','pass']],invocation='manual')
-                runs=[r for r in growth_ledger.ledger_records(VAULT) if r.get('review_role')=='operations']
-                assert day['ok'] and len(runs)==1 and runs[0]['ok'],day
-                observe('worker.timeout')
-                assert not ops.offer(VAULT)
-                assert model.call_count==1
-                observe(None)
-                assert ops.offer(VAULT)['issues'][0]['change']=='resolved'
-                assert check()['ok'] and model.call_count==2
-            observe('worker.timeout')
-            assert ops.offer(VAULT)['issues'][0]['count']==1
-            assert 'affected scope' not in str(growth_ledger.ledger_records(VAULT))
-            assert 'worker.timeout' in str(growth_status.report(VAULT)['operations'])
+            assert day['ok'],day
+            (VAULT.root/ops._RECORD).write_text('{',encoding='utf-8')
+            assert 'Could not check scheduled run problems' in alerts()['alerts']
         """)
 
     def test_operations_aborted_day_is_retryable(self):
@@ -185,7 +180,7 @@ class DailyTests(unittest.TestCase):
             def run(number, age=25, **fields):
                 rid=f'00000000-0000-7000-8000-{number:012x}'
                 plan={'kind':'plan','rid':rid}
-                rows.extend([plan,dict(kind='run',manifest=rid,at=(now-timedelta(hours=age)).isoformat(),**fields)])
+                rows.extend([plan,dict(dict(kind='run',manifest=rid,returncode=0,at=(now-timedelta(hours=age)).isoformat()),**fields)])
                 folder=VAULT.root/'.osk/growth/runs'/rid
                 lines(folder/'stdout.txt',[{'sample':'local'}])
                 return folder
@@ -202,9 +197,11 @@ class DailyTests(unittest.TestCase):
             rows.pop()
             feedback=run(6,scope_outcomes={'chat':{'status':'pending'}})
             lines(feedback/'prompt.txt',[{'scope_jobs':[{'feedback_enabled':True}]}])
-            assert growth_ops.prune(VAULT,rows,now,dry_run=True)==1
-            assert (eligible/'stdout.txt').exists()
-            assert growth_ops.prune(VAULT,rows,now)==1
+            failed=run(7,24*29,returncode=3,error='worker.abnormal_exit')
+            lines(failed/'stderr.txt',[{'only':'here'}])
+            stale=run(8,24*31,returncode=3,error='worker.abnormal_exit')
+            assert growth_ops.prune(VAULT,rows,now)==2
+            assert not stale.exists() and (failed/'stderr.txt').is_file()
             assert not (eligible/'stdout.txt').exists() and not (eligible/'retry').exists()
             assert (eligible/'other.txt').exists()
             for folder in [fresh,protected/'followup',legacy,pending,feedback]:
@@ -212,46 +209,63 @@ class DailyTests(unittest.TestCase):
             assert growth_ops.prune(VAULT,rows,now)==0
         """)
 
-    def test_operations_private_warnings_and_failed_memo_are_isolated(self):
+    def test_operations_notice_a_failed_activity_write_until_the_next_scan(self):
         self.check_case("""
             from osk import growth_ops as ops, hub_activity, growth_status
             with patch.object(organization,'save_state',side_effect=OSError('PRIVATE')):
                 node('Written')
-            assert 'save.activity_write_failed' in str(growth_status.report(VAULT)['operations'])
-            ops.capture(VAULT,{'captures':[dict(harness='c',conversation_id='PRIVATE',ok=False)]})
-            offer=ops.offer(VAULT)
-            assert 'PRIVATE' not in str(offer) and 'plan.capture_failed' in str(offer)
-            with patch.object(ops,'_save',side_effect=OSError('test')):
-                try: ops.accept(VAULT,offer,{'observation':'seen','next':'verify'})
-                except OSError: pass
-                else: assert False
-            assert ops.offer(VAULT)==offer
+            shown=growth_status.report(VAULT)['operations']
+            assert [i['code'] for i in shown]==['save.activity_write_failed'] and 'PRIVATE' not in str(shown),shown
             with core.mutation_lock(VAULT):
                 hub_activity.refresh_locked(VAULT,graph.Index(VAULT))
-            ops.capture(VAULT,{'captures':[dict(harness='c',conversation_id='PRIVATE',ok=True)]})
-            assert not ops.offer(VAULT)
+            assert not ops.status(VAULT)
         """)
 
-    def test_operations_sign_in_requires_confirmation(self):
+    def test_operations_ask_for_sign_in_only_when_the_cli_says_so(self):
         self.check_case("""
-            from osk import growth_ops as ops, usage_health
+            from osk import usage_health, worker_preflight
             def alert():
-                return 'Review sign-in required' in usage_health.collect(VAULT,0,{},{},{})['alerts']
-            def observe(code):
-                ops.observe(VAULT,[('auth:worker','scope',code)])
-            observe('worker.auth_failed')
-            assert not alert()
-            observe('worker.auth_failed')  # The same provider may also be unable to run the meta check.
-            assert alert()
-            observe(None)
-            observe('worker.auth_failed')
-            ops.accept(VAULT,ops.offer(VAULT),{'observation':'sign-in needed','next':'retry'})
-            assert alert()
-            observe(None)
-            assert not alert()
-            observe('worker.auth_refresh_conflict')
-            ops.accept(VAULT,ops.offer(VAULT),{'observation':'retry','next':'check'})
-            assert not alert()
+                return usage_health.collect(VAULT,0,{},{},{})['alerts'].get('Review sign-in required')
+            def message(text, error=None):
+                # Claude Code 2.1.332: the message names the cause, the result event does not.
+                return [dict(type='assistant',message=dict(content=[dict(type='text',text=text)]),**({'error':error} if error else {})),
+                        dict(type='result',subtype='success',is_error=True,result=text)]
+            def launch(vault,command,text,env,cwd,timeout,directory,*live):
+                lines(directory/'stdout.txt',output)
+                return None,code,None
+            node('Seed')
+            def run():
+                with patch.object(growth,'_launch',side_effect=launch):
+                    growth.run(VAULT,['claude','-p'],queues=['candidates'],limit=1,capture=False)
+                return growth_ledger.ledger_records(VAULT)[-1].get('error')
+            with resolved:
+                code=1
+                output=message('Failed to refresh OAuth token: another process','server_error')
+                assert run()=='worker.auth_refresh_conflict' and not alert()
+                output=message('API Error: 500','server_error')
+                assert run()=='worker.provider_error' and not alert()
+                output=message('Failed to authenticate: OAuth session expired','authentication_failed')
+                assert run()=='worker.auth_failed' and alert()['priority']=='urgent'
+                # A quoted failure is not one.
+                output=message('x','authentication_failed')[:1]+[dict(type='assistant',message={}),dict(type='result',is_error=True,result='y')]
+                assert run()=='worker.provider_error'
+                code,output=0,[dict(type='result',is_error=False,result='{}')]
+                run()
+                assert not alert()
+                # codex exec prints no event when it is signed out. The status check before the run reports it.
+                command=worker_preflight.codex_standalone('codex',sys.executable,'server.py',str(VAULT.root),'gpt-6.2-sol','high')
+                signed_out=subprocess.CompletedProcess([],1,'','Not logged in')
+                with patch.object(worker_usage,'codex_limits',return_value={'signal':False,'exhausted':True}), \\
+                        patch.object(worker_preflight,'cli_query',return_value=signed_out):
+                    day=growth_daily.daily(VAULT,[command],invocation='manual')
+                    assert day['state']=='unavailable' and alert(),day
+                subscribed=['claude','-p','--settings',json.dumps({'forceLoginMethod':'claudeai'})]
+                with patch.object(worker_preflight,'preflight',side_effect=worker_preflight.ForkIssue('login','sign in')):
+                    res=growth.run(VAULT,subscribed,queues=['candidates'],capture=False)
+                    assert res['state']=='unavailable' and res['sign_in'],res
+                with patch.object(worker_preflight,'preflight',side_effect=worker_preflight.ForkIssue('unknown','no answer')):
+                    res=growth.run(VAULT,subscribed,queues=['candidates'],capture=False)
+                    assert res['state']=='unavailable' and 'sign_in' not in res,res
         """)
 
     def test_operations_weekly_window_outlives_outputs(self):

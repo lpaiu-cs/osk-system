@@ -964,8 +964,7 @@ def _save_run(vault, plan, result, cause=None):
 def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=None):
     """Run a private assignment. The shared ledger receives only accounting and the work key."""
     meta = job is None
-    operations = manifest.get("work_context") == growth_ops.KEY
-    key = growth_ops.KEY if operations else hub_review.META if meta else job["key"]
+    key = hub_review.META if meta else job["key"]
     cause = None
     phase = "apply"
     command = adapters.claude.private_argv(adapters.codex.private_argv(command), tools=not meta)
@@ -1003,9 +1002,9 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                     cause = "worker.timeout"
                     error = "Hub review deadline expired"
                     break
-                env[hub_review.ENV] = (hub_review.META if meta else key) + (":" + data["law_hash"] if "law_hash" in data else "")
-                text = growth_ops.prompt(data) if operations else hub_review.prompt(data, meta=meta)
-                error, code, cleanup = _launch(vault, command, text, env, cwd or directory, left, directory)
+                env[hub_review.ENV] = key + (":" + data["law_hash"] if "law_hash" in data else "")
+                error, code, cleanup = _launch(vault, command, hub_review.prompt(data, meta=meta),
+                                               env, cwd or directory, left, directory)
                 if job:
                     calls += 1
                     if "pending" in data:
@@ -1031,10 +1030,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                 attempted = True
                 try:
                     if meta:
-                        if operations:
-                            growth_ops.accept(vault, data, packet)
-                        else:
-                            hub_review.apply_selection(vault, data, packet)
+                        hub_review.apply_selection(vault, data, packet)
                         status = "complete"
                         break
                     if packet == {"defer": True}:
@@ -1079,7 +1075,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
         if status == "fault":
             error = cause = "save.state_write_failed"
     complete = status == "complete"
-    record = {"kind": "run", "manifest": manifest["rid"], "review_role": key if meta else "organization",
+    record = {"kind": "run", "manifest": manifest["rid"], "review_role": "meta" if meta else "organization",
               "ok": complete, "state": status,
               "provider": worker_usage.provider(command), "usage": usage, "returncode": code,
               "error": error, "cleanup_error": cleanup, "selected": 1,
@@ -1103,7 +1099,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
          worker_env: dict | None = None, invocation: str = "unknown",
          queues=None, scope_rounds: int = SCOPE_ROUNDS_PER_JOB, capture: bool = True,
          exclude=(), daily: dict | None = None, scope_bundle: int = 0,
-         codex_turn: str | None = None, check_operations: bool = False) -> dict:
+         codex_turn: str | None = None) -> dict:
     """Scheduler entry: manifest → bounded external process → observed receipts.
     하루 묶음(`growth_daily`)은 채울 큐(`queues`), 작업당 라운드, 포착 여부, 그날 고르지 않을
     작업 key(`exclude`), 계획에 남길 판단 근거(`daily`), 같은 scope의 작은 꼬리를 묶을 턴 수
@@ -1139,7 +1135,8 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                                           checked["executable"], worker_env, require_version=False,
                                           check_verified=False)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                return {"ok": False, "state": "unavailable", "error": str(exc)}
+                sign_in = isinstance(exc, worker_preflight.ForkIssue) and exc.issue in worker_preflight.SIGN_IN_ISSUES
+                return {"ok": False, "state": "unavailable", "error": str(exc), **({"sign_in": True} if sign_in else {})}
     lock_path = core.local_lock_path("osk-growth-run.lock", vault.root)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a") as lock:
@@ -1161,18 +1158,14 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 if not scope_job:
                     return {"ok": False, "state": "stale"}
             wanted, exclude = set(growth_ledger.QUEUES if queues is None else queues), set(exclude)
-            if daily_hubs and "organization_jobs" in wanted and checked["ok"]:
-                role = hub_review.META
-                offer = hub_activity.meta_input(vault) if role not in exclude else None
-                if not offer and check_operations and growth_ops.KEY not in exclude:
-                    role, offer = growth_ops.KEY, growth_ops.offer(vault)
-                if offer:
-                    with core.mutation_lock(vault):
-                        manifest = growth_ledger.append(vault, {
-                            "kind": "plan", "work_context": role, "invocation": invocation,
-                            "engine_rev": core.epoch.loaded(), "daily": daily, "timeout_seconds": timeout})
-                    return _hub_batch(vault, [checked["executable"], *command[1:]], worker_env, cwd,
-                                      timeout, manifest, offer)
+            if (daily_hubs and "organization_jobs" in wanted and checked["ok"]
+                    and hub_review.META not in exclude and (offer := hub_activity.meta_input(vault))):
+                with core.mutation_lock(vault):
+                    manifest = growth_ledger.append(vault, {
+                        "kind": "plan", "work_context": "meta", "invocation": invocation,
+                        "engine_rev": core.epoch.loaded(), "daily": daily, "timeout_seconds": timeout})
+                return _hub_batch(vault, [checked["executable"], *command[1:]], worker_env, cwd,
+                                  timeout, manifest, offer)
             # Selecting profile turns can read whole transcripts. Keep it outside the write lock.
             catchup, since = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
             if capture and scope_job is None and "scope_jobs" in wanted:
