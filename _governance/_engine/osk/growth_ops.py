@@ -74,11 +74,11 @@ def sign_in_required(vault, provider, work):
     observe(vault, [("auth:" + provider, work, SIGN_IN)])
 
 
-def run_locked(vault, plan, row):
+def run_locked(vault, plan, row, work=None):
     role = row.get("review_role")
     if row.get("state") in growth_ledger.WAITS:
         return
-    work = role or (plan.get("daily") or {}).get("kind") or plan.get("invocation", "unknown")
+    work = work or role or (plan.get("daily") or {}).get("kind") or plan.get("invocation", "unknown")
     provider = row.get("provider") or "worker"
     error = row.get("error")
     if error and error.startswith("worker.auth_"):

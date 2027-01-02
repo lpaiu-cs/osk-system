@@ -947,7 +947,7 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
             "output": core.posix_rel(directory, vault.root)}
 
 
-def _save_run(vault, plan, result, cause=None):
+def _save_run(vault, plan, result, cause=None, work=None):
     """Append only the durable evidence. Callers still receive the full live result."""
     row = growth_ledger.compact_run(result, cause)
     worker_usage.freeze_window(vault, result, row)
@@ -958,16 +958,17 @@ def _save_run(vault, plan, result, cause=None):
         row["abandoned"] = {**abandoned, "reason": codes.get(abandoned["reason"], "move.cannot_resume")}
     saved = growth_ledger.append(vault, row)
     result.update({k: saved[k] for k in ("at", "rid", "parents")})
-    growth_ops.run_locked(vault, plan, saved)
+    growth_ops.run_locked(vault, plan, saved, work)
 
 
 def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=None):
     """Run a private assignment. The shared ledger receives only accounting and the work key."""
     meta = job is None
     key = hub_review.META if meta else job["key"]
+    overview = meta and "overview" in data
     cause = None
     phase = "apply"
-    command = adapters.claude.private_argv(adapters.codex.private_argv(command), tools=not meta)
+    command = adapters.claude.private_argv(adapters.codex.private_argv(command), tools=not meta or overview)
     env = dict(os.environ if worker_env is None else worker_env, OSK_VAULT_ROOT=str(vault.root),
                PYTHONPATH=str(Path(__file__).resolve().parent.parent), OSK_GROWTH_WORKER="1")
     for name in (person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV):
@@ -1002,7 +1003,8 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                     cause = "worker.timeout"
                     error = "Hub review deadline expired"
                     break
-                env[hub_review.ENV] = key + (":" + data["law_hash"] if "law_hash" in data else "")
+                env[hub_review.ENV] = (hub_review.OVERVIEW if overview else
+                                       key + (":" + data["law_hash"] if "law_hash" in data else ""))
                 error, code, cleanup = _launch(vault, command, hub_review.prompt(data, meta=meta),
                                                env, cwd or directory, left, directory)
                 if job:
@@ -1070,7 +1072,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
             try:
                 if job:
                     hub_review.postpone(vault, job, track=record_effort)
-                elif "overview" in data and code is not None:
+                elif overview and (attempted or code is not None):
                     hub_activity.postpone_overview(vault)
             except OSError:
                 status = "fault"
@@ -1093,7 +1095,8 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                                                   timeout=timed_out)
             if budget_pause:
                 record["organization_effort"]["budget_pause"] = True
-        _save_run(vault, manifest, record, cause)
+        # Ordinary selection succeeds between overviews and must not clear their failures.
+        _save_run(vault, manifest, record, cause, "overview" if overview else None)
     return record
 
 

@@ -10,6 +10,7 @@ from .vault import Vault
 
 ENV = "OSK_HUB_REVIEW"
 META = "meta"
+OVERVIEW = "meta:overview"  # The one selection that may open a cluster memo with read_node.
 COMMON_LIMIT = 1500
 NOTEBOOK_LIMIT = 800
 
@@ -36,8 +37,12 @@ the current organization works. No change is a successful outcome. Do not impose
 a checklist or a minimum number of assignments.
 overview.hubs maps accessible hub IDs to their parent and notes [title, summary, optional recent edit
 date]. A long map drops the summaries of older notes first, then their titles, which unlisted counts.
-Counts cover unconsumed recent activity only. Decision and review pairs show the latest kind
-and date. No count measures reuse. Compare with the previous assessment when available.
+Counts cover unconsumed recent activity only. changed gives the kind and day of the last confirmed
+change that involved a hub, kept the day a review last left it as it is, and review the outcome and
+day of routine tidying. No count measures reuse. Compare with the previous assessment when available.
+Memos you keep on other clusters are not supplied. On a top-level hub, notebook is the length of one.
+Open it with read_node(name=hub ID) only if it could change a decision. It is for reading here, so do
+not return it. read_node opens nothing else.
 You may also enqueue top-level IDs marked queued=false. Leave other clusters alone. Organization
 reviewers check notes, previous reasons and constraints independently. Do not direct those reviews.
 If changes together would broadly restructure or discard knowledge, propose them for user approval
@@ -141,27 +146,35 @@ def apply_selection(vault: Vault, offer: dict, result: dict) -> None:
             or any(not isinstance(result.get(k), list) or not all(isinstance(c, str) for c in result[k])
                    for k in ("enqueue", "skip"))):
         raise ValueError("Invalid cluster selection")
-    report = result.get("overview_report")
-    if "overview" in offer and (not isinstance(report, str) or not report.strip()):
-        raise hub_changes.Correction("Include a short overview_report even when no change is needed.")
     notes = result.get("notebooks", {})
-    if not isinstance(notes, dict) or not notes.keys() <= offer["notebooks"].keys():
+    if not isinstance(notes, dict):
         raise ValueError("Invalid private notebook")
     # An accepted response replaces only the memos this reviewer saw.
     memos = {None: result.get("common", ""), **{cid: notes.get(cid, "") for cid in offer["notebooks"]}}
-    exceeded = []
-    for cid, text in memos.items():
-        if not isinstance(text, str):
-            raise ValueError("Invalid private memo")
-        limit = COMMON_LIMIT if cid is None else NOTEBOOK_LIMIT
-        if len(text) > limit:
-            exceeded.append(f"{cid or '.metacontext.md'} {len(text)}/{limit}")
-    if exceeded:
-        raise hub_changes.Correction(
-            "Memo limit exceeded. Character counts and limits are " + ", ".join(exceeded) +
-            ". Forget what no longer matters and summarize what still matters. "
-            "Resubmit the full response including all unchanged memos and the same decisions.")
-    hub_activity.select(vault, offer["candidates"], enqueue=result["enqueue"], skip=result["skip"],
+    if not all(isinstance(text, str) for text in memos.values()):
+        raise ValueError("Invalid private memo")
+    enqueue, skip, report = result["enqueue"], result["skip"], result.get("overview_report")
+    # There is only one correction. Name every problem in it.
+    problems = []
+    if "overview" in offer and (not isinstance(report, str) or not report.strip()):
+        problems.append("Include a short overview_report even when no change is needed.")
+    candidates, allowed = hub_activity.choices(offer["candidates"], offer.get("overview"))
+    if wrong := (set(skip) - candidates) | (set(enqueue) - allowed):
+        problems.append("Not open to that decision: " + ", ".join(sorted(wrong)) + ". Skip candidates only. Enqueue "
+                        "candidates or, in an overview, top-level hubs marked queued=false.")
+    if len({*enqueue, *skip}) != len(enqueue) + len(skip):
+        problems.append("Decide on each cluster once.")
+    if unknown := notes.keys() - offer["notebooks"].keys():
+        problems.append("No notebook was supplied for " + ", ".join(sorted(unknown)) + ". Leave it out.")
+    limits = {cid: COMMON_LIMIT if cid is None else NOTEBOOK_LIMIT for cid in memos}
+    if exceeded := [f"{cid or '.metacontext.md'} {len(text)}/{limits[cid]}" for cid, text in memos.items()
+                    if len(text) > limits[cid]]:
+        problems.append("Memo limit exceeded. Character counts and limits are " + ", ".join(exceeded) +
+                        ". Forget what no longer matters and summarize what still matters.")
+    if problems:
+        raise hub_changes.Correction(" ".join(problems) + " Resubmit the full response including all unchanged "
+                                     "memos and every other decision.")
+    hub_activity.select(vault, offer["candidates"], enqueue=enqueue, skip=skip,
                         reports=offer.get("review_runs", ()), memos=memos, overview=offer.get("overview"),
                         overview_report=report, history_size=offer.get("history_size"))
 

@@ -14,6 +14,7 @@ from .vault import Vault
 THRESHOLD = 7
 OVERVIEW_CLUSTERS = 3
 OVERVIEW_INTERVAL = timedelta(days=7)
+UNDECIDED_WAIT = timedelta(days=7)
 # ponytail: characters, not tokens. From past runs, Hangul alone would be about 225k tokens in Codex
 # (272k context) and 380k in Claude (1M).
 OVERVIEW_BUDGET = 250_000
@@ -127,8 +128,9 @@ def _inventory(idx):
         if kind[0] not in ("scope", "domain", "person", "workbench-transit"):
             continue
         nid = idx.node(path).id
-        if not nid:
-            continue  # Nothing to track until repair. `doctor --vault` reports the missing field.
+        # A hub's ID also names its memo and its job, so the format matters there.
+        if not nid or (placement.is_hub(path) and not re.fullmatch(core.ID_RE, nid)):
+            continue  # Nothing to track until repair. `doctor --vault` reports the field.
         locations[nid] = None
         if not _included(kind, path, profile):
             continue
@@ -165,9 +167,9 @@ def _reconcile(state, idx, day):
 
 def _candidates(state, roots, through):
     queued = _queued(state)
-    return [{"cluster_id": roots[hid], "hub_id": hid, "through": through.isoformat(), "score": value}
+    return [{"cluster_id": roots[hid], "hub_id": hid, "through": through.isoformat()}
             for hid, days in sorted(state.get("activity", {}).items())
-            if hid in roots and roots[hid] not in queued and (value := _total_score(days, through)) >= THRESHOLD]
+            if hid in roots and roots[hid] not in queued and _total_score(days, through) >= THRESHOLD]
 
 
 def _observe(vault, idx, state):
@@ -289,6 +291,16 @@ def _notebook(vault, cluster):
     return _read_memo(path)
 
 
+def open_notebook(idx, name):
+    """One memo on demand during an overview. Notes and lower hubs stay closed."""
+    _, roots = _inventory(idx)
+    hit = idx.by_id.get(name) or idx.nodes.get(name)
+    cid = idx.node(hit[0]).id if hit else None
+    if cid is None or roots.get(cid) != cid:
+        raise ValueError("Only a top-level hub in the overview has a notebook")
+    return {"name": hit[0].stem, "notebook": _read_memo(_memo_path(idx.vault, cid))}
+
+
 def _read_memo(path):
     return core.read_shared(path) if path.exists() else ""
 
@@ -311,10 +323,15 @@ def _save_selection(vault, state, memos):
                 _replace_memo(path, text)
                 changed[path] = old
         organization.save_state(vault, state)
-    except OSError:
+    except (OSError, ValueError):  # ValueError for text that UTF-8 cannot hold.
         for path, old in changed.items():
             _replace_memo(path, old)
         raise
+
+
+def _summary(idx, path):
+    """Always text. YAML reads an unquoted date as a date, which JSON cannot carry."""
+    return str(idx.node(path).meta.get("summary") or "")
 
 
 def _overview_due(state):
@@ -368,7 +385,7 @@ def _overview(idx, state, roots, through):
     hubs = {}
     for folder, hid in folders.items():
         path, kind = idx.by_id[hid]
-        hub = {"title": path.stem, "summary": idx.node(path).meta.get("summary", ""), "notes": []}
+        hub = {"title": path.stem, "summary": _summary(idx, path), "notes": []}
         if hid == roots[hid]:
             hub.update(space=kind[0], queued=hid in queued)
             scope = folder.name if kind[0] == "scope" else core.posix_rel(folder, idx.vault.root)
@@ -381,21 +398,29 @@ def _overview(idx, state, roots, through):
             hub.update(created=sum(n["created"] for n in counts), deleted=sum(n["deleted"] for n in counts))
         hubs[hid] = hub
     for event in state.get("structure_history", ()):
-        for hid in (event["hub_id"], event.get("target_id")):
+        # Every review ends by keeping the top hub. That must not hide what it changed.
+        day = event["at"][:10]
+        mark = {"kept": day} if event["kind"] == "keep" else {"changed": [event["kind"], day]}
+        for hid in (event["hub_id"], event.get("target_id"), *(b["hub_id"] for b in event.get("results", ()))):
             if hid in hubs:
-                hubs[hid]["decision"] = [event["kind"], event["at"][:10]]
+                hubs[hid].update(mark)
     notes = []
     for nid, hid in state["last_node_locations"].items():
         if hid in hubs:
             path = idx.by_id[nid][0]
-            meta = idx.node(path).meta
-            notes.append((str(meta.get("updated", "")), path.stem, str(meta.get("summary", "")), hid))
+            notes.append((str(idx.node(path).meta.get("updated", "")), path.stem, _summary(idx, path), hid))
     _list_notes(hubs, notes, start, end, OVERVIEW_BUDGET)
     return {"hubs": hubs, "previous": state.get("meta_context", {}).get("overview", {}).get("report")}
 
 
 def _available(overview):
     return {hid for hid, hub in overview["hubs"].items() if hub.get("queued") is False}
+
+
+def choices(offered, overview):
+    """Clusters that may be skipped, and clusters that may be enqueued."""
+    candidates = {item["cluster_id"] for item in offered}
+    return candidates, candidates | (_available(overview) if overview else set())
 
 
 def _seen(state, roots):
@@ -405,10 +430,13 @@ def _seen(state, roots):
     return {roots.get(h) for h in hubs}
 
 
-def _initial_roots(state, roots):
+def _initial_roots(state, roots, through):
     """Clusters with notes that await their first look. Activity brings a cluster up by itself."""
     eligible = {roots[h] for h in state.get("last_node_locations", {}).values() if h in roots}
-    return eligible - _seen(state, roots) - {roots.get(h) for h in state.get("activity", {})}
+    # Asking again the next day would show much the same titles.
+    since = (through - UNDECIDED_WAIT).isoformat()
+    waiting = {c for c, day in state.get("meta_context", {}).get("undecided", {}).items() if day > since}
+    return eligible - _seen(state, roots) - waiting - {roots.get(h) for h in state.get("activity", {})}
 
 
 def _sample(titles, budget):
@@ -422,7 +450,7 @@ def _sample(titles, budget):
 
 
 def _initial_candidate(idx, state, roots, through, budget):
-    eligible = _initial_roots(state, roots)
+    eligible = _initial_roots(state, roots, through)
     if not eligible:
         return None
     # An undecided cluster goes behind the others.
@@ -443,7 +471,7 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
         through = today() - timedelta(days=1)
         context = state.get("meta_context", {})
         due = _overview_due(state)
-        unseen = _initial_roots(state, state.get("last_hub_clusters", {}))
+        unseen = _initial_roots(state, state.get("last_hub_clusters", {}), through)
         if not due and not unseen and not any(_total_score(days, through) >= THRESHOLD
                                              for days in state.get("activity", {}).values()):
             return {}
@@ -476,12 +504,12 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
             path = idx.by_id[hid][0]
             parent = by_dir.get(path.parent.parent)
             if parent:
-                children[parent].append({"name": path.stem, "summary": idx.node(path).meta.get("summary", "")})
+                children[parent].append({"name": path.stem, "summary": _summary(idx, path)})
         for row in rows:
             hid = row["hub_id"]
             path = idx.by_id[hid][0]
             row.update(cluster=idx.by_id[row["cluster_id"]][0].stem, path=core.posix_rel(path, vault.root),
-                       summary=idx.node(path).meta.get("summary", ""), direct_count=len(members[hid]),
+                       summary=_summary(idx, path), direct_count=len(members[hid]),
                        children=children[hid])
             if row.get("initial"):
                 continue
@@ -499,9 +527,10 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
         notebooks = {cid: _notebook(vault, cid) for cid in clusters}
         data = {"candidates": rows, "common": common, "notebooks": notebooks}
         if overview:
-            for cid in _available(overview) - clusters.keys():
-                if note := _notebook(vault, cid):
-                    notebooks[cid] = note
+            # Rewriting every memo would make the answer as long as the vault is wide. Only say which exist.
+            for cid, hub in overview["hubs"].items():
+                if "queued" in hub and cid not in clusters and (note := _notebook(vault, cid)):
+                    hub["notebook"] = len(note)
             data.update(overview=overview, history_size=len(state["structure_history"]))
         if reports:
             data["review_runs"] = reports
@@ -512,10 +541,8 @@ def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[
            reports=(), memos: dict | None = None, overview=None, overview_report=None, history_size=None) -> None:
     """Apply the meta reviewer's response to the engine's original offer."""
     decisions = enqueue + skip
-    candidates = {item["cluster_id"] for item in offered}
-    extra = _available(overview) - candidates if overview else set()
-    if (len(set(decisions)) != len(decisions) or not set(skip) <= candidates
-            or not set(enqueue) <= candidates | extra):
+    candidates, allowed = choices(offered, overview)
+    if len(set(decisions)) != len(decisions) or not set(skip) <= candidates or not set(enqueue) <= allowed:
         raise ValueError("Only offered clusters may be selected once")
     if not decisions and not reports and not memos and not overview:
         return
@@ -566,7 +593,7 @@ def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[
         queue = state.setdefault("review_queue", [])
         for cluster in enqueue:
             job = {"cluster_id": cluster, "key": uuid4().hex}
-            if cluster in extra:
+            if cluster not in candidates:
                 job["from_overview"] = True
             queue.append(job)
         _save_selection(vault, state, memos or {})

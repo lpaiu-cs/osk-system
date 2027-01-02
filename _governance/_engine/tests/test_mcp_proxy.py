@@ -140,6 +140,27 @@ class ProxyTests(unittest.TestCase):
         denied = self.request("tools/call", {"name": "read_node", "arguments": {"name": "W1"}})
         self.assertTrue(denied["result"]["isError"], denied)
 
+    def test_overview_opens_cluster_memos_and_no_notes(self):
+        from osk import contract
+        hub = self.root / self.vault.scope / "W1/W1.md"
+        source = hub.read_text("utf8")
+        root = contract.parse(hub).id
+        memo = self.root / ".osk/meta" / f".{root}.md"
+        memo.parent.mkdir(parents=True, exist_ok=True)
+        memo.write_text("Repeated edits did not help.", "utf8")
+        (hub.parent / "Note.md").write_text(source.replace("w1ix", "note").split("# W1")[0] + "# Note\n\nNOTE BODY", "utf8")
+        self.env.update(OSK_GROWTH_WORKER="1", OSK_HUB_REVIEW="meta:overview")
+        self.start("--tools-only", expected_tools=1)
+        for name in (root, "W1"):
+            self.assertEqual(self.call("read_node", name=name),
+                             {"name": "W1", "notebook": "Repeated edits did not help."})
+        for name in ("Note", "260801-zzzz-note", "Missing"):
+            closed = self.call("read_node", name=name)
+            self.assertEqual(list(closed), ["error"])
+            self.assertNotIn("NOTE BODY", str(closed))
+        denied = self.request("tools/call", {"name": "search", "arguments": {"query": "W1"}})
+        self.assertTrue(denied["result"]["isError"], denied)
+
     def test_cluster_reader_has_one_tool_bound_to_the_live_assignment(self):
         from osk import contract, organization
         root = contract.parse(self.root / self.vault.scope / "W1/W1.md").id
