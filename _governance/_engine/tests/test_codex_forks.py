@@ -256,7 +256,8 @@ class CodexForkTests(unittest.TestCase):
             except ValueError:
                 continue
             self.assertEqual([r["id"] for r in refused["rounds"]], ["p1"])
-            self.assertTrue(refused["pending_tail"])
+            self.assertFalse(refused["pending_tail"])
+            self.assertEqual(refused["coverage"]["skipped_turns"][0]["id"], "c1")
 
     def test_delivered_message_keeps_existing_input_and_resumable_turns_unchanged(self):
         for resume in (False, True):
@@ -330,7 +331,7 @@ class CodexForkTests(unittest.TestCase):
                 path = self.page(self.child, self.child, rows)
                 parsed = transcripts.read(str(path), "codex", self.child)
                 self.assertEqual(parsed["rounds"], [])
-                self.assertTrue(parsed["diagnostics"])
+                self.assertEqual(parsed["coverage"]["skipped_turns"][0]["id"], "c1")
         rows[1] = thread_start("foreign")
         path = self.page(self.child, self.child, rows)
         with self.assertRaisesRegex(ValueError, "Codex response identity mismatch"):
@@ -345,7 +346,8 @@ class CodexForkTests(unittest.TestCase):
         parsed = transcripts.read(str(path), "codex", self.child)
         self.assertEqual([r["id"] for r in parsed["rounds"]], ["c1"])
         self.assertEqual(parsed["dialogue_v1"]["c1"]["user"].count("delegated work"), 1)
-        self.assertEqual(parsed["diagnostics"], ["incomplete content for completed Codex turn c2"])
+        self.assertEqual(parsed["coverage"]["skipped_turns"],
+                         [{"id": "c2", "reason": "missing input for completed turn"}])
 
     def test_created_thread_backfills_a_skipped_first_turn_once_after_review(self):
         sid = self.child
@@ -354,7 +356,8 @@ class CodexForkTests(unittest.TestCase):
         rows = first + turn(sid, "c2")
         path = self.page(sid, sid, rows)
         old = conversation_capture.capture(VAULT, "codex", sid, str(path), "forks")
-        self.assertFalse(old["ok"])
+        self.assertTrue(old["ok"])
+        self.assertEqual(old["coverage"]["skipped_turns"][0]["id"], "c1")
         self.assertEqual(old["captured_rounds"], 1)
         conversation_review.acknowledge(VAULT, "codex", sid, old["through"], "no_value", "reviewed c2")
         first[1]["payload"]["name"] = "create_thread"
@@ -362,6 +365,7 @@ class CodexForkTests(unittest.TestCase):
         for appended in (1, 0):
             state = conversation_capture.capture(VAULT, "codex", sid, str(path), "forks")
             self.assertTrue(state["ok"], state["capture_error"])
+            self.assertNotIn("skipped_turns", state["coverage"])
             self.assertEqual((state["appended"], state["changed"], state["reviewed_rounds"]), (appended, 0, 1))
             self.assertEqual(state["pending_refs"], [raw.native_ref("codex", sid, "c1")])
 
@@ -383,7 +387,8 @@ class CodexForkTests(unittest.TestCase):
         for change in ({"turn_id": "foreign"}, {"turn_trigger": "composer"}):
             rows[0]["payload"]["turn_attribution"] = {**attribution, **change}
             self.page(sid, sid, aborted + rows)
-            self.assertTrue(transcripts.read(str(path), "codex", sid)["diagnostics"])
+            parsed = transcripts.read(str(path), "codex", sid)
+            self.assertEqual(parsed["coverage"]["skipped_turns"][0]["id"], "retry")
 
     def test_created_thread_retries_an_unchanged_empty_cursor_once(self):
         for delivered in (True, False):
@@ -403,9 +408,30 @@ class CodexForkTests(unittest.TestCase):
                                capture_error="incomplete content for completed Codex turn c1",
                                native_fingerprint=transcripts.native_fingerprint(str(path), "codex", sid))
                     conversation_state.save_state(cursor, old)
-                [retried] = it.capture_known(VAULT)["captures"]
-                self.assertEqual((retried["ok"], retried["appended"]), (delivered, int(delivered)))
+                # Successful reads with no additions stay out of the activity log.
+                result = it.capture_known(VAULT)
+                self.assertTrue(result["ok"], result)
+                self.assertEqual([r["appended"] for r in result["captures"]], [1] if delivered else [])
+                state = conversation_capture.status(VAULT, "codex", sid)
+                self.assertEqual(bool(state["coverage"].get("skipped_turns")), not delivered)
                 self.assertEqual(it.capture_known(VAULT)["captures"], [])
+
+    def test_skipped_turns_retry_once_per_engine_even_without_a_pending_round(self):
+        sid = self.child
+        rows = turn(sid, "c1")
+        del rows[1]
+        path = self.page(sid, sid, rows)
+        first = conversation_capture.capture(VAULT, "codex", sid, str(path), "forks")
+        self.assertTrue(first["ok"], first)
+        self.assertFalse(first["pending"])
+        with conversation_state.state_lock(VAULT, "codex", sid) as cursor:
+            saved = conversation_state.load_state(VAULT, cursor, "codex", sid)
+            saved["capture_read_engine"] = "older engine"
+            conversation_state.save_state(cursor, saved)
+        with mock.patch.object(conversation_capture, "capture", wraps=conversation_capture.capture) as capture:
+            for _ in range(2):
+                self.assertTrue(it.capture_known(VAULT)["ok"])
+            self.assertEqual(capture.call_count, 1)
 
     def inherited_cursor(self, first, case):
         self.child = self._testMethodName + "-" + case
@@ -443,6 +469,24 @@ class CodexForkTests(unittest.TestCase):
                     self.assertEqual(saved["inherited"], complete)
                     self.assertEqual(saved["rounds"], old["rounds"])
                     self.assertEqual(saved["reviews"], old["reviews"])
+
+    def test_fork_recovers_the_unnamed_answer_of_a_converted_parent_once(self):
+        for checked in (False, True):
+            with self.subTest(checked=checked):
+                first = turn(self.parent, "p1")
+                first[-1]["payload"]["last_agent_message"] = None
+                for row in first:
+                    row["payload"].pop("phase", None)
+                cursor, old, complete = self.inherited_cursor(first, str(checked))
+                self.assertTrue(complete["inputs_checked"] and complete["answers_checked"])
+                # v7.3.0 had already checked the inputs when it left this turn out.
+                old["inherited"].update({"inputs_checked": True}, **({"answers_checked": True} if checked else {}))
+                conversation_state.save_state(cursor, old)
+                found = conversation_capture.capture(VAULT, "codex", self.child, None, "forks")
+                self.assertEqual(found["ok"], not checked, found["capture_error"])
+                self.assertEqual(found["pending_refs"], [])
+                saved = json.loads(cursor.read_text(encoding="utf-8"))
+                self.assertEqual(saved["inherited"], old["inherited"] if checked else complete)
 
     def test_fork_refuses_other_parent_edits_even_beside_a_recovered_trigger(self):
         for case in ("ordinary", "late_input", "delivered", "hash", "owner", "removed", "order",

@@ -1486,6 +1486,8 @@ goal·heartbeat 같은 실행 계기도 턴으로 읽으며, 늦게 인식된 �
 기록과 대조한 결과이며, 점검만으로는 기록을 바꾸지 않는다. `state`가 `current`면 완료된 턴이
 일치하고, `behind`면 새로 포착할 완료 턴 수(`uncaptured_rounds`)를 확인한다. 이 수가 0이면
 이전 턴에 변경이 있다. `pending_tail`은 아직 열린 턴이므로 누락으로 세지 않는다.
+`skipped_turns`는 끝났지만 입력이나 답변을 읽을 수 없어 저장하지 않은 턴의 수다. 이런 턴이 있어도
+같은 대화의 나머지 턴은 저장하고 검토한다. vault 전체의 수는 `doctor --vault`의 `Turns not captured`에 나온다.
 대조할 수 없거나 오류가 있으면 원본 대화를 보존한다.
 
 Stop이 전사의 최종 완료 표식보다 먼저 실행되거나 생략되면 `integration catchup`이 이미

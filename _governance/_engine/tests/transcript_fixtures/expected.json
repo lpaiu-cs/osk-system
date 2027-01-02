@@ -86,7 +86,7 @@
  "11-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
   {"label": "none", "rules": null, "expect": {"rounds": [], "pending_tail": true, "tail": "u2", "diagnostics": [], "reverted": [], "sha256": "91f066adf223de1aa2903646d812ceceef67fdc6110a55aa99587978e98f5e01"}}]},
  "12-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
-  {"label": "none", "rules": null, "expect": {"rounds": [], "pending_tail": true, "tail": null, "diagnostics": ["incomplete content for completed Codex turn u3"], "reverted": [], "sha256": "57a0a9d06cd434f02e5a8bf695ef3f478eaa8c8e3c5a88e407e2d10a142026f9"}}]},
+  {"label": "none", "rules": null, "expect": {"rounds": [], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "skipped_turns": [{"id": "u3", "reason": "missing input for completed turn"}], "sha256": "ca84a5452893289394573a16eb625caeec9b498f45b7a6bac912eccfcb5d50d3"}}]},
  "13-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
   {"label": "none", "rules": null, "expect": {"rounds": [["u8", "aborted", 26]], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "sha256": "a1250246c41c911b1cfe2a7f22e9ef4bda1a0805ba0e83bb924bf103a16531f0"}}]},
  "14-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
@@ -96,7 +96,7 @@
  "16-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
   {"label": "none", "rules": null, "expect": {"raised": "ValueError: Codex page contains a foreign session identity"}}]},
  "17-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
-  {"label": "none", "rules": null, "expect": {"rounds": [], "pending_tail": true, "tail": null, "diagnostics": ["incomplete content for completed Codex turn u2"], "reverted": [], "sha256": "6450bdb93f69ff02d94ef2de84cb56e827728835a5f97111ec531d90bd4cd4ed"}}]},
+  {"label": "none", "rules": null, "expect": {"rounds": [["u2", "completed", 57]], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "sha256": "22dfb987c36198268ba471e6678fc5264ab35f25bf26c28222b0cca4ee76d7fe"}}]},
  "18-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
   {"label": "none", "rules": null, "expect": {"rounds": [["u2", "completed", 38], ["u21", "completed", 49], ["u26", "completed", 58]], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "sha256": "9d9082466f441d279d32ce9c9832b7f2abacf3997f68339a0ac77cefd2177da0"}}]},
  "19-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
@@ -104,9 +104,9 @@
  "20-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
   {"label": "none", "rules": null, "expect": {"raised": "ValueError: Codex response identity mismatch at line 8"}}]},
  "21-codex": {"harness": "codex", "path": "archived_sessions/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["archived_sessions/rollout-1-u1.jsonl"], "cases": [
-  {"label": "none", "rules": null, "expect": {"rounds": [["u59", "completed", 99]], "pending_tail": true, "tail": null, "diagnostics": ["incomplete content for completed Codex turn u2"], "reverted": [], "sha256": "45fbb51d9e45bce5da341896b5fbec6c6e7e53b6038cd603c2f22dc4173f2e21"}}]},
+  {"label": "none", "rules": null, "expect": {"rounds": [["u59", "completed", 99]], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "skipped_turns": [{"id": "u2", "reason": "missing input for completed turn"}], "sha256": "3980f73ceedf5bfb70f1e38247239de1e8f7a9f6c270f5d3505e70b587319c10"}}]},
  "22-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
-  {"label": "none", "rules": null, "expect": {"rounds": [], "pending_tail": true, "tail": null, "diagnostics": ["missing input for aborted Codex turn u2"], "reverted": [], "sha256": "4c73bfb2e91e01fadd8f66a3304c16c390b8a1fc4b3a49d1172c665f92d2bebb"}}]},
+  {"label": "none", "rules": null, "expect": {"rounds": [], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "skipped_turns": [{"id": "u2", "reason": "missing input for aborted turn"}], "sha256": "6c700fa60f00f1cf4465fba0757c2891085502da94e577dad53d29ee65d5d14d"}}]},
  "23-codex": {"harness": "codex", "path": "sessions/2001/01/01/rollout-1-u1.jsonl.zst", "conversation": "u1", "compressed": ["sessions/2001/01/01/rollout-1-u1.jsonl"], "cases": [
   {"label": "none", "rules": null, "expect": {"rounds": [["u3", "completed", 42], ["u19", "completed", 139], ["u40", "completed", 211], ["u58", "interrupted", 232], ["u64", "completed", 377]], "pending_tail": false, "tail": null, "diagnostics": [], "reverted": [], "sha256": "ff0da2901cc457c276b147d0b5674ecd90bda97f1b2a894353bc0fce04e4f385"}}]},
  "24-antigravity": {"harness": "antigravity", "path": "u1/transcript_full.jsonl", "conversation": "u1", "compressed": [], "cases": [

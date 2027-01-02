@@ -87,8 +87,58 @@ class TurnCases:
         # A real human turn with missing response still needs a diagnostic.
         rows.insert(2, {'type':'event_msg', 'payload':{'type':'user_message', 'message':'real question'}})
         self.transcript(rows)
-        self.assertTrue(transcripts.read(str(self.path), 'codex', self.sid)['diagnostics'])
+        self.assertEqual(transcripts.read(str(self.path), 'codex', self.sid)['coverage']['skipped_turns'],
+                         [{'id': 'compact', 'reason': 'missing native trace'}])
 
+    def test_codex_closed_gaps_do_not_block_the_verified_turns_or_hide_an_open_tail(self):
+        rows = [{"type": "session_meta", "payload": {"id": self.sid}}] + codex_round(1)
+        empty = codex_round(2)
+        empty[-1]["payload"]["last_agent_message"] = None
+        commentary = codex_round(3)
+        commentary[6]["payload"]["phase"] = "commentary"
+        commentary[-1]["payload"]["last_agent_message"] = None
+        rows += empty[:4] + empty[-1:] + commentary[:7] + commentary[-1:] + codex_round(4)
+        self.transcript(rows)
+        captured = self.capture("codex")
+        self.assertEqual((captured["capture_error"], captured["capture_pending"]), (None, False))
+        self.assertEqual(captured["coverage"]["skipped_turns"], [
+            {"id": "turn-2", "reason": "missing native trace"},
+            {"id": "turn-3", "reason": "missing final answer"}])
+        job = it.prompt(VAULT, "codex", self.sid, include_organization=False)
+        self.assertTrue(conversation_state.review_sources_ready(job))
+        self.assertEqual(job["pending_refs"], [raw.native_ref("codex", self.sid, f"turn-{n}") for n in (1, 4)])
+        reviewed = conversation_review.acknowledge(VAULT, "codex", self.sid, job["through"], "no_value", "Fixture.")
+        self.assertEqual((reviewed["reviewed_rounds"], reviewed["pending"]), (2, False))
+        self.transcript(rows + codex_round(5, finished=False))
+        live = self.capture("codex")
+        self.assertEqual((live["capture_pending"], live["capture_error"], live["appended"]), (True, None, 0))
+        self.assertEqual(live["coverage"], captured["coverage"])
+
+    def test_codex_reads_the_unnamed_answer_of_a_converted_chat(self):
+        header = [{"type": "session_meta", "payload": {"id": self.sid}}]
+        rows = codex_round(1)
+        del rows[7]  # a converted chat has no agent_message event
+        rows[-1]["payload"]["last_agent_message"] = None
+        context = {"type": "response_item", "payload": {"type": "message", "role": "user",
+                   "content": [{"type": "input_text", "text": "# Context from my IDE setup"}]}}
+        for phase in ({}, {"phase": None}):
+            rows[6]["payload"] = {**rows[6]["payload"], **phase}
+            for before_end in ([], [context]):
+                self.transcript(header + rows[:-1] + before_end + rows[-1:] + codex_round(2))
+                parsed = transcripts.read(str(self.path), "codex", self.sid)
+                self.assertEqual([(r["id"], r["completion"]) for r in parsed["rounds"]],
+                                 [("turn-1", "completed"), ("turn-2", "completed")])
+                self.assertIn("answer 1", parsed["rounds"][0]["agent"])
+                self.assertNotIn("skipped_turns", parsed["coverage"])
+        # Work after the message, or a message named as commentary, leaves no answer.
+        named = json.loads(json.dumps(rows[6]))
+        named["payload"]["phase"] = "commentary"
+        for middle in (rows[6:7] + rows[4:6], [named], rows[6:7] + [named]):
+            self.transcript(header + rows[:4] + middle + rows[-1:] + codex_round(2))
+            parsed = transcripts.read(str(self.path), "codex", self.sid)
+            self.assertEqual([r["id"] for r in parsed["rounds"]], ["turn-2"])
+            self.assertEqual(parsed["coverage"]["skipped_turns"],
+                             [{"id": "turn-1", "reason": "missing final answer"}])
 
     def test_failed_codex_turn_and_inputless_retry_keep_observed_evidence(self):
         failed = codex_round(1)
@@ -509,8 +559,14 @@ class TurnCases:
         self.transcript(header + rows[:3] + [native, aborted])
         self.assertEqual(transcripts.read(str(self.path), "codex", self.sid)["rounds"][0]["completion"], "aborted")
         # response_item user also carries injected context; it is not a fallback prompt.
-        self.transcript(header + rows[:3] + rows[4:])
-        self.assertEqual(transcripts.read(str(self.path), "codex", self.sid)["rounds"], [])
+        # Its user.text mark is no proof either: a parent agent's instruction has the same one.
+        for meta in ({}, {"turn_id": "turn-1", "content_item_kinds": ["user.text"]}):
+            rows[2]["payload"]["internal_chat_message_metadata_passthrough"] = meta
+            self.transcript(header + rows[:3] + rows[4:])
+            parsed = transcripts.read(str(self.path), "codex", self.sid)
+            self.assertEqual(parsed["rounds"], [])
+            self.assertEqual(parsed["coverage"]["skipped_turns"],
+                             [{"id": "turn-1", "reason": "missing input for completed turn"}])
 
     def test_aborted_turn_is_separate_terminal_evidence(self):
         rows = [{"type": "session_meta", "payload": {"id": self.sid}}] + codex_round(1, finished=False)
@@ -531,8 +587,9 @@ class TurnCases:
         self.transcript([{"type":"session_meta","payload":{"id":self.sid}}] + unknown
                         + [{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn-3"}}])
         parsed = transcripts.read(str(self.path), 'codex', self.sid)
-        self.assertTrue(parsed['pending_tail'])
-        self.assertIn('missing input for aborted', parsed['diagnostics'][0])
+        self.assertFalse(parsed['pending_tail'])
+        self.assertEqual(parsed['coverage']['skipped_turns'],
+                         [{'id': 'turn-3', 'reason': 'missing input for aborted turn'}])
         # Session initialization may abort before any user/agent activity.
         self.transcript([{"type":"session_meta","payload":{"id":self.sid}}, unknown[0],
                          {"type":"response_item","payload":{"type":"message","role":"user",

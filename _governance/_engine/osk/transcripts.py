@@ -500,6 +500,8 @@ def read(path: str, harness: str, conversation_id: str, *, rules: dict | None = 
         last = next((row for line, row in reversed(rows) if line == end), {})
         result["last_turn_at"] = _epoch({"timestamp": last.get("timestamp") or last.get("created_at")})
     result["coverage"] = _coverage(rounds)
+    if skipped := result.pop("skipped_turns", None):
+        result["coverage"]["skipped_turns"] = skipped
     if result.get("ancestor_pending_tails"):
         result["coverage"]["ancestor_pending_tails"] = result["ancestor_pending_tails"]
     if rejoined:
@@ -565,18 +567,16 @@ def _codex_history(pages: list, sid: str) -> dict:
         raise ValueError("Codex fork lineage does not end in this conversation")
     if len(groups) == 1:
         return _codex(groups[0][1], sid)
-    rounds, diagnostics, ancestor_pending = [], [], 0
+    rounds, ancestor_pending = [], 0
     for owner, rows in groups:
         parsed = _codex(rows, owner)
         rounds.extend({**r, "origin_conversation_id": owner} for r in parsed["rounds"])
         if owner != sid:
             ancestor_pending += bool(parsed["pending_tail"])
-        else:
-            diagnostics.extend(parsed["diagnostics"])
     if len({r["id"] for r in rounds}) != len(rounds):
         raise ValueError("duplicate Codex turn identity across fork owners")
-    return {**parsed, "rounds": rounds, "diagnostics": diagnostics,
-            "ancestor_pending_tails": ancestor_pending}
+    # Only the last (current) owner reports gaps. Parent turns are reviewed by their owner.
+    return {**parsed, "rounds": rounds, "ancestor_pending_tails": ancestor_pending}
 
 
 def _epoch(row: dict) -> float | None:
@@ -1005,7 +1005,7 @@ class _CodexTurns:
 
     def __init__(self, sid: str):
         self.sid = sid
-        self.rounds, self.diagnostics, self.seen = [], [], set()
+        self.rounds, self.skipped_turns, self.seen = [], [], set()
         self.user_formats = []
         self.resumable, self.final_seen = None, False
         self.open(None)
@@ -1015,9 +1015,14 @@ class _CodexTurns:
         self.turn, self.users, self.trace = turn, [], []
         self.fallback_input, self.delivery = None, None
         self.evidence, self.has_native_trace, self.compaction_seen = [], False, False
+        self.unnamed_answer = False
         self.user_formats.clear()
 
-    def finish(self, completion, line, terminal=None) -> bool:
+    def skip(self, reason: str) -> None:
+        # The boundary is known. A gap within it does not leave the transcript open.
+        self.skipped_turns.append({"id": self.turn, "reason": reason})
+
+    def finish(self, completion, line, terminal=None) -> None:
         inputs = self.users or ([_dump({"native_trigger": "inputless_after_terminal", **self.resumable})]
                                 if self.resumable else [])
         # A later user message can supply the input. Only fill a gap at the end
@@ -1029,7 +1034,9 @@ class _CodexTurns:
                 results, index = self.delivery
                 del results[index]  # the delivery is now input, not also a tool result
         if not inputs:
-            return False
+            if completion != "aborted" or self.has_native_trace:
+                self.skip(f"missing input for {completion} turn")
+            return
         if self.turn not in self.seen:
             self.rounds.append({
                 "id": self.turn, "user": "\n\n".join(inputs),
@@ -1048,7 +1055,6 @@ class _CodexTurns:
                 self.resumable = {"previous_input_turn": self.turn, "previous_input": self.users[:]}
         else:
             self.resumable = None
-        return True
 
     def add_user(self, value: dict, origin: str) -> None:
         # Some harness versions emit both envelopes. Pair only plain-text
@@ -1102,9 +1108,8 @@ class _CodexTurns:
 
     def started(self, line: int, p: dict) -> None:
         if self.turn and (self.users or self.has_native_trace):
-            if not self.finish("interrupted", line - 1, {
-                    "type": "superseded", "turn_id": self.turn, "next_turn_id": p.get("turn_id")}):
-                self.diagnostics.append(f"unfinished Codex turn {self.turn}")
+            self.finish("interrupted", line - 1, {
+                "type": "superseded", "turn_id": self.turn, "next_turn_id": p.get("turn_id")})
         self.open(p.get("turn_id"))
         self.final_seen = False
         # An abort before any user item leaves no previous input to resume from.
@@ -1156,8 +1161,13 @@ class _CodexTurns:
             self.users.append(self.trigger_text(kind, p))
             self.user_formats.append(("trigger", None))
             return
-        if event == "message" and p.get("role") == "assistant" and p.get("phase") == "final_answer":
-            self.final_seen = True  # A quiet heartbeat may intentionally finish with empty text.
+        if event == "message" and p.get("role") == "assistant":
+            if p.get("phase") == "final_answer":
+                self.final_seen = True  # A quiet heartbeat may intentionally finish with empty text.
+            # A chat converted from Codex's old format has no phase, and its task_complete no answer.
+            self.unnamed_answer = "phase" not in p or p["phase"] is None
+        elif event != "message":
+            self.unnamed_answer = False  # Work went on after that message. It was no answer.
         # event_msg user/agent text mirrors response_item. Keep native tool
         # items and assistant responses once; never mistake tool output for
         # the human's next prompt.
@@ -1174,10 +1184,6 @@ class _CodexTurns:
         return bool(self.compaction_seen and not self.users and not self.trace and not self.has_native_trace
                     and not p.get("error") and not p.get("last_agent_message"))
 
-    def answered(self, p: dict) -> bool:
-        return bool((self.users or self.resumable or self.fallback_input) and self.has_native_trace and (
-            str(p.get("last_agent_message") or "").strip() or self.final_seen))
-
     def completed(self, line: int, p: dict) -> None:
         if not self.turn or p.get("turn_id") != self.turn:
             raise ValueError(f"Codex completion turn_id mismatch at line {line}")
@@ -1185,29 +1191,32 @@ class _CodexTurns:
             self.trace.append(_dump({"type": "message", "role": "assistant", "phase": "final_answer",
                                      "content": p["last_agent_message"]}))
         # task_complete is authoritative; final_answer alone never commits.
+        named = bool(str(p.get("last_agent_message") or "").strip() or self.final_seen)
         if self.maintenance(p):
             pass
         elif p.get("error"):
-            if not self.finish("failed", line, p):
-                self.diagnostics.append(f"missing input for failed Codex turn {self.turn}")
-        elif self.answered(p):
-            self.finish("completed", line, p if not p.get("last_agent_message") else None)
+            self.finish("failed", line, p)
+        elif not self.has_native_trace:
+            self.skip("missing native trace")
+        elif not (named or self.unnamed_answer):
+            self.skip("missing final answer")
         else:
-            self.diagnostics.append(f"incomplete content for completed Codex turn {self.turn}")
+            self.finish("completed", line, p if not p.get("last_agent_message") else None)
+            if not named and self.rounds and self.rounds[-1]["id"] == self.turn:
+                self.rounds[-1]["recovered_answer"] = True  # Parser evidence, like `recovered_input`.
         self.open(None)
 
     def aborted(self, line: int, p: dict) -> None:
         if p.get("turn_id") and p["turn_id"] != self.turn:
             raise ValueError(f"Codex abort turn_id mismatch at line {line}")
         # Native abort is a terminal record, not successful work.
-        if not self.finish("aborted", line, p) and self.has_native_trace:
-            self.diagnostics.append(f"missing input for aborted Codex turn {self.turn}")
+        self.finish("aborted", line, p)
         self.open(None)
 
     def result(self) -> dict:
         return {"rounds": self.rounds,
-                "pending_tail": bool(self.users) or bool(self.turn) or bool(self.diagnostics),
-                "diagnostics": self.diagnostics,
+                "pending_tail": bool(self.turn),
+                "diagnostics": [], "skipped_turns": self.skipped_turns,
                 "tail": {"id": self.turn, "user": "\n\n".join(self.users)} if self.turn and self.users else None}
 
 

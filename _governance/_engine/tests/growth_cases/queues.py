@@ -268,6 +268,23 @@ class QueueCases:
             assert 'not in your context' in growth.prompt(VAULT, base), 'a preview is the daily inventory'
         """)
 
+    def test_codex_gap_in_the_selected_conversation_does_not_fail_batch_review(self):
+        self.check_case("""
+            import os, time
+            from osk import conversation_capture
+            # Sanitized transcript 21 has one unreadable completed turn followed by a good one.
+            fixtures = Path(growth.__file__).parents[1] / 'tests/transcript_fixtures'
+            native = VAULT.root.parent / 'rollout-1-u1.jsonl'
+            native.write_bytes((fixtures / '21-codex/archived_sessions' / native.name).read_bytes())
+            os.utime(native, (time.time() - 86400,) * 2)
+            first = conversation_capture.capture(VAULT, 'codex', 'u1', str(native), 'own', space='00_Scope/W1')
+            assert first['captured_rounds'] == 1, first
+            result = growth.run(VAULT, [sys.executable, '-c', packet_worker()], queues=['scope_jobs'])
+            assert result['state'] == 'complete', result
+            after = conversation_capture.status(VAULT, 'codex', 'u1')
+            assert after['reviewed_rounds'] == 1 and not after['pending'], after
+        """)
+
     def test_unrelated_capture_error_does_not_fail_completed_selected_work(self):
         self.check_case("""
             from osk import integration, conversation_capture, conversation_cite, conversation_review, conversation_state
