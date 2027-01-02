@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 from . import (contract, conversation_review, core, evictions, graph, growth_ledger, growth_plan, organization,
-               person_synthesis, rechecks, review_feedback)
+               person_synthesis, rechecks, review_feedback, review_runner)
 from .errors import LedgerDamage
 from .vault import Vault
 
@@ -439,6 +439,8 @@ def checkpoint(vault: Vault, packet: dict) -> dict:
         planned["scope_jobs"] = [{**job, "feedback_id": windows.get(key)}
                                  for key, job in _scope_jobs(planned).items()]
     reviews = _validate_packet(packet, planned)
+    if any(reviews[q] for q in _QUEUES if q != "scope"):
+        review_runner.require_shared(vault)
     result = _apply_reviews(vault, reviews, planned)
     return {**result, "ok": not result["errors"]}
 

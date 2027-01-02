@@ -287,6 +287,78 @@ class DailyTests(unittest.TestCase):
             assert worker_usage.recent_outputs([previous]+[rows[-1]]*20)==[]
         """)
 
+    def test_secondary_only_runs_its_own_conversation_batches(self):
+        self.check_case("""
+            from osk import hub_activity, review_runner
+            from osk.vault import Vault
+            import shutil
+            hub_activity.install(VAULT,first=True)
+            b=Vault.open(VAULT.root/'peer')
+            shutil.copytree(VAULT.root/VAULT.scope,b.root/b.scope)
+            # An existing scheduled checkout can receive the update without reinstalling.
+            who=review_runner.status(b)
+            assert who['role']=='secondary' and not who['runner_id']
+            def run(v,cmd,**kw):
+                assert kw['queues']==('scope_jobs',)
+                return {'kind':'run','manifest':'m','state':'complete','ok':True,'returncode':0,'selected':1,
+                        'progress':{'made':['s'],'none':[]}}
+            with resolved, patch.object(growth,'run',side_effect=run) as worker, patch.object(
+                    worker_usage,'codex_limits',return_value={'signal':True,'exhausted':False,'weekly':2}):
+                day=growth_daily.daily(b,[['C:/x/codex.exe','exec']])
+            assert worker.call_count==3 and day['done']=={'scope':3,'light':0,'recheck':0},day
+            assert day['runner']==review_runner.status(b) and day['state']=='daily_limit',day
+            assert day['runner']['runner_id'] and day['runner']['owner_id']==who['owner_id']
+        """)
+
+    def test_local_run_never_selects_or_reports_shared_work(self):
+        self.check_case("""
+            from osk import hub_activity
+            from osk.vault import Vault
+            import shutil
+            hub_activity.install(VAULT,first=True)
+            b=Vault.open(VAULT.root/'peer')
+            shutil.copytree(VAULT.root/VAULT.scope,b.root/b.scope)
+            hub_activity.install(b,first=False)
+            command=[sys.executable,'-c','pass']
+            with patch.object(hub_activity, 'meta_input') as meta:
+                result=growth.run(b,command,queues=['organization_jobs'],daily={'kind':'light'},capture=False)
+                assert result['state']=='skipped' and result['runner']['role']=='secondary',result
+                meta.assert_not_called()
+            # A direct run does not get the scheduler's daily metadata.
+            job=dict(key='chat',harness='claude',conversation_id='example',pending_refs=[])
+            class Planned(Exception): pass
+            def inspect(plan):
+                assert plan['scope_jobs'] and not any(plan[q] for q in growth_ledger.QUEUES if q!='scope_jobs')
+                row=dict(plan,kind='plan',rid='job',at=datetime.now(timezone.utc).isoformat())
+                assert not growth_ledger.daily_status(b,rows=[row])['ran'],row['work_context']
+                raise Planned
+            with patch.object(integration,'catchup',return_value=dict(ok=True,jobs=[job])), \\
+                 patch.object(growth,'_ledger_plan',side_effect=inspect):
+                try: growth.run(b,command,capture=False)
+                except Planned: pass
+                else: raise AssertionError('no local review')
+        """)
+
+    def test_shared_ledger_separates_device_budgets_but_retains_meta_exclusion(self):
+        self.check_case("""
+            rows=[]
+            now=datetime.now(timezone.utc)
+            day=now.date().isoformat()
+            for n,(actor,k,duration) in enumerate([('A','light',91),('B','scope',240),('A','scope',52)]):
+                start=now-timedelta(minutes=(3-n)*10)
+                rows.extend([dict(kind='plan',rid=str(n),work_context='meta' if k=='light' else ('local' if actor=='B' else 'daily'),
+                                  daily=dict(runner_id=actor,kind=k,day=day),at=start.isoformat()),
+                             dict(kind='run',manifest=str(n),at=(start+timedelta(seconds=duration)).isoformat(),
+                                  state='complete',ok=True,selected=1,review_role='meta' if k=='light' else 'scope',
+                                  progress={'made':['meta'] if k=='light' else [],'none':[] if k=='light' else [actor]})])
+            skip,done,spent=growth_daily._spent_today(rows,day,'A')
+            assert spent==143 and skip=={'meta','A'} and done['scope']==1
+            skip,done,spent=growth_daily._spent_today(rows,day,'B')
+            assert spent==240 and skip=={'meta','B'} and done['light']==0
+            assert not growth_ledger.daily_status(VAULT,rows=rows[:4])['ran']
+            assert not growth_ledger.daily_status(VAULT,rows=rows)['active']
+        """)
+
     def test_login_coalesces_missed_days_and_a_run_spanning_the_next_slot(self):
         self.check_case("""
             path = VAULT.root / growth_daily.DAYS
@@ -1006,6 +1078,11 @@ class DailyTests(unittest.TestCase):
             assert f'{today - timedelta(days=1):%m-%d}~{today:%m-%d}. Consecutive days without a batch: 2' in text and 'no workers available' in text, text
             days((today.isoformat(), 'complete', 3))
             assert hook._daily_note(VAULT) == ''
+            # An update asks nothing. Only two designations wait for the user.
+            from osk import review_runner
+            assert review_runner.status(VAULT)['role'] == 'unassigned'
+            with patch.object(review_runner, 'status', return_value={'role': 'conflict'}):
+                assert 'growth takeover' in hook._daily_note(VAULT)
         """)
 
     def test_an_item_error_goes_on_and_two_in_a_row_stop_the_queue(self):
@@ -1373,7 +1450,9 @@ class DailyTests(unittest.TestCase):
             job = json.loads(prompt.read_text(encoding='utf8').splitlines()[-1])['scope_jobs'][0]
             assert job['key'] == plan['scope_jobs'][0]['key']
             assert len(job['pending_refs']) == 9 and job['remaining_rounds'] == 3, job
-            assert plan['timeout_seconds'] == 900 and plan['daily'] == {'kind': 'scope'}, plan
+            from osk import review_runner
+            assert plan['timeout_seconds'] == 900
+            assert plan['daily'] == {'kind': 'scope', 'runner_id': review_runner.identity(VAULT)}, plan
             assert result['progress'] == {'made': [], 'none': [job['key']]}, result
             # The stalled job stays out; with nothing else waiting the Scope batch has nothing to run.
             assert growth.run(VAULT, worker, limit=1, queues=('scope_jobs',), exclude={job['key']})['state'] == 'skipped'

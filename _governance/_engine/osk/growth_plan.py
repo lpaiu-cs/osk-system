@@ -412,7 +412,7 @@ def scope_tried(rows: list[dict], now: datetime | None = None):
 
     def counted(plan: dict) -> bool:
         run = runs.get(plan.get("rid"))
-        if plan.get("work_context", "daily") != "daily" or not run or run.get("state") in growth_ledger.WAITS:
+        if plan.get("work_context", "daily") not in ("daily", "local") or not run or run.get("state") in growth_ledger.WAITS:
             return False
         try:
             return not growth_ledger.run_failed(run) or datetime.fromisoformat(run["at"]) >= since

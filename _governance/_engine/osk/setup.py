@@ -39,7 +39,7 @@ if __name__ == "__main__":
     from . import env_boot
     env_boot.dispatch()
 
-from . import (app_selection, core, services, update, response_growth, sync_status, growth_ledger, worker_process,
+from . import (app_selection, core, services, update, response_growth, sync_status, growth_ledger, review_runner, worker_process,
                daemon_control, update_source, update_state, worker_preflight, worker_usage)
 from . import app_status, developer, display, doctor, harness as adapters, hub_activity
 from .harness import activation, base
@@ -491,10 +491,13 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
             out["command"] = {**command, "argv": argv}
     out["command_files"] = [str(f) for f in files]
     out["task"] = services.plan(vault, manager, "growth", services.job(vault, "growth", command_files=files, at=at), False)
-    if out["task"].get("action") == "add" and growth_ledger.daily_status(vault)["ran"]:
-        notes.append("A scheduled run occurred within the last 3 days — if it is registered on another "
-                     "device, keep it in one place. Results are shared, but pending chats need review "
-                     "on the device where they were recorded.")
+    runner = review_runner.status(vault)
+    if runner["role"] == "secondary":
+        notes.append("This registration processes local chats only. Another checkout handles shared reviews.")
+    elif runner["role"] == "unassigned" and out["task"].get("action") == "add" and growth_ledger.daily_status(vault)["ran"]:
+        notes.append("A scheduled run occurred within the last 3 days. If another device runs it, shared reviews "
+                     "would run twice. Ask the user which checkout should keep them, run `osk growth "
+                     "takeover` there and sync. The other devices then review only their own chats.")
     spare = file.with_name("growth-command-claude.json")
     if out["task"].get("action") == "replace" and spare not in files and any(
             base.fold(str(spare)) in map(base.fold, r["tokens"]) for r in manager.entries()
@@ -647,6 +650,9 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
                      "--harness")
     if baseline and baseline.get("state") == "record":
         steps.append("Commit the baseline record (`00_Scope/Workbench/_ledger/update.jsonl`)")
+    runner = extras.get("review_runner")
+    if runner and runner["first"]:
+        steps.append("This checkout handles shared reviews. Sync Workbench/_ledger/review_owner.jsonl with the vault.")
     if not uninstall:
         steps += _fork_human(extras.get("fork") or {}, check_login=check_login)
         steps += _extras_human(vault, extras)
@@ -747,7 +753,7 @@ def _extras_changes(extras: dict) -> bool:
 
 
 def _extras_errors(extras: dict) -> list[str]:
-    names = {"fork": "fork", "schedule": "Scheduled run", "sync": "Sync Daemon"}
+    names = {"fork": "fork", "schedule": "Scheduled run", "sync": "Sync Daemon", "review_runner": "Review runner"}
     return [f"{names[k]}: {e}" for k, part in extras.items()
             for e in (part.get("error"), part.get("task", {}).get("error")) if e]
 
@@ -790,6 +796,8 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
     system = not only and everything
     # The release baseline travels with the vault. Local app settings alone cannot identify a new vault.
     first = bool(items) and before is None and (baseline or {}).get("state") == "record"
+    if items and not uninstall:
+        extras["review_runner"] = {"first": first, **review_runner.status(vault)}
     automatic = first and not no_schedule and schedule is None
     manager = services.backend(vault) if schedule is not None or sync or system or automatic else None
     if reviews and (uninstall or not set(reviews) <= set(worker_usage.PROVIDERS if schedule == "auto" else [schedule])):
@@ -820,6 +828,7 @@ def plan(vault: Vault, only: list[str] | None = None, uninstall: bool = False, *
     if sync or system:
         extras["sync"] = _sync(vault, manager, uninstall)
     changes = (bool(baseline and baseline.get("state") == "record")
+               or bool(extras.get("review_runner", {}).get("owner_id") and not extras["review_runner"]["runner_id"])
                or any(i["hooks"].get("changed") or i["mcp"].get("run") or "content" in i["mcp"]
                       for i in items)
                or _extras_changes(extras))
@@ -1051,11 +1060,16 @@ def _apply(vault: Vault, p: dict) -> dict:
             ok = False
             done.append({"step": "Edition", "ok": False, "error": str(e)})
     human = _human(vault, p["hosts"], p["baseline"], p["uninstall"], p, check_login=ok)
-    if ok and not p["uninstall"]:
+    if ok and "review_runner" in p and not p["review_runner"]["runner_id"]:
         try:
-            hub_activity.initialize(vault)
+            runner = hub_activity.install(vault, first=p["review_runner"]["first"])
+            done.append({"step": "Shared review runner", "ok": True, **runner})
         except (OSError, ValueError) as exc:
-            human.append(f"Hub activity baseline deferred until the next session: {exc}")
+            if p["review_runner"]["first"]:
+                ok = False
+                done.append({"step": "Shared review runner", "ok": False, "error": str(exc)})
+            else:   # only the activity baseline is missing, and the next session start takes it again
+                human.append(f"Hub activity baseline deferred until the next session: {exc}")
     return {"ok": ok, "applied": True, "uninstall": p["uninstall"], "steps": done,
             **({"edition": p["edition"]} if ok and "edition" in p else {}),
             "backups": backups, "human": human,

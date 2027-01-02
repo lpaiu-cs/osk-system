@@ -168,11 +168,16 @@ def _growth_run(vault: Vault, a) -> dict:
 
 def _growth_cmd(vault: Vault, a) -> None:
     """Bounded growth execution and read-only evidence reporting."""
-    from . import growth, growth_ledger, growth_plan, growth_reviews
+    from . import growth, growth_ledger, growth_plan, growth_reviews, review_runner
     try:
+        if a.growth_cmd in ("plan", "prompt", "review"):
+            review_runner.require_shared(vault)
         if a.growth_cmd == "status":
             from . import growth_status
             result = growth_status.report(vault, since=a.since, until=a.until, preflight=a.preflight)
+        elif a.growth_cmd == "takeover":
+            from . import hub_activity
+            result = {"ok": True, **hub_activity.take_over(vault)}
         elif a.growth_cmd in ("plan", "prompt"):
             result = growth_plan.plan(vault, limit=a.limit)
             if a.growth_cmd == "prompt":
@@ -347,8 +352,9 @@ def _doctor_cmd(vault: Vault, a) -> None:
 
 
 def _organization_cmd(vault: Vault, a) -> None:
-    from . import organization
+    from . import organization, review_runner
     try:
+        review_runner.require_shared(vault)
         if a.organization_cmd == "review":
             data = _raw_stdin()
             if not isinstance(data, dict):

@@ -546,6 +546,8 @@ class OrganizationTests(OrganizationCase):
     def test_deferred_resume_context_reaches_next_job_and_growth_manifest(self):
         self.case("""
             from osk import growth, growth_ledger, growth_plan, growth_reviews, worker_process
+            from osk import hub_activity
+            hub_activity.install(VAULT,first=True)
             for name in ('A', 'B', 'C'):
                 node(name)
             node('D', long('Reusable evidence'))
@@ -576,7 +578,8 @@ class OrganizationTests(OrganizationCase):
 
     def test_hook_readout_keeps_what_the_judgement_binds_to(self):
         self.case("""
-            from osk import cli
+            from osk import cli, hub_activity
+            hub_activity.install(VAULT, first=True)
             for name in ('A', 'B', 'C'):
                 node(name)
             node('D', long('Reusable evidence'))
@@ -1157,6 +1160,8 @@ class OrganizationTests(OrganizationCase):
     def test_other_scope_damage_does_not_hide_integration_prompt(self):
         self.case("""
             from osk import integration, conversation_capture, conversation_cite, conversation_review, conversation_state
+            from osk import hub_activity
+            hub_activity.install(VAULT, first=True)
             transcript=VAULT.root/"trial.jsonl"
             rows=[{"type":"user","sessionId":"trial","uuid":"u","message":{"role":"user","content":"Observed a durable rule"}},
                   {"type":"assistant","sessionId":"trial","uuid":"a","message":{"role":"assistant","id":"m","stop_reason":"end_turn","content":[{"type":"text","text":"A bounded conclusion"}]}}]
@@ -1406,9 +1411,211 @@ day(1)
 """
 
 
-class HubActivityTests(OrganizationCase):
+DEVICES = """
+from osk import hub_activity as activity, review_runner, hub_review, growth, growth_status
+from unittest.mock import patch
+from datetime import date
+import shutil
+base = VAULT.root
+A, B = (Vault.open(base / name) for name in ('one','two'))
+validate.make_mini_vault(A, A.root)
+VAULT = A
+def sync(src,dst):
+    target=dst.root / dst.scope
+    if target.exists(): shutil.rmtree(target)
+    shutil.copytree(src.root / src.scope, target)
+def queue(v):
+    with core.mutation_lock(v):
+        return activity.refresh_locked(v,graph.Index(v))
+def status(v):
+    return review_runner.status(v)
+def initial():
+    activity.install(A, first=True)
+    sync(A,B)
+    activity.install(B, first=False)
+    assert status(A)['role']=='owner' and status(B)['role']=='secondary'
+    assert status(B)['owner_id']==status(A)['runner_id']!=status(B)['runner_id']
+def merge(*vaults):
+    # Git keeps the lines that each side appended (merge=union).
+    rows=dict.fromkeys(line for v in vaults for line in review_runner.ledger(v).read_bytes().splitlines(True))
+    for v in vaults: review_runner.ledger(v).write_bytes(b''.join(rows))
+def on(day):
+    activity.today=lambda:date(2026,9,day)
+def event(v,name):
+    return write.create_node(v,name,name,'Reusable evidence','gpt-6',space='00_Scope/W1')
+def counts(v):
+    return organization.load_state(v).get('activity',{}).get(root,{})
+on(1)
+root=contract.parse(A.root / A.scope / 'W1' / 'W1.md').id
+"""
+
+
+class MultiDeviceTests(OrganizationCase):
     def case(self, code):
-        super().case(ACTIVITY + textwrap.dedent(code))
+        super().case(DEVICES + textwrap.dedent(code))
+
+    def test_an_undesignated_vault_reviews_as_before_until_one_checkout_is_chosen(self):
+        self.case("""
+            # Updating an existing vault asks nothing of a single device.
+            activity.install(A,first=False)
+            old=status(A)
+            assert old['role']=='unassigned' and old['shared'] and review_runner.shared(A)
+            review_runner.require_shared(A)
+            node('counted here')
+            assert counts(A)=={'2026-09-01':{'created':1,'deleted':0}}
+            assert not review_runner.ledger(A).exists()
+            activity.take_over(A)
+            assert status(A)['role']=='owner' and status(A)['runner_id']==old['runner_id']
+            assert activity.take_over(A)==status(A) and len(core.ledger_read(review_runner.ledger(A)))==1
+            sync(A,B)
+            activity.install(B,first=False)
+            peer=status(B)
+            activity.install(B,first=True)    # a second setup never replaces a designation
+            assert peer==status(B) and peer['role']=='secondary' and not peer['shared']
+            rejected(lambda: review_runner.require_shared(B))
+            assert growth_status.report(B)['organization'] is None
+        """)
+
+    def test_initial_designation_reads_the_released_queue(self):
+        self.case("""
+            import os,hashlib
+            key=hashlib.sha256(os.path.normcase(str(A.root.resolve())).encode()).hexdigest()[:16]
+            path=core.local_lock_path(f'osk-organization-{key}.json',A.root)
+            path.write_text(json.dumps(dict(version=1,plans={},reviews={},review_queue=[{'cluster_id':root}])))
+            activity.take_over(A)
+            assert organization.load_state(A)['review_queue']==[{'cluster_id':root}]
+            assert organization._state_path(A).is_file()
+        """)
+
+    def test_enabling_git_preserves_the_same_local_review_progress(self):
+        self.case("""
+            initial()
+            node('kept before sync')
+            before=organization.load_state(A)
+            (A.root/'.git').mkdir()
+            assert status(A)['role']=='owner'
+            assert organization.load_state(A)==before
+        """)
+
+    def test_interrupted_designation_can_run_again(self):
+        self.case("""
+            activity.install(A,first=False)
+            with patch.object(organization,'save_state',side_effect=OSError('disk')):
+                try: activity.take_over(A)
+                except OSError: pass
+                else: raise AssertionError('lost failure')
+            assert status(A)['role']=='unassigned'
+            assert activity.take_over(A)['role']=='owner'
+            assert len(core.ledger_read(review_runner.ledger(A)))==1
+        """)
+
+    def test_two_designations_before_sync_wait_for_the_user_to_keep_one(self):
+        self.case("""
+            sync(A,B)
+            for v in (A,B): activity.install(v,first=False)
+            for v in (A,B): activity.take_over(v)
+            assert status(A)['role']==status(B)['role']=='owner'
+            merge(A,B)
+            assert [(status(v)['role'],status(v)['shared']) for v in (A,B)]==[('conflict',False)]*2
+            with patch.object(activity,'meta_input',side_effect=AssertionError('unexpected meta')):
+                assert growth.run(A,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  daily={'day':'2026-09-01','kind':'light'},capture=False)['selected']==0
+            assert activity.take_over(B)['role']=='owner'
+            merge(A,B)
+            assert (status(A)['role'],status(B)['role'])==('secondary','owner')
+        """)
+
+    def test_another_checkout_takes_over_when_the_owner_is_lost(self):
+        self.case("""
+            initial()
+            event(A,'from the lost device')
+            sync(A,B)
+            (A.root/'.osk'/'runner-id').unlink()          # recreated or cloned again: a new ID
+            activity.install(A,first=False)
+            assert status(A)['role']==status(B)['role']=='secondary'
+            assert activity.take_over(B)['role']=='owner'
+            queue(B)
+            on(2)
+            event(B,'after the switch')
+            assert counts(B)['2026-09-02']=={'created':1,'deleted':0}
+            merge(A,B)
+            assert status(A)['role']=='secondary' and status(A)['owner_id']==status(B)['runner_id']
+        """)
+
+    def test_owner_counts_the_notes_of_other_checkouts_once_they_sync(self):
+        self.case("""
+            initial()
+            queue(A)
+            kept=event(B,'still here')
+            gone=event(B,'gone before sync')
+            node_moves.delete_node(B,'gone before sync',gone['new_hash'])
+            assert not counts(B) and len(core.ledger_read(review_runner.ledger(B)))==1
+            sync(B,A)
+            on(4)
+            queue(A)
+            assert counts(A)=={'2026-09-04':{'created':1,'deleted':0}}
+            on(5)
+            node_moves.delete_node(B,'still here',kept['new_hash'])
+            sync(B,A)
+            queue(A)
+            queue(A)
+            assert counts(A)['2026-09-05']=={'created':0,'deleted':1}
+            on(12)
+            row,=activity.meta_input(A)['candidates']
+            assert (row['created'],row['deleted'],row['recent_titles'])==(1,1,[])
+            assert 'observation' in hub_review.prompt(activity.meta_input(A),meta=True)
+        """)
+
+    def test_queued_activity_stays_excluded_until_release(self):
+        self.case("""
+            initial()
+            node('starting point')
+            on(8)
+            activity.select(A,activity.meta_input(A)['candidates'],enqueue=[root],skip=[])
+            job,=queue(A)
+            sync(A,B)
+            event(B,'during')
+            sync(B,A)
+            with core.mutation_lock(A):
+                state=organization.load_state(A)
+                activity.release_locked(state,graph.Index(A),job)
+                organization.save_state(A,state)
+            queue(A)
+            assert not counts(A)
+            event(B,'after')
+            sync(B,A)
+            queue(A)
+            assert counts(A)['2026-09-08']=={'created':1,'deleted':0}
+        """)
+
+    def test_a_new_owner_starts_from_its_own_progress_and_can_give_it_back(self):
+        self.case("""
+            initial()
+            queue(A)
+            node('Long note',long('Evidence',parts=5))
+            finish_review('W1','Reviewed range')
+            sync(A,B)
+            assert activity.take_over(B)['role']=='owner'
+            merge(A,B)
+            assert status(A)['role']=='secondary'
+            # What the earlier owner reviewed waits for the new one. Nothing is marked done on its behalf.
+            assert organization.plan(B,'W1',record=False).get('status')!='complete'
+            assert organization.plan(A,'W1',record=False).get('status')=='complete'
+            event(A,'from the earlier owner')
+            sync(A,B)
+            queue(B)
+            assert counts(B)['2026-09-01']['created']==1
+            activity.take_over(A)
+            merge(A,B)
+            assert (status(A)['role'],status(B)['role'])==('owner','secondary')
+            assert organization.plan(A,'W1',record=False).get('status')=='complete'
+        """)
+
+
+class HubActivityTests(OrganizationCase):
+    def case(self, code, *, installed=True):
+        setup = "activity.install(VAULT, first=True)\n" if installed else ""
+        super().case(ACTIVITY + setup + textwrap.dedent(code))
 
     def test_local_events_are_not_a_net_difference(self):
         self.case("""
@@ -1448,7 +1655,7 @@ class HubActivityTests(OrganizationCase):
             assert candidate['hub_id'] == root == candidate['cluster_id']
             assert candidate['through'] == '2026-09-02' and candidate['score'] > 8
             assert totals() == {'2026-09-01': 1, '2026-09-02': 49}
-        """)
+        """, installed=False)
 
     def test_external_changes_and_failed_inventory(self):
         self.case("""
@@ -1560,7 +1767,7 @@ class HubActivityTests(OrganizationCase):
             activity.today = real_today
             with patch.object(activity,'datetime', wraps=datetime) as clock:
                 clock.now.side_effect = lambda tz: datetime(2026,9,1,14,59,tzinfo=timezone.utc).astimezone(tz)
-                activity.initialize(VAULT)
+                activity.install(VAULT,first=False)
                 for i in range(49):
                     external(home/f'editor {i}.md')
                 assert not observe()
@@ -1577,9 +1784,9 @@ class HubActivityTests(OrganizationCase):
         self.case("""
             from osk import growth, growth_plan, growth_status
             external(home/'before setup.md')
-            activity.initialize(VAULT)
+            activity.install(VAULT,first=True)
             external(home/'after setup.md')
-            activity.initialize(VAULT)
+            activity.install(VAULT,first=False)
             assert not totals()
             growth_plan.plan(VAULT)
             assert not totals()
@@ -1592,7 +1799,7 @@ class HubActivityTests(OrganizationCase):
             assert report['candidate_hubs'] == 1 and report['queued_clusters'] == 0, report
             assert before == state()
             assert 'after setup' not in json.dumps(report)
-        """)
+        """, installed=False)
 
     def test_multiple_spaces_and_queue_isolation(self):
         self.case("""
@@ -2132,6 +2339,7 @@ class HubActivityTests(OrganizationCase):
 
 
 CHANGES = """
+activity.install(VAULT,first=True)
 from osk import hub_review
 from unittest.mock import patch
 observe()
@@ -3545,7 +3753,7 @@ class HubChangeTests(OrganizationCase):
             real_write=nodefile.write_file
             writes=[]
             def locked(path, data, *args, **kwargs):
-                if path.name.startswith('osk-organization-'):
+                if path == organization._state_path(VAULT):
                     writes.append(path)
                     raise PermissionError('org state in use')
                 return real_write(path,data,*args,**kwargs)
@@ -3914,7 +4122,7 @@ class HubChangeTests(OrganizationCase):
             external(home/'New.md')
             real_write=nodefile.write_file
             def locked(path,data,*args,**kwargs):
-                if path.name.startswith('osk-organization-'):
+                if path == organization._state_path(VAULT):
                     raise PermissionError('private path')
                 return real_write(path,data,*args,**kwargs)
             with patch.object(growth,'_launch') as launch,patch.object(nodefile,'write_file',locked):

@@ -527,7 +527,9 @@ def _organizes(vault) -> bool:
     """대화 안 검토가 조직 검토를 함께 맡는가 — fork와 같은 규칙으로(`growth._fork_scope`), 정기 실행이
     없을 때만. 정기 실행이 있으면 그쪽이 맡는다. 대화 검토와 같은 턴에 실으면 대화 검토에 밀려 판정
     없이 남는다. 대장을 읽지 못하면 지금처럼 싣는다 — 맡을 곳이 없어지지 않게."""
-    from osk import growth_ledger
+    from osk import growth_ledger, review_runner
+    if not review_runner.shared(vault):
+        return False
     try:
         return not growth_ledger.daily_active(vault)
     except (OSError, ValueError):   # 기록부를 읽지 못했거나(OSError) 깨졌다(LedgerDamage)
@@ -828,7 +830,10 @@ def _daily_note(vault) -> str:
     """정기 실행이 묶음을 하나도 돌지 못한 날이 이어지면 그 날들과 까닭(#306 D6) — 공백이 안내 없이
     지나가지 않게 한다. 이어지지 않으면 아무것도 싣지 않는다."""
     try:
-        from osk import growth_daily
+        from osk import growth_daily, review_runner
+        if review_runner.status(vault)["role"] == "conflict":
+            return ("[osk shared reviews paused — two checkouts were designated before they synced. Ask the user which "
+                    "one to keep, then run `osk growth takeover` only there and sync. Local chat reviews continue.]")
         idle = growth_daily.idle(vault)
     except Exception as exc:
         return f"[osk could not read the scheduled run status — {type(exc).__name__}: {exc}]"
@@ -837,12 +842,11 @@ def _daily_note(vault) -> str:
     span = idle["last"][5:] if idle["days"] == 1 else f"{idle['first'][5:]}~{idle['last'][5:]}"
     why = IDLE_STATES.get(idle["state"], idle["state"])
     return (f"[osk scheduled run — {span}. Consecutive days without a batch: {idle['days']} (latest reason: "
-            f"{why}). Conversation reviews and rechecks are accumulating. Run `osk growth status` to check. "
+            f"{why}). Run `osk growth status` to check for pending reviews. "
             "Continue the main task.]")
 
 
-def _format_recheck_notes(counts, status: dict) -> str:
-    daily = status["active"]
+def _format_recheck_notes(counts, status: dict | None) -> str:
     notes = []
     if counts.held:
         notes.append(f"[osk evidence recheck — awaiting user review: {counts.held}. These nodes cite each other "
@@ -852,7 +856,9 @@ def _format_recheck_notes(counts, status: dict) -> str:
         notes.append(f"[osk evidence rechecks — claim assessment candidates before history checks: "
                      f"{counts.groups} (pairs: {counts.pairs}). Missing or oversized diffs go directly "
                      "to recheck. See overview for the final counts. Continue the main task.]")
-    if not daily and counts.direct and status["ran"]:
+    if not status or status["active"] or not counts.direct:
+        return "\n".join(notes)
+    if status["ran"]:
         # 돌았지만 그날 재검토를 맡지 못했다 — 재검토 묶음이 차례를 받지 못했거나, 고른 재검토를
         # 판정하지 못했다(#301). '돌지 않았다'고 쓰면 매일 도는 실행을 다시 켜라는 안내가 된다.
         from datetime import datetime
@@ -860,7 +866,7 @@ def _format_recheck_notes(counts, status: dict) -> str:
         notes.append(f"[osk evidence recheck — candidates: {counts.direct}. The latest scheduled run ("
                      f"{at}) left some of that day's rechecks unfinished. The conversation review fork will "
                      "also handle the candidates in this scope, except loops. Continue the main task.]")
-    elif not daily and counts.direct:
+    else:
         notes.append(f"[osk evidence recheck — candidates: {counts.direct}. There has been no scheduled "
                      "run in the last 3 days, so the conversation review fork will handle the candidates in "
                      "this scope. Domain candidates and loops require a scheduled run. To enable it, follow 'Periodic "
@@ -873,10 +879,11 @@ def _recheck_note(vault, rechecks, idx=None) -> str:
     그리고 정기 실행이 없을 때 쌓이는 후보(그 처리는 대화 검토 fork가 이 scope 몫을 맡는다).
     모두 없으면 아무것도 싣지 않는다."""
     try:
-        from osk import growth_ledger
+        from osk import growth_ledger, review_runner
         rows = growth_ledger.ledger_records(vault)
-        status = growth_ledger.daily_status(vault, rows=rows)
         counts = rechecks.startup_counts(vault, idx, growth_rows=rows)
+        status = (growth_ledger.daily_status(vault, rows=rows)
+                  if counts and counts.direct and review_runner.shared(vault) else None)
     except Exception as exc:
         return f"[osk could not read evidence recheck data — {type(exc).__name__}: {exc}]"
     return _format_recheck_notes(counts, status) if counts else ""

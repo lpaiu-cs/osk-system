@@ -12,7 +12,7 @@ import json
 import os
 
 from . import (conversation_capture, conversation_review, conversation_state, core, developer, display, distillation,
-               node_checks, organization, raw, review_feedback, scope_memory, transcripts, write)
+               node_checks, organization, raw, review_feedback, review_runner, scope_memory, transcripts, write)
 from .vault import Vault
 
 
@@ -906,7 +906,7 @@ def prompt(vault: Vault, harness: str, conversation_id: str, *, include_organiza
     try:
         with core.mutation_lock(vault):
             jobs = (organization.pending(vault, scopes, limit=1, record=True)
-                    if scopes and include_organization else [])
+                    if scopes and include_organization and review_runner.shared(vault) else [])
     except (OSError, ValueError, write.WriteError) as exc:
         text += (f"Reference and organization review is pending: {exc}. Continue with the conversation "
                  "integration below.\n")

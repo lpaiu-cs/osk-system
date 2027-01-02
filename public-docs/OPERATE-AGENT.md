@@ -836,7 +836,14 @@ it can register other detected apps. For example, use
 - From v7.3.0 the first installation of a new vault defaults to daily review
   at 09:00 local time. Use `--no-schedule` to skip it during installation.
   Connecting an existing vault or updating it preserves the current choice.
-  Keep the task on one device. Use `--schedule` to reuse an existing primary
+  Each scheduled device handles its own unreviewed chats. Once a checkout is
+  designated, only that one runs shared reviews. Check `runner` in `osk growth
+  status`. `unassigned` needs no action on a single device. When several devices
+  run the schedule, ask the user which checkout should keep them, run
+  `osk growth takeover` only there, and sync. Use the same command to switch
+  later, when the owner is lost, or when `role` is `conflict`. Review progress
+  [stays on the earlier owner](multi-device-review-design.md#3-담당-변경).
+  Use `--schedule` to reuse an existing primary
   command. For new commands, ask the user to choose `--schedule codex` (default
   when both are available), `--schedule claude`, or `--schedule auto` to let
   Claude cover Codex usage limits. Ask for each worker's model and effort

@@ -13,7 +13,11 @@ META = "meta"
 COMMON_LIMIT = 1500
 NOTEBOOK_LIMIT = 800
 
-_SELECTION = """Select clusters for a separate organization review. Compare recent topics with
+_SELECTION = """Select clusters for a separate organization review.
+Creation and deletion counts use the date of observation here. Titles sample surviving notes by
+authored date. Sync delays, moves, deletions and truncation can leave a shorter or empty list
+even when activity is high. Do not infer inactivity from missing titles.
+Compare recent topics with
 existing entrances. If the cluster's notebook or a completed review suggests over-review in
 the same cluster, prefer skip when new topics still fit and another split is speculative. Reconsider
 when a distinct need emerges, including a merge or reassignment. Duration alone is weak evidence.

@@ -708,6 +708,11 @@
        }
       ],
       "commands": {}
+     },
+     "takeover": {
+      "help": "Designate this checkout for the reviews that the vault shares, in place of any earlier designation. Only after the user chooses it",
+      "options": [],
+      "commands": {}
      }
     }
    },

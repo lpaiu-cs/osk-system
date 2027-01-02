@@ -72,6 +72,8 @@ def _growth(sub) -> None:
     q.add_argument("--since", help="Start of the history range, inclusive (ISO timestamp, time zone required)")
     q.add_argument("--until", help="End of the history range, exclusive (ISO timestamp, time zone required, default: now)")
     q.add_argument("--preflight", action="store_true", help="Also use fork doctor to check the CLI and subscription authentication (no inference)")
+    gs.add_parser("takeover", help=("Designate this checkout for the reviews that the vault shares, in place of any "
+                                     "earlier designation. Only after the user chooses it"))
     for name in ("plan", "prompt", "run"):
         q = gs.add_parser(name)
         q.add_argument("--limit", type=int, default=3)

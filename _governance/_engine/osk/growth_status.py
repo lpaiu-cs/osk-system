@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import datetime
 import json
 
-from . import (core, epoch, hub_activity, organization, provenance, rechecks, evictions, distillation, harness, response_growth,
+from . import (core, epoch, hub_activity, review_runner, organization, provenance, rechecks, evictions, distillation, harness, response_growth,
                conversation_capture, conversation_state, growth_ledger, growth_ops, growth_plan, raw, update_state,
                worker_metrics, review_recovery)
 from .vault import Vault
@@ -259,6 +259,7 @@ def report(vault: Vault, *, since: str | None = None, until: str | None = None, 
         return _integration(vault, saved)
     states = section('integration', integration_inventory)
     section('recovery', lambda: review_recovery.status(vault))
+    runner = section('runner', lambda: review_runner.status(vault))
     def review_history():
         reviews = _window([{**r, 'harness': s['harness'], 'conversation_id': s['conversation_id']}
                            for s in saved for r in s['reviews']], begin, end)
@@ -296,7 +297,10 @@ def report(vault: Vault, *, since: str | None = None, until: str | None = None, 
         out['errors'].append({'section': 'graph', 'error': str(exc)})
         out.update(organization=None, rechecks=None, preservation=None)
     else:
-        section('organization', lambda: _organization(vault, idx))
+        if runner and runner["shared"]:
+            section('organization', lambda: _organization(vault, idx))
+        else:
+            out['organization'] = None
         section('rechecks', lambda: _current_rechecks(vault, idx))
         def preservation():
             receipts = [p for r in chosen if r.get('outcome') == 'preserved' for p in r['receipts']]

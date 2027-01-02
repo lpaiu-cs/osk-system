@@ -7,7 +7,7 @@ from math import fsum, sqrt
 from pathlib import Path
 from uuid import uuid4
 
-from . import core, graph, growth_ledger, growth_ops, nodefile, organization, person_review, placement
+from . import core, graph, growth_ledger, growth_ops, nodefile, organization, person_review, placement, review_runner
 from .vault import Vault
 
 THRESHOLD = 7
@@ -76,6 +76,8 @@ def record_write(vault: Vault, idx: graph.Index, path: Path, nid: str, *, create
     if not nid:
         return {}
     try:
+        if not review_runner.shared(vault):
+            return {}   # the designated checkout sees this write when it next compares the files
         state = organization.load_state(vault)
         last = state.get("last_node_locations")
         kind = placement.space_of(vault, path)
@@ -197,9 +199,31 @@ def initialize_locked(vault: Vault, idx: graph.Index) -> None:
         organization.save_state(vault, state)
 
 
-def initialize(vault: Vault) -> None:
+def install(vault, *, first):
+    """Setup of a new vault designates its first checkout. Joining one never does."""
     with core.mutation_lock(vault):
-        initialize_locked(vault, graph.Index(vault))
+        review_runner.identity(vault, create=True)
+        if review_runner.status(vault)["role"] == "unassigned":
+            if first:
+                return _designate_locked(vault)
+            initialize_locked(vault, graph.Index(vault))
+        return review_runner.status(vault)
+
+
+def take_over(vault):
+    """The user chose this checkout for shared reviews. It starts from its own progress and the current notes."""
+    with core.mutation_lock(vault):
+        runner = review_runner.status(vault)
+        return runner if runner["role"] == "owner" else _designate_locked(vault)
+
+
+def _designate_locked(vault):
+    """Save what this checkout has observed first. An interrupted designation can then simply run again."""
+    state = organization.load_state(vault)
+    _reconcile(state, graph.Index(vault), today().isoformat())
+    organization.save_state(vault, state)
+    review_runner.designate(vault)
+    return review_runner.status(vault)
 
 
 def _review_runs(vault, context, through):

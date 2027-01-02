@@ -435,6 +435,7 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `update.jsonl` | `begin`, `apply`, `remove`, `skip`, `done`, `rollback` | `path` | updater | §1-2 7 |
 | `validators.jsonl` | `activate`, `deactivate` | `rule` | hook worker (`activate` of a rule without records); `osk validators` (user) | §6-1 |
 | `growth.jsonl` | `plan`, `review`, `run`, `eviction_review`, `recheck_review`, `person_review` | `key` (reviews) | growth runner | none |
+| `review_owner.jsonl` | `grant` | the latest `grant` | setup of a new vault; `osk growth takeover` (user) | §9-4 3 |
 | `rechecks.jsonl` | `complete` | (`node`, `target`) | node writes; session start | §4-1 |
 | `workspaces.jsonl` | `rule` | none | `workspaces.add` (an installing agent) | §6-2 6 |
 | `release.jsonl` | `ack` | none (section 4.12) | `osk.update --ack` (an agent) | none |
