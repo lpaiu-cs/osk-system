@@ -13,7 +13,8 @@ from .harness.base import engine_dir, venv_python
 from .vault import Vault
 
 DAY = 86400
-IDLE = "Unreviewed chats idle for a week"
+# The daily run works off older chats over four weeks (`growth_daily.OLD_SHARE`). Only a longer wait is a problem.
+IDLE = "Unreviewed chats idle for four weeks"
 IDLE_NO_LOG = IDLE + " with no daily review log on this device"
 _FAILED = (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError, subprocess.SubprocessError)
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -40,14 +41,18 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
         counts["inputs"] += s["prompt_count"]
         counts["projectless"] += bool((s.get("workspace") or {}).get("no_project"))
         counts["captured_turns"] += view["captured_rounds"]
-        counts["blocked"] += view["capture_recovery"]["state"] in ("action_required", "refused")
+        recovery = view["capture_recovery"]
+        counts["blocked"] += recovery["state"] in ("action_required", "refused")
+        counts["blocked_needs_user"] += conversation_capture.needs_user(vault, s, recovery)
         counts["lost_turns"] += len((s.get("source_lost") or {}).get("refs", []))
         refs = view["pending_refs"]
         counts["pending_turns"] += len(refs)
         counts["eligible_turns"] += eligible
         counts["eligible_chats"] += bool(eligible)
-        if source and now - transcripts.changed_at(source, name, s["conversation_id"]) >= 7 * DAY:
-            counts["idle_week"] += 1
+        if source:
+            idle = now - transcripts.changed_at(source, name, s["conversation_id"])
+            counts["idle_week"] += idle >= 7 * DAY
+            counts["idle_four_weeks"] += idle >= 28 * DAY
         failed = (s.get("response_growth") or {}).get("failed") or {}
         counts["repeated_failures"] += bool(refs and failed.get("count", 0) >= 2)
         counts["reviews"] += len(s["reviews"])
@@ -79,7 +84,7 @@ def _growth(vault: Vault, now: float, queue=None) -> dict:
     for name, counts in apps.items():
         counts["create_or_update"] = len(writes.get(name, ()))
         for field in ("no_value", "deferred", "scope_brief", "preserved", "already_covered", "unknown_writes",
-                      "idle_week", "created", "updated",
+                      "idle_week", "idle_four_weeks", "created", "updated",
                       "preserved_brief_updated", "preserved_brief_not_needed", "preserved_brief_unjudged"):
             counts.setdefault(field, 0)
     return {"state": "observed" if apps or legacy else "unobserved", "apps": apps,
@@ -151,7 +156,10 @@ def _sidecars(vault: Vault) -> dict:
 
 
 def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: dict, *, queue=None) -> dict:
-    """An unavailable measurement is distinct from zero. Nothing here repairs or sends data."""
+    """An unavailable measurement is distinct from zero. Nothing here repairs or sends data.
+
+    An alert needs a person. What OSK retries, closes or works off by itself stays in `growth`, for doctor only.
+    """
     out = {"at": now, "migrations": {"pending": sum(migrations.values()), "unread": len(unread)}}
     for name, read in (("growth", lambda: _growth(vault, now, queue)),
                        ("backup", lambda: _backup(vault, now, previous.get("backup") or {})),
@@ -178,11 +186,10 @@ def collect(vault: Vault, now: float, previous: dict, migrations: dict, unread: 
         flag("Recurring scheduled run problems", len(out["run_problems"]))
     except _FAILED:
         flag("Could not check scheduled run problems", 1)
-    flag("Blocked capture", sum(a["blocked"] for a in apps.values()), "urgent")
-    flag("Repeated review failures", sum(a["repeated_failures"] for a in apps.values()))
+    flag("Blocked capture", sum(a["blocked_needs_user"] for a in apps.values()), "urgent")
     # A missing log alone is normal on a second device. Only surface it with
     # an actual local backlog. No shared completion can read these originals.
-    idle = sum(a["idle_week"] for a in apps.values())
+    idle = sum(a["idle_four_weeks"] for a in apps.values())
     if idle:
         flag(IDLE if (vault.root / growth_ledger.LOCAL_DAYS).is_file() else IDLE_NO_LOG, idle)
     backup = out["backup"]

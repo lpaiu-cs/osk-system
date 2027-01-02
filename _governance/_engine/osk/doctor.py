@@ -1077,6 +1077,17 @@ def _usage_items(usage: dict) -> list[dict]:
         if a["projectless"]:
             items.append(_item("info", f"Project folders ({name})", f"Chats without a project: {a['projectless']}",
                                "Open a dedicated folder to group future chats."))
+    # OSK gets through these by itself, so they raise no alert (`usage_health.collect`).
+    failed, week, four_weeks = (sum(a[key] for a in growth.get("apps", {}).values())
+                           for key in ("repeated_failures", "idle_week", "idle_four_weeks"))
+    if failed:
+        items.append(_item("info", "Repeated review failures",
+                           f"Chats: {failed}. Each is reviewed in the chat, then retried in the background a day after "
+                           "its last failure. Scheduled review takes the chats that have ended."))
+    if week:
+        items.append(_item("info", "Unreviewed chats idle for a week",
+                           f"Chats: {week} (four weeks or longer: {four_weeks}). Scheduled review works through older chats "
+                           "over about four weeks. Only a longer wait raises a notice."))
     if legacy := growth.get("legacy_eligible_turns"):
         items.append(_item("info", "Older stored turns",
                            f"The backlog includes {legacy} stored {'turn' if legacy == 1 else 'turns'} "

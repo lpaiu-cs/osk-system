@@ -2575,12 +2575,17 @@ class RecheckCases:
             again, quiet, nothing = health_check.session_notice(VAULT)
             assert quiet == '' and nothing is None, (quiet, nothing)
             assert again.startswith('[osk check — validation failures: 3') and 'was shown' not in again, again
-            # A failure that changed is news. A host with no screen has the agent pass it on.
+            # Fewer failures are no news. The user was told of more.
             with mock.patch.object(update_health, 'measure', return_value={**failing, 'failures': {'근거 절': ['A: x']}}):
                 assert health_check.refresh(VAULT, now=1000.0 + 3 * DAY) is True
+            fewer, quiet, nothing = health_check.session_notice(VAULT)
+            assert quiet == '' and nothing is None and fewer.startswith('[osk check — validation failures: 1 · '), fewer
+            # More than remained is news, even at a number told before. A host with no screen has the agent pass it on.
+            with mock.patch.object(update_health, 'measure', return_value={**failing, 'failures': {'근거 절': ['A: x', 'D: w']}}):
+                assert health_check.refresh(VAULT, now=1000.0 + 4 * DAY) is True
             relay, none, passed_on = health_check.session_notice(VAULT, screen=False)
-            assert none == '' and relay.startswith('- [OSK warning]') and 'Evidence section: 1' in relay, relay
-            assert passed_on == {'근거 절': 1}, passed_on
+            assert none == '' and relay.startswith('- [OSK warning]') and 'Evidence section: 2' in relay, relay
+            assert passed_on == {'근거 절': 2}, passed_on
             # Reaching the agent's context is not reaching the user. On such a host the instruction stays
             # until the agent records, with the command the notice carries, that it told the user.
             # The session start itself records nothing on such a host.
@@ -2603,13 +2608,13 @@ class RecheckCases:
             assert json.loads(done.stdout)['ok'] is True, done.stdout + done.stderr
             heard, _, nothing_new = health_check.session_notice(VAULT, screen=False)
             assert nothing_new is None and '[OSK warning]' not in heard, heard
-            assert heard.startswith('[osk check — validation failures: 1'), heard         # the agent still hears it
+            assert heard.startswith('[osk check — validation failures: 2'), heard         # the agent still hears it
             # A measure that brought nothing back changes nothing, and is tried again in an hour, not before.
             with mock.patch.object(update_health, 'measure', return_value={'error': 'no engine'}) as failed:
                 assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY) is False and failed.call_count == 1
                 assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY + 60) is False and failed.call_count == 1
                 assert health_check.refresh(VAULT, now=1000.0 + 5 * DAY + 3600) is False and failed.call_count == 2
-            assert health_check.surface(VAULT)['failures'] == {'근거 절': 1}
+            assert health_check.surface(VAULT)['failures'] == {'근거 절': 2}
             # Two writers of the kept result. A measure that started first and ended last does not put its
             # result over a newer one: here `doctor --vault` records a pass while the daily measure, which
             # started before it, is still running.

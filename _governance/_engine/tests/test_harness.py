@@ -986,7 +986,9 @@ with mock.patch.object(host, 'registrations', return_value=([],hooks,[])) as rea
     assert not notice('claude')
     assert A.lookup_notice(VAULT, 'claude', '', 1, 'other')['state'] == 'pending'
     A.prompted(VAULT, 'claude', 'chat', 'proj', 1, 2, False)
-    assert notice('claude')['state'] == 'partial', 'second input without Stop'
+    assert notice('claude')['state'] == 'partial', 'a second input, and the Stop hook has never run'
+    A.stopped(VAULT, 'claude', 'earlier', 'proj')
+    assert not notice('claude'), 'the hook works, and this input captures the reply whose Stop never came'
 
 # The last Stop can belong to an older chat in the same project.
 import mcp_server as M
@@ -1017,6 +1019,43 @@ with mock.patch.object(A, '_lookup_registration', return_value=(set(harness.SCRI
         A.entered(VAULT, 'claude', sid, 'proj', time.time() + n, {})
         assert A.lookup_notice(VAULT, 'claude', '', 1, 'proj')['state'] == 'partial', sid
         assert A.surface(VAULT, 'claude', 1, 'proj', None)['activation']['state'] == 'partial', sid
+''')
+
+    def test_lookup_notice_counts_the_open_turn_of_a_connection_opened_late(self):
+        # Codex opens MCP after the turn's input hook. A compaction runs Start again during a turn.
+        self.check_case(r'''
+from osk.harness import activation as A
+snap = {'known':True, 'events':list(harness.SCRIPTS), 'mcp':True}
+opened = time.time()
+def at(offset, change, sid, *args, **kw):
+    with mock.patch.object(A.time, 'time', return_value=opened + offset):
+        return change(VAULT, 'codex', sid, 'proj', *args, **kw)
+def notice(since=0):
+    with mock.patch.object(A, '_lookup_registration', return_value=(set(harness.SCRIPTS), '')):
+        return A.lookup_notice(VAULT, 'codex', '', opened + since, 'proj').get('state')
+at(-20, A.started, 'chat', 'code', snap)
+assert notice() == 'partial', 'Start alone does not prove input'
+at(-10, A.prompted, 'chat', 0, 1, False, turn_id='t1')
+assert not notice(), 'the input hook ran just before the connection opened'
+assert notice(A.CONNECT_WAIT) == 'pending', 'an input from long before the connection proves nothing'
+at(600, A.started, 'chat', 'code', snap)
+assert not notice(), 'a compaction hid the input of the open turn'
+at(700, A.stopped, 'chat')
+at(800, A.started, 'chat', 'code', snap)
+assert notice() == 'partial', 'a resumed chat waits for its own input'
+at(900, A.prompted, 'chat', 1, 2, False, turn_id='t2')
+assert not notice()
+# The same for a chat that keeps the record of a passed installation check.
+at(1000, A.started, 'checked', 'proof', snap)
+at(1001, A.prompted, 'checked', 0, 1, True, turn_id='c1')
+assert A.called(VAULT, 'codex', 'proj', 'proof')
+at(1100, A.stopped, 'checked')
+at(1200, A.prompted, 'checked', 1, 2, False, turn_id='c2')
+at(1300, A.started, 'checked', 'code', snap)
+assert runs.evidence(VAULT, 'codex')['chats']['checked']['last_start'] and not notice()
+at(1400, A.stopped, 'checked')
+at(1500, A.started, 'checked', 'code', snap)
+assert notice() == 'partial'
 ''')
 
     def test_recent_project_hooks_do_not_prompt_for_duplicate_registration(self):
@@ -1263,13 +1302,15 @@ A.started(VAULT, name, 'a', key, 'token', snap)
 A.prompted(VAULT, name, 'a', key, 0, 1, False)
 assert A.warning(VAULT, name, {**snap, 'events': ['start', 'input']}) == ('', ''), 'another chat lent its wiring'
 A.prompted(VAULT, name, 'a', key, 0, 2, False)
-old = still_missing('Stop', 'b')
+assert 'never run in this app' in A.warning(VAULT, name)[1]
+# A Stop hook that works and missed a turn stays in the diagnosis: the next input captures that reply.
+normal('b')
+assert A.warning(VAULT, name) == ('', '')
+def missed():
+    return A.assess(VAULT, host, servers, hooks, trust)['history']['missing_stop']
+assert missed() == 1, 'another chat closed the gap'
 A.stopped(VAULT, name, 'a', key)
-assert A.warning(VAULT, name) == ('', '') and not doctor.told(VAULT, old)['ok']
-A.prompted(VAULT, name, 'a', key, 1, 3, False)
-A.prompted(VAULT, name, 'a', key, 1, 4, False)
-assert A.warning(VAULT, name)[0] != old, 'a new missed Stop needs its own receipt'
-A.stopped(VAULT, name, 'a', key)
+assert missed() == 0
 A.prompted(VAULT, name, 'c', key, 0, 1, False)
 still_missing('Start', 'd')
 A.started(VAULT, name, 'c', key, 'token', snap)
@@ -1292,24 +1333,26 @@ def submit(turn_id):
         return start._process_event(VAULT, {'prompt':'question', 'turn_id':turn_id}, key, False)
 def begin():
     A.started(VAULT, name, sid, key, 'code', snap)
+def missed():
+    return sid in A._gaps(runs.evidence(VAULT, name))[0]
 begin()
 submit('turn-1')
 assert submit('turn-1')['prompt_count'] == 1, 'steering joins the running turn'
-assert A.warning(VAULT, name) == ('', '')
+assert not missed()
 begin()  # A compact in the same turn preserves its outstanding Stop.
 submit('turn-1')
-assert A.warning(VAULT, name) == ('', '')
+assert not missed()
 submit('turn-2')
-assert 'Stop' in A.warning(VAULT, name)[1]
+assert missed()
 A.stopped(VAULT, name, sid, key)
-assert A.warning(VAULT, name) == ('', '')
+assert not missed()
 submit('turn-3')
 submit('turn-3')
-assert A.warning(VAULT, name) == ('', '')
+assert not missed()
 A.stopped(VAULT, name, sid, key)
 submit(None)
 submit(None)
-assert 'Stop' in A.warning(VAULT, name)[1]
+assert missed()
 ''')
 
     def test_claude_message_during_an_answer_waits_for_the_same_stop(self):
@@ -1324,8 +1367,8 @@ def submit(prompt_id):
     env = {'session_id':sid, 'prompt':'question', **({'prompt_id':prompt_id} if prompt_id else {})}
     with mock.patch.object(conversation_capture, 'hook_source', return_value=(name, sid, None)):
         return start._process_event(VAULT, start.normalize(env), key, False)
-def warned():
-    return 'Stop' in A.warning(VAULT, name, sid=sid)[1]
+def missed():
+    return sid in A._gaps(runs.evidence(VAULT, name))[0]
 for more in (1, 3):
     sid = f'during-{more}'
     code, _ = A.challenge(key)
@@ -1333,21 +1376,21 @@ for more in (1, 3):
     submit('turn-1')
     for _ in range(more):
         submit('turn-1')
-    assert not warned() and conversation_capture.status(VAULT, name, sid)['prompt_count'] == 1
+    assert not missed() and conversation_capture.status(VAULT, name, sid)['prompt_count'] == 1
     assert A.called(VAULT, name, key, code), 'a message during the first answer invalidated the check'
     A.stopped(VAULT, name, sid, key)
     submit('turn-2')
     submit('turn-2')
-    assert not warned()
+    assert not missed()
     submit('turn-3')
-    assert warned(), 'a turn whose Stop never came must still be told'
+    assert missed(), 'a turn whose Stop never came must still be counted'
 # An older Claude Code names no prompt: every input counts as a turn, as before.
 sid = 'no-prompt-id'
 A.started(VAULT, name, sid, key, 'code', snap)
 submit(None)
-assert not warned()
+assert not missed()
 submit(None)
-assert warned()
+assert missed()
 ''')
 
     def test_codex_steering_preserves_first_turn_activation(self):
@@ -1384,7 +1427,7 @@ for turn in ('second', None):
         A.prompted(VAULT, name, sid, key, 0, 2, False, turn_id=turn)
         assert not A.called(VAULT, name, key, code)
         assert not A.evidence(VAULT, name, runs.evidence(VAULT, name)).get('mcp')
-        assert 'Stop' in A.warning(VAULT, name)[1]
+        assert sid in A._gaps(runs.evidence(VAULT, name))[0]
 ''')
 
     def test_codex_folder_tip_waits_for_identity_when_one_app_is_muted(self):

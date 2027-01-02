@@ -22,6 +22,8 @@ CHECK_PROMPT = "Verify OSK activation"
 LEGACY_CHECK_PROMPT = "osk 활성화 확인"
 _EVENTS = {"start": "Start", "input": "Input", "stop": "Stop", "capture": "Capture", "mcp": "MCP"}
 _PROOF = re.compile(r"(.+)#osk-check-([a-f0-9]{24})")
+# 앱이 한 턴의 입력 훅을 마친 뒤에야 MCP를 열 수 있다(Codex). 그 사이에 드는 시간이다 — 입력 훅의 제한과 서버 기동을 함께 덮는다.
+CONNECT_WAIT = 120
 
 
 def applied(vault: Vault, host: str) -> bool:
@@ -156,19 +158,18 @@ def started(vault: Vault, host: str, sid: str, key: str, code: str, snapshot: di
             row["start_completed"] = now
             row.pop("start_input", None)
         waiting = row.get("waiting", 0)
-        waiting_turn = row.get("waiting_turn")
+        # 압축은 턴 도중에도 시작 훅을 부른다. 그 턴의 입력은 이미 받았다.
+        turn = {k: row[k] for k in ("waiting_turn", "last_input") if waiting and row.get(k)}
         if row.get("mcp") and row.get("stop"):
             row["last_start"] = now
             return  # 재개한 대화의 확인 기록은 새 세션 시작이 덮지 않는다.
         attempt = row.get("attempt")
         row.clear()
-        row.update(key=key, start=now, nonce=code, waiting=waiting, wiring=snapshot)
+        row.update(key=key, start=now, nonce=code, waiting=waiting, wiring=snapshot, **turn)
         if app:
             row["app"] = app
         if entry:
             row.update(start_entered=entry, start_completed=now)
-        if waiting and waiting_turn:
-            row["waiting_turn"] = waiting_turn
         if attempt:
             row["attempt"] = attempt
     _event(vault, host, sid, key, record, start=True)
@@ -354,15 +355,20 @@ def lookup_notice(vault: Vault, host: str | None, client: str | None, started_at
                   if hint else "Confirm the app before configuring --harness for a supported host.")
         return {"state": "pending", "how": f"MCP connected. Automatic capture is unverified. {action}"}
 
-    chats = _chats(runs.evidence(vault, host))
+    state = runs.evidence(vault, host)
+    chats = _chats(state)
     sid, recent = max(((sid, c) for sid, c in chats.items() if not key or c.get("key") == key),
                       key=lambda pair: _activity(pair[1]), default=(None, {}))
-    fresh = _activity(recent) >= started_at
-    unfinished = recent.get("start_entered") and not recent.get("start_completed")
-    gaps = unfinished or any(_gaps({"chats": {"current": recent}}))
+    since = started_at - CONNECT_WAIT
+    fresh = sid is not None and _activity(recent) >= since
+    # The first input carried what an unfinished Start would have.
+    began = recent.get("start") or recent.get("start_memory")
+    unfinished = recent.get("start_entered") and not (recent.get("start_completed") or recent.get("start_memory"))
+    issue = _warning(state, host, sid) if sid else None
+    gaps = unfinished or issue and (issue.start or issue.no_stop)
     if client is None:  # Direct Python calls have no MCP session or client settings to check.
         partial = gaps and fresh
-        if fresh and recent.get("start") and not partial:
+        if fresh and began and not partial:
             return {}
         status = "partial" if partial else "pending" if recent else "mcp_only"
         return {"state": status, "how": f"Verify Start, Input, Stop and Capture with doctor --harness {host} --verify."}
@@ -385,19 +391,19 @@ def lookup_notice(vault: Vault, host: str | None, client: str | None, started_at
                        f"{adapter.title} settings. Ask before enabling automatic capture with "
                        f"setup.py --harness {host} --hooks-only --apply. {verify}"}
 
-    if (recent.get("start") and recent.get("last_input", 0) >= max(started_at, recent.get("last_start", 0))
+    # A compaction runs Start again during an open turn. That turn's input still counts.
+    needed = since if recent.get("waiting") else max(since, recent.get("last_start", 0))
+    if (began and recent.get("last_input") and recent["last_input"] >= needed
             and all(recent.get("last_" + k) or recent.get(k) for k in missing)
             and not gaps):
         return {}
     if missing:
         return {"state": "pending", "how": f"{adapter.title} ran OSK hooks outside its user settings. "
                 f"Check for project or plugin hooks before adding any. {verify}"}
-    if fresh and gaps and sid:
+    if fresh and gaps and issue:
         # Keep the precise diagnosis available to the agent without putting
         # hook names, commands or suspected timeouts in the chat warning.
-        issue = _warning({"chats": {sid: recent}}, host, sid)
-        if issue:
-            return {"state": "partial", "how": _warning_text(vault, host, issue, scoped=True)}
+        return {"state": "partial", "how": _warning_text(vault, host, issue, scoped=True)}
     tip = {"codex": "Review hook trust in /hooks. ", "kiro": "Check workspace trust. "}.get(host, "")
     return {"state": "partial" if fresh else "pending",
             "how": f"{adapter.title} hooks are registered but automatic capture is unverified. {tip}{verify}"}
@@ -420,8 +426,15 @@ def registration(vault: Vault, host: str, source: str | None = None) -> dict:
         return {}
 
 
+def _no_stop_hook(chat: dict) -> bool:
+    """종료 등록도 실행도 없는 대화."""
+    wiring = chat.get("wiring", {})
+    return bool(wiring.get("known")) and "stop" not in wiring.get("events", []) and not chat.get("last_stop")
+
+
 def _gaps(state: dict, since: float = 0) -> tuple[dict, dict]:
-    """누락된 대화와 그 구간만 알림에 묶는다. 다른 대화의 시작·종료는 이 구간을 닫지 않는다."""
+    """훅 실행이 빠진 대화와 그 구간. 다른 대화의 시작·종료는 이 구간을 닫지 않는다. 진단(`doctor`)은 모두 보이고,
+    사용자에게 알리는 것은 그 가운데 사용자가 할 일이 있는 것이다(`_warning`)."""
     missing_stop, missing_start = {}, {}
     for sid, c in _chats(state).items():
         if c.get("last_input", c.get("input", 0)) < since:
@@ -432,10 +445,8 @@ def _gaps(state: dict, since: float = 0) -> tuple[dict, dict]:
             missing_start[sid] = c["input"]
         if not c.get("waiting"):
             continue
-        # 종료 등록도 실행도 없는 대화만 첫 입력 뒤부터 경고한다.
-        wiring = c.get("wiring", {})
-        unregistered = wiring.get("known") and "stop" not in wiring.get("events", [])
-        if c["waiting"] >= 2 or (unregistered and not c.get("last_stop")):
+        # 종료 훅이 없는 대화만 첫 입력 뒤부터 센다.
+        if c["waiting"] >= 2 or _no_stop_hook(c):
             missing_stop[sid] = c.get("last_stop") or c.get("input") or c.get("start")
     return missing_stop, missing_start
 
@@ -591,56 +602,53 @@ def _codex_start_hint(vault: Vault, adapter) -> str:
 class _Warning(NamedTuple):
     receipt: str
     start: bool
-    stop: bool
-    no_stop_hook: bool
+    no_stop: bool
     no_mcp: bool
     row: dict
-    before_timeout: str | None
 
 
 def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = None, *,
              supplying_for: float | None = None) -> _Warning | None:
-    """같은 누락 구간의 전달 표는 문구나 이후의 설정 변경에 좌우되지 않는다."""
+    """사용자가 할 일이 있는 누락만 알린다. 종료 훅은 등록되지 않았거나, 등록됐어도 이 앱의 어느 대화에서도 돈 적이 없을
+    때다(앱이 신뢰하지 않은 훅). 돌던 종료 훅이 놓친 턴은 다음 입력이나 하루 묶음이 포착하고, 포착이 실제로 실패하면 따로
+    알린다(`notices.CAPTURE`). 첫 입력이 기억을 실었으면 시작 훅이 끝나지 않았어도 빠진 것이 없다.
+
+    같은 누락 구간의 전달 표는 문구나 이후의 설정 변경에 좌우되지 않는다."""
     chats = _chats(state)
+    never = not any(c.get("last_stop") for c in chats.values())
     if sid is not None:
         chats = {sid: chats.get(sid, {})}
     stops, starts = _gaps({"chats": chats})
+    stops = {s: at for s, at in stops.items() if never or _no_stop_hook(chats[s])}
+    starts = {s: at for s, at in starts.items() if not chats[s].get("start_memory")
+              and not (supplying_for and chats[s].get("start_entered") == supplying_for)}
     latest = max(chats.values(), key=lambda c: c.get("at", 0), default={})
     if snapshot is None:
         snapshot = latest.get("wiring") or {}
     elif sid is not None:
         starts = {}  # 지금 출력하는 시작 문맥에는 재개 전의 누락을 싣지 않는다.
+        if "stop" in snapshot.get("events", []):
+            stops = {}  # 그 사이 종료 훅을 등록했다.
     known = snapshot.get("known")
     events = snapshot.get("events", [])
     no_mcp = bool(known and (events or state.get("since")) and not snapshot.get("mcp"))
     if not (stops or starts or no_mcp):
         return None
-    no_stop = bool(stops and sid is not None and known and "stop" not in events)
     kind = "activation:" + host
     if sid is not None:
         # Stop 누락이 잠시 더해져도 이미 보인 Start 경고를 반복하지 않는다.
         kind = notices.token(kind, (sid, bool(stops)))
-    receipt = notices.token(kind, (state.get("since"), stops, starts, no_stop, no_mcp))
-    row = latest if sid is not None else {}
-    if supplying_for and row.get("start_entered") == supplying_for:
-        row = {**row, "start_memory": True}
-    before_timeout = None
-    if starts and row.get("start_memory"):
-        elapsed = row["last_input"] - row["start_entered"]
-        if not 0 <= elapsed < row.get("start_timeout", 0) or _possible_timeout(row):
-            # 같은 누락 구간에서 뒤늦게 생긴 시간 초과만 한 번 더 알린다.
-            before_timeout = receipt
-            receipt = notices.token(kind, (receipt, "startup_timeout"))
-    return _Warning(receipt, bool(starts), bool(stops), no_stop, no_mcp, row, before_timeout)
+    # 넷째 값은 `stops`에서 나오지만, 이전 판이 이미 전한 경고를 되풀이하지 않도록 표의 꼴을 지킨다.
+    receipt = notices.token(kind, (state.get("since"), stops, starts, bool(stops), no_mcp))
+    return _Warning(receipt, bool(starts), bool(stops), no_mcp, latest if sid is not None else {})
 
 
 def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str:
     adapter = harness.get(host)
     why = []
-    if issue.no_stop_hook:
-        why.append(f"No Stop hook was registered at startup. Reply capture may be delayed. Check setup.py --harness {host}.")
-    elif issue.stop:
-        why.append("No Stop record for the previous turn. Its reply may still need to be captured.")
+    if issue.no_stop:
+        why.append("The Stop hook was not registered at startup or has never run in this app. Reply capture may be "
+                   f"delayed. Check setup.py --harness {host} and hook trust.")
     if issue.start:
         row = issue.row
         if row.get("start_input") and row.get("start_entered"):
@@ -648,8 +656,7 @@ def _warning_text(vault: Vault, host: str, issue: _Warning, scoped: bool) -> str
             if _possible_timeout(row):
                 elapsed = row["start_input"] - row["start_entered"]
                 why.append(f"Possible timeout ({elapsed:.1f}s until input, {row['start_timeout']:g}s limit).")
-            if not row.get("start_memory"):
-                why.append("Startup memory may be missing. Open a new chat to retry loading memory.")
+            why.append("Startup memory may be missing. Open a new chat to retry loading memory.")
         else:
             why.append("OSK received input without a SessionStart record. Startup memory may be missing.")
             if scoped and host == "codex":
@@ -666,19 +673,9 @@ def warning(vault: Vault, host: str, snapshot: dict | None = None, *, sid: str |
     if not issue or (sid is not None and notices.delivered(vault, issue.receipt)):
         return "", ""
     if brief:
-        # 첫 입력이 기억을 직접 실었어도 시간 초과와 다른 누락은 그대로 알린다.
-        impacts = []
-        if issue.before_timeout:
-            impacts.append("session startup is still unconfirmed")
-        elif issue.start and not issue.row.get("start_memory"):
-            impacts.append("saved memory may not have loaded")
-        if not issue.before_timeout or not notices.delivered(vault, issue.before_timeout):
-            if issue.stop:
-                impacts.append("some replies may not be saved yet")
-            if issue.no_mcp:
-                impacts.append("access to OSK may be limited")
-        if not impacts:
-            return "", ""
+        impacts = [text for found, text in ((issue.start, "saved memory may not have loaded"),
+                                            (issue.no_stop, "some replies may not be saved yet"),
+                                            (issue.no_mcp, "access to OSK may be limited")) if found]
         return issue.receipt, (notices.WARNING + f"{harness.get(host).title} in this chat — "
                                + ", ".join(impacts) + ". Ask “Show OSK app status”.")
     return issue.receipt, _warning_text(vault, host, issue, sid is not None)

@@ -48,7 +48,7 @@ class GrowthStatusTests(unittest.TestCase):
 
     def test_idle_chats_explain_missing_local_log_without_requiring_a_schedule(self):
         self.check_case('''
-            from osk import usage_health as U, health_check as H
+            from osk import usage_health as U, health_check as H, doctor
             import time
             now = time.time()
             def observe():
@@ -59,9 +59,16 @@ class GrowthStatusTests(unittest.TestCase):
             original.write_text('{}')
             cursor('short', 2, 0, prompt_count=2, transcript_path=str(original))
             assert not observe()['alerts']
-            old = now - 8 * U.DAY
-            os.utime(original, (old, old))
-            data = observe()
+            def idle(days):
+                os.utime(original, (now - days * U.DAY, now - days * U.DAY))
+                return observe()
+            # The daily run works off older chats over four weeks. Until then only doctor shows them.
+            for days in (8, 27):
+                data = idle(days)
+                assert not data['alerts'] and data['growth']['apps']['claude']['idle_week'] == 1, data
+                shown, = [i for i in doctor._usage_items(data) if i['check'] == 'Unreviewed chats idle for a week']
+                assert shown['level'] == 'info' and 'Chats: 1 (four weeks or longer: 0)' in shown['detail'], shown
+            data = idle(28)
             assert list(data['alerts']) == [U.IDLE_NO_LOG], data
             H.record(VAULT, 'PASS', {}, usage=data)
             agent, user, receipt = H.session_notice(VAULT)
@@ -106,17 +113,53 @@ class GrowthStatusTests(unittest.TestCase):
             data = observe()
             a = data['growth']['apps']['claude']
             assert (a['created'], a['updated'], a['already_covered']) == (1, 1, 1), a
-            assert a['eligible_turns'] == 2 and a['blocked'] == a['projectless'] == 1, a
-            assert data['alerts']['Blocked capture']['priority'] == 'urgent'
-            assert data['alerts']['Repeated review failures']['priority'] == 'attention'
-            H.record(VAULT, 'PASS', {}, usage=data)
-            agent, user, news = H.session_notice(VAULT)
-            assert 'Blocked capture' in user and 'doctor --repair' not in agent
-            assert H.acknowledge(VAULT, H.token(news))['ok']
-            assert not H.session_notice(VAULT)[1]
+            assert a['eligible_turns'] == 2 and a['blocked'] == a['repeated_failures'] == a['projectless'] == 1, a
+            # OSK reads the source again and retries the review. A missing source closes by itself, a refused
+            # one needs an engine fix, and the daily run captures a chat that moved folders under its own key.
+            # Only doctor shows these.
             cursor('refused', prompt_count=1, capture_error='ValueError: source rejected',
                    capture_failure_phase='read', capture_refused={'engine':conversation_capture.epoch.loaded()})
-            assert observe()['alerts']['Blocked capture']['count'] == 2
+            cursor('deleted-source', prompt_count=1, capture_error='FileNotFoundError: gone', capture_failure_phase='source')
+            def landing(sid, scope):
+                return cursor(sid, prompt_count=1, session='project', space=f'{VAULT.scope}/{scope}',
+                              capture_error='ValueError: conversation scope changed', capture_failure_phase='landing')[0]
+            moved = landing('moved', 'W1')
+            before = moved.read_bytes()
+            data = observe()
+            assert not data['alerts'] and data['growth']['apps']['claude']['blocked'] == 4, data
+            assert moved.read_bytes() == before, 'the check landed the chat'
+            shown, = [i for i in doctor._usage_items(data) if i['check'] == 'Repeated review failures']
+            assert shown['level'] == 'info' and 'Chats: 1.' in shown['detail'], shown
+            H.record(VAULT, 'PASS', {}, usage=data)
+            assert H.session_notice(VAULT) == ('', '', None)
+            # These wait for the user: a destination that is gone, a missing package, two copies of one source.
+            def waiting():
+                return observe()['alerts'].get('Blocked capture')
+            landing('homeless', 'Removed')
+            assert waiting() == {'count':1, 'priority':'urgent'}
+            package, _ = cursor('compressed', prompt_count=1, capture_error='ZstdMissing: zstandard', capture_failure_phase='dependency')
+            assert waiting()['count'] == 2
+            with patch.object(conversation_capture, 'locate_transcript', side_effect=ValueError('multiple transcripts for this ID')):
+                assert waiting()['count'] == 3
+            package.unlink()
+            H.record(VAULT, 'PASS', {}, usage=observe())
+            agent, user, news = H.session_notice(VAULT)
+            assert 'Blocked capture (1)' in user and 'doctor --repair' not in agent
+            assert H.acknowledge(VAULT, H.token(news))['ok']
+            assert not H.session_notice(VAULT)[1]
+            # Another chat of the same kind is no news. The kind coming back after it was gone is.
+            landing('homeless-too', 'Removed')
+            H.record(VAULT, 'PASS', {}, usage=observe())
+            agent, user, news = H.session_notice(VAULT)
+            assert 'Blocked capture (2)' in agent and not user and news is None, (agent, user)
+            told = json.loads(H._path(VAULT).read_text(encoding='utf-8'))
+            H.record(VAULT, 'PASS', {})
+            assert H.session_notice(VAULT) == ('', '', None)
+            H.record(VAULT, 'PASS', {}, usage=observe())
+            assert 'Blocked capture (2)' in H.session_notice(VAULT)[1]
+            # An earlier engine recorded the count it told. That notice is not repeated either.
+            H._path(VAULT).write_text(json.dumps({**told, 'told':{'usage/Blocked capture':7}}), encoding='utf-8')
+            assert not H.session_notice(VAULT)[1]
             bad, _ = cursor('bad')
             bad.write_text('{', encoding='utf-8')
             unknown = observe()
@@ -255,7 +298,9 @@ class GrowthStatusTests(unittest.TestCase):
             import io
             assert H.status(VAULT)['state'] == 'unmeasured'
             for invalid in ({'usage':{'alerts':[{}]}}, {'usage':{'alerts':{'broken':{}}}},
-                            {'failures':{'bad':[]}}, {'at':1e99}):
+                            {'failures':{'bad':[]}}, {'at':1e99},
+                            *({'at':1, 'verdict':'FAIL', 'failures':{'Evidence section':1}, 'told':told}
+                              for told in ([], {'Evidence section':'1'}))):
                 H._path(VAULT).write_text(json.dumps(invalid), encoding='utf-8')
                 assert H.status(VAULT)['state'] == 'unmeasured'
                 assert H.surface(VAULT) is None and H.session_notice(VAULT) == ('', '', None)
