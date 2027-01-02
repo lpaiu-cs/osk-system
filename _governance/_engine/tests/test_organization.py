@@ -1765,25 +1765,152 @@ class OverviewTests(OrganizationCase):
             data=offer()
             row,=data['candidates']
             assert row['initial'] and row['cluster_id'] in {root,other}
+            # An undecided cluster lets the others go first and then comes up again.
             answer(data)
-            assert offer()['candidates']==[row]
-            answer(offer(),skip=[row['cluster_id']])
-            rejected(lambda:answer(data,enqueue=[row['cluster_id']]))
             day(2)
             next_row,=offer()['candidates']
             assert {row['cluster_id'],next_row['cluster_id']}=={root,other}
+            answer(offer())
+            day(3)
+            assert [c['cluster_id'] for c in offer()['candidates']]==[row['cluster_id']]
+            answer(offer(),skip=[row['cluster_id']])
+            rejected(lambda:answer(data,enqueue=[row['cluster_id']]))
+            day(4)
+            assert [c['cluster_id'] for c in offer()['candidates']]==[next_row['cluster_id']]
             assert 'Legacy' in str((row,next_row)) and 'Other note' in str((row,next_row))
             answer(offer(),skip=[next_row['cluster_id']])
-            day(3)
+            day(5)
             assert not offer()
             external(child/'New.md')
             observe()
-            day(10)
+            day(12)
             fresh=offer()
             assert [c['hub_id'] for c in fresh['candidates']]==[hid]
             answer(fresh,skip=[root])
-            day(11)
+            day(13)
             assert not offer()
+        """)
+
+    def test_initial_offer_shows_the_arrangement_and_a_mixed_sample_that_changes_by_day(self):
+        self.case("""
+            child=home/'Child'
+            external(child/'Child.md')
+            external(home/'Direct.md')
+            for n in range(40):
+                external(child/f'{"Alpha" if n<20 else "Omega"} {n:02}.md')
+            activity.install(VAULT,first=True)
+            # A v7.3.0 checkout learns the cluster of each hub from its first daily plan.
+            s=state()
+            del s['last_hub_clusters']
+            organization.save_state(VAULT,s)
+            assert not offer()
+            observe()
+            first=activity.meta_input(VAULT,title_budget=80)
+            row,=first['candidates']
+            assert (row['member_count'],row['direct_count'])==(41,1)
+            assert [c['name'] for c in row['children']]==['Child'] and row['cluster']=='W1'
+            shown=row['sample_titles']
+            assert len(shown)==10 and len({t.split()[0] for t in shown})>1,shown
+            answer(first)
+            day(2)
+            assert activity.meta_input(VAULT,title_budget=80)['candidates'][0]['sample_titles']!=shown
+        """)
+
+    def test_reviewed_clusters_with_child_hubs_need_no_idle_inventory(self):
+        self.case("""
+            cid=cluster('Science')
+            child=VAULT.root/VAULT.domain/'Science'/'Method'
+            external(child/'Method.md')
+            external(child/'Steps.md')
+            activity.install(VAULT,first=True)
+            changes(cid,kind='keep')
+            with patch.object(graph,'Index',side_effect=AssertionError('idle inventory')):
+                for n in (1,2,9):
+                    day(n)
+                    assert not offer()
+        """)
+
+    def test_a_note_that_arrives_during_the_review_voids_no_decision_and_still_counts(self):
+        self.case("""
+            ids=known()
+            s=state()
+            del s['structure_history'][0]
+            organization.save_state(VAULT,s)
+            node('News')
+            day(8)
+            changes(*ids)
+            data=offer()
+            assert {c['cluster_id'] for c in data['candidates']}=={root,ids[0]} and 'overview' in data
+            external(VAULT.root/VAULT.domain/'Science'/'Arrived.md')
+            answer(data,enqueue=[ids[2]],skip=[root,ids[0]])
+            assert state()['meta_context']['overview']['report'] and not totals()
+            assert [j['cluster_id'] for j in state()['review_queue']]==[ids[2]]
+            assert totals(ids[0])=={'2026-09-08':1}
+        """)
+
+    def test_an_unfinished_overview_waits_a_week_while_ordinary_selection_continues(self):
+        self.case("""
+            ids=known()
+            changes(*ids)
+            calls=[]
+            def run(n,reply=None,*,error=None,code=0,limited=False):
+                day(n)
+                def launch(vault,cmd,text,env,cwd,left,directory):
+                    calls.append('overview' in json.loads(text.splitlines()[-1]))
+                    (directory/'stdout.txt').write_text(json.dumps(reply or {}))
+                    return error,code,None
+                with (patch.object(growth,'_launch',launch),
+                      patch.object(growth.worker_usage,'limited',return_value=limited),
+                      patch.object(core,'now_iso',return_value=f'2026-09-{n:02}T10:00:00+09:00')):
+                    return growth.run(VAULT,[sys.executable,'-c','pass'],queues=['organization_jobs'],capture=False,
+                                      daily={'day':activity.today().isoformat(),'kind':'light'})
+            node('Recent')
+            # A missing executable and a provider limit are not attempts.
+            assert run(8,error='missing',code=None)['state']=='unavailable'
+            assert run(8,code=1,limited=True)['state']=='limited'
+            kept=state()['structure_history']
+            for failure in (dict(code=1),dict(error='timed out',code=1),dict(reply={'osk_meta':{'enqueue':'all'}})):
+                s=state()
+                s.get('meta_context',{}).pop('overview_tried',None)
+                organization.save_state(VAULT,s)
+                assert not run(8,**failure)['ok'] and totals()
+            assert calls==[True]*5
+            assert run(9,{'osk_meta':dict(enqueue=[],skip=[root])})['ok']
+            assert calls.pop() is False and not totals()
+            for at,due in (('2026-09-15T09:59:59+09:00',False),('2026-09-15T10:00:00+09:00',True)):
+                with patch.object(core,'now_iso',return_value=at):
+                    assert ('overview' in offer())==due
+            assert state()['structure_history']==kept
+            assert run(15,{'osk_meta':dict(enqueue=[],skip=[],overview_report='Fine as it is.')})['ok']
+            assert 'overview_tried' not in state()['meta_context']
+        """)
+
+    def test_a_long_overview_keeps_every_title_before_recent_summaries_and_counts_the_rest(self):
+        self.case("""
+            import re
+            ids=known()
+            folder=VAULT.root/VAULT.domain/'Science'
+            external(folder/'Third.md')
+            for n,name in enumerate(('Science index','Third','Science note'),1):
+                text=(folder/(name+'.md')).read_text(encoding='utf8')
+                text=re.sub('(?m)^summary:.*',f'summary: About {n}',text)
+                (folder/(name+'.md')).write_text(re.sub('(?m)^updated:.*',f'updated: 2099-01-0{n} 10:00 (KST)',text),encoding='utf8')
+            changes(*ids)
+            def notes(budget):
+                with patch.object(activity,'OVERVIEW_BUDGET',budget):
+                    hubs=offer()['overview']['hubs']
+                return hubs,[n[:2] for n in hubs[ids[0]]['notes']]
+            hubs,whole=notes(10**6)
+            assert whole==[['Science note','About 3'],['Third','About 2'],['Science index','About 1']]
+            bare={h:{**v,'notes':[]} for h,v in hubs.items()}
+            titles=sum(len(str([n[0],'',*n[2:]])) for v in hubs.values() for n in v['notes'])
+            fixed=len(str(bare))
+            hubs,some=notes(fixed+titles+15)
+            assert some==[['Science note','About 3'],['Third','About 2'],['Science index','']]
+            assert sum(len(v['notes']) for v in hubs.values())==7 and 'unlisted' not in str(hubs)
+            hubs,few=notes(fixed+len(str(['Science note','']))+5)
+            assert few==[['Science note','']] and hubs[ids[0]]['unlisted']==2
+            assert sum(v.get('unlisted',0) for v in hubs.values())==6
         """)
 
     def test_ordinary_and_initial_candidates_share_one_call_and_only_overview_extras_are_excluded(self):

@@ -1,6 +1,7 @@
 """Organization activity in this checkout. Only ordinary creations and deletions count."""
 from __future__ import annotations
 
+import random
 import re
 from datetime import date, datetime, timedelta
 from math import fsum, sqrt
@@ -13,6 +14,9 @@ from .vault import Vault
 THRESHOLD = 7
 OVERVIEW_CLUSTERS = 3
 OVERVIEW_INTERVAL = timedelta(days=7)
+# ponytail: characters, not tokens. From past runs, Hangul alone would be about 225k tokens in Codex
+# (272k context) and 380k in Claude (1M).
+OVERVIEW_BUDGET = 250_000
 
 
 class StaleAssignment(ValueError):
@@ -152,7 +156,7 @@ def _reconcile(state, idx, day):
                 hub = source[nid]
                 if hub in roots and roots[hub] not in queued:
                     _add(state, hub, day, event)
-    state["last_node_locations"] = locations
+    state.update(last_node_locations=locations, last_hub_clusters=roots)
     # A retired hub no longer competes for selection. Queued roots cover all descendants.
     state["activity"] = {h: counts for h, counts in state.get("activity", {}).items()
                          if h in roots and roots[h] not in queued}
@@ -168,10 +172,10 @@ def _candidates(state, roots, through):
 
 def _observe(vault, idx, state):
     day = today()
-    previous = state.get("last_node_locations")
+    previous = state.get("last_node_locations"), state.get("last_hub_clusters")
     old_hubs = set(state.get("activity", {}))
     roots = _reconcile(state, idx, day.isoformat())
-    if previous != state["last_node_locations"] or old_hubs != state["activity"].keys():
+    if previous != (state["last_node_locations"], roots) or old_hubs != state["activity"].keys():
         organization.save_state(vault, state)
     growth_ops.observe_locked(vault, [("activity", "organization", None)])
     return roots, day - timedelta(days=1)
@@ -197,7 +201,7 @@ def initialize_locked(vault: Vault, idx: graph.Index) -> None:
     """Install/upgrade baseline only. An existing baseline must not swallow external edits."""
     state = organization.load_state(vault)
     if "last_node_locations" not in state:
-        state["last_node_locations"], _ = _inventory(idx)
+        state["last_node_locations"], state["last_hub_clusters"] = _inventory(idx)
         organization.save_state(vault, state)
 
 
@@ -314,14 +318,44 @@ def _save_selection(vault, state, memos):
 
 
 def _overview_due(state):
-    last = state.get("meta_context", {}).get("overview")
-    if last and datetime.fromisoformat(core.now_iso()) - datetime.fromisoformat(last["at"]) < OVERVIEW_INTERVAL:
+    context = state.get("meta_context", {})
+    last = context.get("overview")
+    # An unfinished attempt waits just as long. Ordinary selection continues without it.
+    tried = context.get("overview_tried") or (last and last["at"])
+    if tried and datetime.fromisoformat(core.now_iso()) - datetime.fromisoformat(tried) < OVERVIEW_INTERVAL:
         return False
     history = state.get("structure_history", ())
     start = last["history_size"] if last else 0
     changed = {e["cluster_id"] for e in history[start:] if e.get("cluster_id")
                and e["kind"] in ("split", "merge", "reassign") and not e.get("from_overview")}
     return len(changed) >= OVERVIEW_CLUSTERS
+
+
+def postpone_overview(vault: Vault) -> None:
+    """The reviewer ran without an accepted answer. Keep the changes for the next overview."""
+    with core.mutation_lock(vault):
+        state = organization.load_state(vault)
+        state.setdefault("meta_context", {})["overview_tried"] = core.now_iso()
+        organization.save_state(vault, state)
+
+
+def _list_notes(hubs, notes, start, end, budget):
+    """Fit every title before any summary, most recently edited first. Count the titles left out."""
+    budget -= len(str(hubs))
+    listed = []
+    for updated, title, summary, hid in sorted(notes, reverse=True):
+        note = [title, "", updated[:10]] if start <= updated[:10] <= end else [title, ""]
+        budget -= len(str(note))
+        if budget < 0:
+            hubs[hid]["unlisted"] = hubs[hid].get("unlisted", 0) + 1
+        else:
+            hubs[hid]["notes"].append(note)
+            listed.append((note, summary))
+    for note, summary in listed:
+        budget -= len(summary)
+        if budget < 0:
+            break
+        note[1] = summary
 
 
 def _overview(idx, state, roots, through):
@@ -346,19 +380,17 @@ def _overview(idx, state, roots, through):
         if counts:
             hub.update(created=sum(n["created"] for n in counts), deleted=sum(n["deleted"] for n in counts))
         hubs[hid] = hub
-    for nid, hid in state["last_node_locations"].items():
-        if hid in hubs:
-            path = idx.by_id[nid][0]
-            meta = idx.node(path).meta
-            note = [path.stem, meta.get("summary", "")]
-            stamp = str(meta.get("updated", ""))[:10]
-            if start <= stamp <= end:
-                note.append(stamp)
-            hubs[hid]["notes"].append(note)
     for event in state.get("structure_history", ()):
         for hid in (event["hub_id"], event.get("target_id")):
             if hid in hubs:
                 hubs[hid]["decision"] = [event["kind"], event["at"][:10]]
+    notes = []
+    for nid, hid in state["last_node_locations"].items():
+        if hid in hubs:
+            path = idx.by_id[nid][0]
+            meta = idx.node(path).meta
+            notes.append((str(meta.get("updated", "")), path.stem, str(meta.get("summary", "")), hid))
+    _list_notes(hubs, notes, start, end, OVERVIEW_BUDGET)
     return {"hubs": hubs, "previous": state.get("meta_context", {}).get("overview", {}).get("report")}
 
 
@@ -366,16 +398,17 @@ def _available(overview):
     return {hid for hid, hub in overview["hubs"].items() if hub.get("queued") is False}
 
 
-def _initial_exclusions(state):
-    """A child with activity or a prior selection covers its entire cluster."""
-    return (_queued(state) | state.get("activity", {}).keys() | state.get("meta_context", {}).get("hubs", {}).keys()
+def _seen(state, roots):
+    """Clusters already queued, selected or kept. One of their hubs is enough."""
+    hubs = (_queued(state) | state.get("meta_context", {}).get("hubs", {}).keys()
             | {e["hub_id"] for e in state.get("structure_history", ()) if e["kind"] == "keep"})
+    return {roots.get(h) for h in hubs}
 
 
 def _initial_roots(state, roots):
-    eligible = {roots[h] for h in state["last_node_locations"].values() if h in roots}
-    eligible.difference_update(roots.get(h) for h in _initial_exclusions(state))
-    return eligible
+    """Clusters with notes that await their first look. Activity brings a cluster up by itself."""
+    eligible = {roots[h] for h in state.get("last_node_locations", {}).values() if h in roots}
+    return eligible - _seen(state, roots) - {roots.get(h) for h in state.get("activity", {})}
 
 
 def _sample(titles, budget):
@@ -392,11 +425,13 @@ def _initial_candidate(idx, state, roots, through, budget):
     eligible = _initial_roots(state, roots)
     if not eligible:
         return None
-    cid = min(eligible)
-    path = idx.by_id[cid][0]
+    # An undecided cluster goes behind the others.
+    undecided = state.get("meta_context", {}).get("undecided", {})
+    cid = min(eligible, key=lambda c: (undecided.get(c, ""), c))
     titles = sorted(idx.by_id[n][0].stem for n, h in state["last_node_locations"].items() if roots.get(h) == cid)
+    # Names in order often share one topic. Shuffle before cutting, and show others on a later day.
+    random.Random(f"{cid} {through}").shuffle(titles)
     return {"cluster_id": cid, "hub_id": cid, "through": through.isoformat(), "initial": True,
-            "cluster": path.stem, "summary": idx.node(path).meta.get("summary", ""),
             "member_count": len(titles), "sample_titles": _sample(titles, budget)}
 
 
@@ -408,16 +443,17 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
         through = today() - timedelta(days=1)
         context = state.get("meta_context", {})
         due = _overview_due(state)
-        unseen = set(state.get("last_node_locations", {}).values()) - {None} - _initial_exclusions(state)
+        unseen = _initial_roots(state, state.get("last_hub_clusters", {}))
         if not due and not unseen and not any(_total_score(days, through) >= THRESHOLD
                                              for days in state.get("activity", {}).values()):
             return {}
         idx = graph.Index(vault)
         roots, through = _observe(vault, idx, state)
         rows = _candidates(state, roots, through)
-        initial = _initial_candidate(idx, state, roots, through, title_budget) if unseen else None
+        if initial := _initial_candidate(idx, state, roots, through, title_budget):
+            rows.append(initial)
         overview = _overview(idx, state, roots, through) if due else None
-        if not rows and not initial and not overview:
+        if not rows and not overview:
             return {}
         # Inspect prior work only when there is a decision to make.
         released = context.get("reviews", {}).keys() - _queued(state)
@@ -444,6 +480,11 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
         for row in rows:
             hid = row["hub_id"]
             path = idx.by_id[hid][0]
+            row.update(cluster=idx.by_id[row["cluster_id"]][0].stem, path=core.posix_rel(path, vault.root),
+                       summary=idx.node(path).meta.get("summary", ""), direct_count=len(members[hid]),
+                       children=children[hid])
+            if row.get("initial"):
+                continue
             previous = context.get("hubs", {}).get(hid)
             days = state["activity"][hid]
             counts = [n for key, n in days.items() if key <= row["through"]]
@@ -451,12 +492,8 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
                             reverse=True)
             first = (date.fromisoformat(previous["through"]) + timedelta(days=1)).isoformat() if previous else min(days)
             titles = [name for stamp, name in recent if first <= stamp[:10] <= row["through"]]
-            row.update(cluster=idx.by_id[row["cluster_id"]][0].stem, path=core.posix_rel(path, vault.root),
-                       summary=idx.node(path).meta.get("summary", ""), direct_count=len(members[hid]),
-                       created=sum(n["created"] for n in counts), deleted=sum(n["deleted"] for n in counts),
-                       children=children[hid], recent_count=len(titles), recent_titles=_sample(titles, title_budget))
-        if initial:
-            rows.append(initial)
+            row.update(created=sum(n["created"] for n in counts), deleted=sum(n["deleted"] for n in counts),
+                       recent_count=len(titles), recent_titles=_sample(titles, title_budget))
         clusters = dict.fromkeys(r["cluster_id"] for r in rows + reports)
         common = _read_memo(_memo_path(vault, None))
         notebooks = {cid: _notebook(vault, cid) for cid in clusters}
@@ -495,13 +532,17 @@ def select(vault: Vault, offered: list[dict], *, enqueue: list[str], skip: list[
                     or any(roots.get(cid) != cid for cid in enqueue)):
                 raise StaleAssignment("Overview is no longer current")
             context["overview"] = {"at": core.now_iso(), "history_size": history_size, "report": overview_report}
+            context.pop("overview_tried", None)
         days = state["activity"]
         for item in offered:
             cluster, hub = item["cluster_id"], item["hub_id"]
             if cluster not in decisions:
+                if item.get("initial"):
+                    context.setdefault("undecided", {})[cluster] = item["through"]
                 continue
             through = date.fromisoformat(item["through"])
-            eligible = (cluster in _initial_roots(state, roots) if item.get("initial") else
+            # Notes that arrive after an initial offer count toward later activity. This decision stands.
+            eligible = (cluster not in _seen(state, roots) if item.get("initial") else
                         _total_score(days.get(hub, {}), through) >= THRESHOLD)
             if roots.get(hub) != cluster or not eligible:
                 raise StaleAssignment("Hub selection is no longer current")

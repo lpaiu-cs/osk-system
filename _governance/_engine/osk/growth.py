@@ -1066,9 +1066,12 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                 status = "worker_fault"
         unfinished = status not in ("complete", "limited")
         record_effort = bool(job and calls) and status not in ("limited", "fault", "unavailable")
-        if job and unfinished and can_rotate:
+        if unfinished and can_rotate:
             try:
-                hub_review.postpone(vault, job, track=record_effort)
+                if job:
+                    hub_review.postpone(vault, job, track=record_effort)
+                elif "overview" in data and code is not None:
+                    hub_activity.postpone_overview(vault)
             except OSError:
                 status = "fault"
                 record_effort = False

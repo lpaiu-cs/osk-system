@@ -21,8 +21,9 @@ Compare recent topics with
 existing entrances. If the cluster's notebook or a completed review suggests over-review in
 the same cluster, prefer skip when new topics still fit and another split is speculative. Reconsider
 when a distinct need emerges, including a merge or reassignment. Duration alone is weak evidence.
-Multiple hubs may belong to one cluster. For an initial candidate, sample_titles are existing
-titles from the whole cluster. Assess whether they warrant a closer look.
+Multiple hubs may belong to one cluster. An initial candidate has not been reviewed yet. Of its
+member_count notes, direct_count sit on the top hub and the rest under children. sample_titles are
+drawn at random from all of them. Assess whether this arrangement warrants a closer look.
 Use only candidate cluster_id values in skip. Enqueue only candidates unless an overview is supplied.
 Enqueue a cluster once, in priority order, only if its organization now needs a closer look. Skip it if
 unnecessary. Omit undecided clusters. Do not investigate, reorganize, explain selections or leave
@@ -34,7 +35,8 @@ individual reviews could miss. Weigh the likely benefit and cost of change again
 the current organization works. No change is a successful outcome. Do not impose a common depth,
 a checklist or a minimum number of assignments.
 overview.hubs maps accessible hub IDs to their parent and notes [title, summary, optional recent edit
-date]. Counts cover unconsumed recent activity only. Decision and review pairs show the latest kind
+date]. A long map drops the summaries of older notes first, then their titles, which unlisted counts.
+Counts cover unconsumed recent activity only. Decision and review pairs show the latest kind
 and date. No count measures reuse. Compare with the previous assessment when available.
 You may also enqueue top-level IDs marked queued=false. Leave other clusters alone. Organization
 reviewers check notes, previous reasons and constraints independently. Do not direct those reviews.
