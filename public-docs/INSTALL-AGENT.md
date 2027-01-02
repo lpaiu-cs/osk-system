@@ -81,10 +81,10 @@ interpreter you installed in every command below (`py -3.12` on Windows,
   `--no-schedule` to skip registration. Keep Git sync a separate choice.
   Leave existing settings alone on other devices, reinstalls and upgrades.
   Each device reviews its own chats. The first checkout handles shared reviews
-  even if the user skips scheduling. Sync its `Workbench/_ledger/hub_activity.jsonl`
+  even if the user skips scheduling. Sync its `Workbench/_ledger/review_owner.jsonl`
   with the vault before adding devices. Never copy the local `.osk/` folder.
-  For an existing vault, check [the shared reviewer](multi-device-review-design.md)
-  before assigning one.
+  An existing vault on one device needs no designation. Before scheduling a second
+  device, ask the user which one keeps [the shared reviews](multi-device-review-design.md).
 - **Background review.** Keep its default unless the user opts out. It can
   review an overdue chat after a reply, even if daily review is off. See
   [Turn a feature on or off](OPERATE-AGENT.md#turn-a-feature-on-or-off).

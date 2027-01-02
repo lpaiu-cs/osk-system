@@ -171,7 +171,7 @@ def _growth_cmd(vault: Vault, a) -> None:
     from . import growth, growth_ledger, growth_plan, growth_reviews, review_runner
     try:
         if a.growth_cmd in ("plan", "prompt", "review"):
-            review_runner.require_owner(vault)
+            review_runner.require_shared(vault)
         if a.growth_cmd == "status":
             from . import growth_status
             result = growth_status.report(vault, since=a.since, until=a.until, preflight=a.preflight)
@@ -179,8 +179,9 @@ def _growth_cmd(vault: Vault, a) -> None:
             from . import hub_activity
             if bool(a.to) != bool(a.out):
                 raise ValueError("--to and --out must be used together")
-            result = {"ok": True, **hub_activity.handoff(vault, initial=a.initial, target=a.to,
-                                                          output=a.out, source=a.source)}
+            result = {"ok": True, **(hub_activity.hand_over(vault, target=a.to, output=a.out) if a.to else
+                                     hub_activity.accept_handoff(vault, source=a.source) if a.source else
+                                     hub_activity.designate_here(vault, take_over=a.take_over))}
         elif a.growth_cmd in ("plan", "prompt"):
             result = growth_plan.plan(vault, limit=a.limit)
             if a.growth_cmd == "prompt":
@@ -355,7 +356,7 @@ def _doctor_cmd(vault: Vault, a) -> None:
 def _organization_cmd(vault: Vault, a) -> None:
     from . import organization, review_runner
     try:
-        review_runner.require_owner(vault)
+        review_runner.require_shared(vault)
         if a.organization_cmd == "review":
             data = _raw_stdin()
             if not isinstance(data, dict):

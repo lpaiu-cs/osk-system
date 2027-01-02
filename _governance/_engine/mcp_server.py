@@ -656,7 +656,7 @@ def _hook_sections(session: str, include) -> dict:
             else:
                 with core.mutation_lock(_vault()):
                     jobs = (organization.pending(_vault(), scopes, limit=1, record=False)
-                            if review_runner.owner(_vault()) else [])
+                            if review_runner.shared(_vault()) else [])
                 out[name] = "\n\n".join(t for t in (organization.hook_prompt(_vault(), jobs),
                                                    organization.bindings_prompt(_vault(), session)) if t)
         except Exception as e:                  # 조망은 죽지 않는다(시행령 §11)

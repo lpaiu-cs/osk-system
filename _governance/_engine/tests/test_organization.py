@@ -1101,9 +1101,13 @@ def initial():
     assert status(A)['role']=='owner' and status(B)['role']=='secondary'
     assert status(B)['owner_id']==status(A)['runner_id']!=status(B)['runner_id']
 def send(a=A,b=B,path=packet):
-    return activity.handoff(a,target=status(b)['runner_id'],output=path)
+    return activity.hand_over(a,target=status(b)['runner_id'],output=path)
 def accept(v=B,path=packet):
-    return activity.handoff(v,source=path)
+    return activity.accept_handoff(v,source=path)
+def merge(*vaults):
+    # Git keeps the lines that each side appended (merge=union).
+    rows=dict.fromkeys(line for v in vaults for line in review_runner.ledger(v).read_bytes().splitlines(True))
+    for v in vaults: review_runner.ledger(v).write_bytes(b''.join(rows))
 def on(day):
     activity.today=lambda:date(2026,9,day)
 def event(v,name):
@@ -1119,21 +1123,26 @@ class MultiDeviceTests(OrganizationCase):
     def case(self, code):
         super().case(DEVICES + textwrap.dedent(code))
 
-    def test_registration_does_not_elect_first_reader_of_existing_vault(self):
+    def test_an_undesignated_vault_reviews_as_before_until_one_checkout_is_chosen(self):
         self.case("""
+            # Updating an existing vault asks nothing of a single device.
             activity.install(A,first=False)
             old=status(A)
-            assert old['role']=='unassigned'
-            activity.initialize(A)
-            assert status(A)==old
-            activity.handoff(A, initial=True)
-            assert status(A)['runner_id']==old['runner_id']
+            assert old['role']=='unassigned' and old['shared'] and review_runner.shared(A)
+            review_runner.require_shared(A)
+            node('counted here')
+            assert counts(A)=={'2026-09-01':{'created':1,'deleted':0}}
+            assert not review_runner.ledger(A).exists()
+            activity.designate_here(A)
+            assert status(A)['role']=='owner' and status(A)['runner_id']==old['runner_id']
+            assert activity.designate_here(A)==status(A) and len(core.ledger_read(review_runner.ledger(A)))==1
             sync(A,B)
             activity.install(B,first=False)
             peer=status(B)
-            activity.install(B,first=False)
-            assert peer==status(B) and peer['role']=='secondary'
-            rejected(lambda: activity.handoff(B,initial=True))
+            activity.install(B,first=True)    # a second setup never replaces a designation
+            assert peer==status(B) and peer['role']=='secondary' and not peer['shared']
+            rejected(lambda: activity.designate_here(B))
+            rejected(lambda: review_runner.require_shared(B))
             assert growth_status.report(B)['organization'] is None
         """)
 
@@ -1143,7 +1152,7 @@ class MultiDeviceTests(OrganizationCase):
             key=hashlib.sha256(os.path.normcase(str(A.root.resolve())).encode()).hexdigest()[:16]
             path=core.local_lock_path(f'osk-organization-{key}.json',A.root)
             path.write_text(json.dumps(dict(version=1,plans={},reviews={},review_queue=[{'cluster_id':root}])))
-            activity.handoff(A,initial=True)
+            activity.designate_here(A)
             assert organization.load_state(A)['review_queue']==[{'cluster_id':root}]
             assert organization._state_path(A).is_file()
         """)
@@ -1158,51 +1167,76 @@ class MultiDeviceTests(OrganizationCase):
             assert organization.load_state(A)==before
         """)
 
-    def test_retry_initial_after_local_save_failure_reuses_the_grant(self):
+    def test_interrupted_designation_can_run_again(self):
         self.case("""
             activity.install(A,first=False)
-            save=organization.save_state
-            def fail_receipt(v,state):
-                if state.get('activity_heads'):
-                    raise OSError('disk')
-                save(v,state)
-            with patch.object(organization,'save_state',side_effect=fail_receipt):
-                try: activity.handoff(A,initial=True)
+            with patch.object(organization,'save_state',side_effect=OSError('disk')):
+                try: activity.designate_here(A)
                 except OSError: pass
                 else: raise AssertionError('lost failure')
-            assert status(A)['role']=='pending'
-            assert activity.handoff(A,initial=True)['role']=='owner'
-            assert len(core.ledger_read(A.ledger/'hub_activity.jsonl'))==1
+            assert status(A)['role']=='unassigned'
+            assert activity.designate_here(A)['role']=='owner'
+            assert len(core.ledger_read(review_runner.ledger(A)))==1
         """)
 
-    def test_create_delete_survives_sync_even_without_a_file_difference(self):
+    def test_two_designations_before_sync_wait_for_the_user_to_keep_one(self):
+        self.case("""
+            sync(A,B)
+            for v in (A,B): activity.install(v,first=False)
+            for v in (A,B): activity.designate_here(v)
+            assert status(A)['role']==status(B)['role']=='owner'
+            merge(A,B)
+            assert [(status(v)['role'],status(v)['shared']) for v in (A,B)]==[('conflict',False)]*2
+            with patch.object(activity,'meta_input',side_effect=AssertionError('unexpected meta')):
+                assert growth.run(A,[sys.executable,'-c','pass'],queues=['organization_jobs'],
+                                  daily={'day':'2026-09-01','kind':'light'},capture=False)['selected']==0
+            rejected(lambda: activity.designate_here(A))
+            rejected(send)
+            assert activity.designate_here(B,take_over=True)['role']=='owner'
+            merge(A,B)
+            assert (status(A)['role'],status(B)['role'])==('secondary','owner')
+        """)
+
+    def test_another_checkout_takes_over_when_the_owner_is_lost(self):
         self.case("""
             initial()
-            note=event(B,'gone')
-            node_moves.delete_node(B,'gone',note['new_hash'])
-            assert not counts(B)
+            event(A,'from the lost device')
+            sync(A,B)
+            (A.root/'.osk'/'runner-id').unlink()          # recreated or cloned again: a new ID
+            activity.install(A,first=False)
+            assert status(A)['role']==status(B)['role']=='secondary'
+            rejected(lambda: activity.designate_here(B))
+            assert activity.designate_here(B,take_over=True)['role']=='owner'
+            queue(B)
+            on(2)
+            event(B,'after the switch')
+            assert counts(B)['2026-09-02']=={'created':1,'deleted':0}
+            merge(A,B)
+            assert status(A)['role']=='secondary' and status(A)['owner_id']==status(B)['runner_id']
+        """)
+
+    def test_owner_counts_the_notes_of_other_checkouts_once_they_sync(self):
+        self.case("""
+            initial()
+            queue(A)
+            kept=event(B,'still here')
+            gone=event(B,'gone before sync')
+            node_moves.delete_node(B,'gone before sync',gone['new_hash'])
+            assert not counts(B) and len(core.ledger_read(review_runner.ledger(B)))==1
             sync(B,A)
             on(4)
-            assert not activity.meta_input(A)
-            assert counts(A)=={'2026-09-04':{'created':1,'deleted':1}}
             queue(A)
-            on(9)
+            assert counts(A)=={'2026-09-04':{'created':1,'deleted':0}}
+            on(5)
+            node_moves.delete_node(B,'still here',kept['new_hash'])
+            sync(B,A)
+            queue(A)
+            queue(A)
+            assert counts(A)['2026-09-05']=={'created':0,'deleted':1}
+            on(12)
             row,=activity.meta_input(A)['candidates']
             assert (row['created'],row['deleted'],row['recent_titles'])==(1,1,[])
             assert 'observation' in hub_review.prompt(activity.meta_input(A),meta=True)
-            assert len(core.ledger_read(A.ledger/'hub_activity.jsonl'))==3
-        """)
-
-    def test_inventory_and_local_delete_do_not_recount_incoming_writes(self):
-        self.case("""
-            initial()
-            event(B,'still here')
-            gone=event(B,'about to go')
-            sync(B,A)
-            node_moves.delete_node(A,'about to go',gone['new_hash'])
-            queue(A)
-            assert counts(A)['2026-09-01']=={'created':2,'deleted':1}
-            assert len(core.ledger_read(A.ledger/'hub_activity.jsonl'))==3
         """)
 
     def test_queued_activity_stays_excluded_until_release(self):
@@ -1241,7 +1275,7 @@ class MultiDeviceTests(OrganizationCase):
             rejected(accept)
             sync(A,B)
             assert status(B)['role']=='pending'
-            rejected(lambda: activity.handoff(B,initial=True))
+            rejected(lambda: activity.designate_here(B))
             stale=base/'stale.json'
             stale.write_text(json.dumps(dict(json.loads(packet.read_bytes()),memos={})),encoding='utf8')
             rejected(lambda: accept(B,stale))
@@ -1267,23 +1301,20 @@ class MultiDeviceTests(OrganizationCase):
             rejected(accept)
         """)
 
-    def test_incoming_branch_at_transfer_is_not_acknowledged_as_part_of_grant(self):
+    def test_notes_written_during_a_transfer_are_counted_by_the_new_owner(self):
         self.case("""
             initial()
+            queue(A)
             send()
             event(B,'offline')
-            # Preserve the two concurrent appends as a Git union merge would.
-            path=B.ledger/'hub_activity.jsonl'
-            last=core.ledger_read(A.ledger/'hub_activity.jsonl')[-1]
-            with path.open('a',encoding='utf8') as f: f.write(json.dumps(last)+chr(10))
+            merge(A,B)
             accept()
             queue(B)
             assert counts(B)['2026-09-01']=={'created':1,'deleted':0}
-            assert len(organization.load_state(B)['activity_heads'])==2
             assert status(A)['role']=='secondary'
         """)
 
-    def test_partial_moves_and_concurrent_grants_block_shared_work(self):
+    def test_partial_moves_block_a_transfer(self):
         self.case("""
             initial()
             state=organization.load_state(A)
@@ -1291,15 +1322,6 @@ class MultiDeviceTests(OrganizationCase):
             organization.save_state(A,state)
             rejected(send)
             assert status(A)['role']=='owner' and not packet.exists()
-            path=A.ledger/'hub_activity.jsonl'
-            other=dict(core.ledger_read(path)[0],rid=core.ledger_append(B.ledger/'extra.jsonl',{})['rid'],
-                       target=status(B)['runner_id'])
-            with path.open('a',encoding='utf8') as f:f.write(json.dumps(other)+chr(10))
-            assert status(A)['role']=='conflict'
-            with patch.object(activity,'meta_input',side_effect=AssertionError('unexpected meta')):
-                res=growth.run(A,[sys.executable,'-c','pass'],queues=['organization_jobs'],
-                               daily={'day':'2026-09-01','kind':'light'},capture=False)
-                assert res['selected']==0
         """)
 
 
@@ -1438,7 +1460,7 @@ class HubActivityTests(OrganizationCase):
             activity.today = real_today
             with patch.object(activity,'datetime', wraps=datetime) as clock:
                 clock.now.side_effect = lambda tz: datetime(2026,9,1,14,59,tzinfo=timezone.utc).astimezone(tz)
-                activity.initialize(VAULT)
+                activity.install(VAULT,first=False)
                 for i in range(49):
                     external(home/f'editor {i}.md')
                 assert not observe()
@@ -1457,7 +1479,7 @@ class HubActivityTests(OrganizationCase):
             external(home/'before setup.md')
             activity.install(VAULT,first=True)
             external(home/'after setup.md')
-            activity.initialize(VAULT)
+            activity.install(VAULT,first=False)
             assert not totals()
             growth_plan.plan(VAULT)
             assert not totals()

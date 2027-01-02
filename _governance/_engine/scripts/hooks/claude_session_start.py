@@ -528,7 +528,7 @@ def _organizes(vault) -> bool:
     없을 때만. 정기 실행이 있으면 그쪽이 맡는다. 대화 검토와 같은 턴에 실으면 대화 검토에 밀려 판정
     없이 남는다. 대장을 읽지 못하면 지금처럼 싣는다 — 맡을 곳이 없어지지 않게."""
     from osk import growth_ledger, review_runner
-    if not review_runner.owner(vault):
+    if not review_runner.shared(vault):
         return False
     try:
         return not growth_ledger.daily_active(vault)
@@ -830,10 +830,11 @@ def _daily_note(vault) -> str:
     """정기 실행이 묶음을 하나도 돌지 못한 날이 이어지면 그 날들과 까닭(#306 D6) — 공백이 안내 없이
     지나가지 않게 한다. 이어지지 않으면 아무것도 싣지 않는다."""
     try:
-        from osk import growth_daily, review_runner, update_state
-        if not review_runner.journal(vault).exists() and update_state.journal_path(vault).is_file():
-            return ("[osk shared reviews paused — sync first. Ask which checkout has the review progress to keep, "
-                    "then run `osk growth handoff --initial` only there. Local chat reviews continue.]")
+        from osk import growth_daily, review_runner
+        if review_runner.status(vault)["role"] == "conflict":
+            return ("[osk shared reviews paused — two checkouts were designated before they synced. Ask the user which "
+                    "one to keep, then run `osk growth handoff --take-over` only there and sync. Local chat reviews "
+                    "continue.]")
         idle = growth_daily.idle(vault)
     except Exception as exc:
         return f"[osk could not read the scheduled run status — {type(exc).__name__}: {exc}]"
@@ -883,7 +884,7 @@ def _recheck_note(vault, rechecks, idx=None) -> str:
         rows = growth_ledger.ledger_records(vault)
         counts = rechecks.startup_counts(vault, idx, growth_rows=rows)
         status = (growth_ledger.daily_status(vault, rows=rows)
-                  if counts and counts.direct and review_runner.owner(vault) else None)
+                  if counts and counts.direct and review_runner.shared(vault) else None)
     except Exception as exc:
         return f"[osk could not read evidence recheck data — {type(exc).__name__}: {exc}]"
     return _format_recheck_notes(counts, status) if counts else ""

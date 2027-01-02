@@ -1,4 +1,5 @@
-"""One designated checkout performs shared reviews. Never elect by device clocks."""
+"""One designated checkout performs shared reviews. Never elect by device clocks.
+Without a designation every checkout reviews for itself, as a single device always has."""
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
@@ -26,23 +27,21 @@ def identity(vault: Vault, *, create=False) -> str | None:
     return value
 
 
-def journal(vault: Vault):
-    return vault.ledger / "hub_activity.jsonl"
+def ledger(vault: Vault):
+    return vault.ledger / "review_owner.jsonl"
 
 
 class Assignment:
-    """A single read of the shared ledger and the local receipt, under the mutation lock."""
+    """A single read of the shared designations and the local receipt, under the mutation lock."""
     def __init__(self, vault: Vault, state: dict):
         self.local = identity(vault)
-        path = journal(vault)
+        path = ledger(vault)
         self.rows = core.ledger_read(path)
         damage = core.ledger_damage(self.rows, path)
         if damage:
             raise ValueError(damage[0])
-        self.parents = core.effective_parents(self.rows)
-        grants = core.causal_maxima(self.rows, "grant", self.parents, field="kind")
+        grants = core.causal_maxima(self.rows, "grant", field="kind")
         self.grant = grants[0] if len(grants) == 1 else None
-        self.seen = set(state.get("activity_heads", []))
         if not grants:
             self.role = "unassigned"
         elif not self.grant:
@@ -52,18 +51,16 @@ class Assignment:
         elif self.grant["target"] != self.local:
             self.role = "secondary"
         else:
-            if not self.seen <= self.parents.keys():
-                raise ValueError("Missing previously applied activity. Sync this checkout first.")
-            for head in list(self.seen):
-                self.seen.update(core.ancestors(head, self.parents))
-            self.role = "owner" if self.grant["rid"] in self.seen else "pending"
+            # A transfer carries progress to import first. A designation made here has none.
+            accepted = "snapshot" not in self.grant or state.get("accepted_handoff") == self.grant["rid"]
+            self.role = "owner" if accepted else "pending"
 
     @property
-    def incoming(self):
-        return self.role == "owner" and len(self.seen) < len(self.rows)
+    def shared(self) -> bool:
+        return self.role in ("owner", "unassigned")
 
     def report(self):
-        return {"role": self.role, "runner_id": self.local,
+        return {"role": self.role, "shared": self.shared, "runner_id": self.local,
                 "owner_id": self.grant["target"] if self.grant else None}
 
     def designate(self, vault, target, snapshot=None):
@@ -74,25 +71,26 @@ class Assignment:
 
         def unchanged(rows):
             if set(core.heads(rows)) != expected:
-                return "Activity changed during handoff. Prepare a new transfer."
+                return "The designation changed meanwhile. Check growth status and try again."
 
-        return core.ledger_append(journal(vault), record, expect=unchanged)
+        return core.ledger_append(ledger(vault), record, expect=unchanged)
 
 
 def status(vault: Vault) -> dict:
     try:
         return Assignment(vault, organization.load_state(vault)).report()
     except (ValueError, OSError) as exc:
-        return {"role": "unavailable", "runner_id": None, "owner_id": None, "error": str(exc)}
+        return {"role": "unavailable", "shared": False, "runner_id": None, "owner_id": None, "error": str(exc)}
 
 
-def owner(vault: Vault) -> bool:
-    return status(vault)["role"] == "owner"
+def shared(vault: Vault) -> bool:
+    """Does this checkout run the reviews that the whole vault shares?"""
+    return status(vault)["shared"]
 
 
-def require_owner(vault: Vault):
+def require_shared(vault: Vault):
     runner = status(vault)
-    if runner["role"] != "owner":
+    if not runner["shared"]:
         raise ValueError(f"Shared review needs the designated runner ({runner['owner_id'] or runner['role']}). "
                          "Check growth status or finish the handoff.")
 

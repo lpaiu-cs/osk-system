@@ -502,7 +502,7 @@ def _run_day(vault: Vault, commands: list[list[str]], *, invocation: str, backlo
     limit = adjustment["limit"]
     exclude, done, earlier = _spent_today(rows, day, local)
     until = _budget_end(started, earlier, backlog)
-    shared = runner["role"] == "owner"
+    shared = runner["shared"]
     left = set(QUEUES) if shared else {"scope"}
     available = limit if shared else limit - LIGHT_SIZE
     off, faults, streak = {}, {}, {}

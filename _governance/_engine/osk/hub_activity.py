@@ -74,6 +74,8 @@ def record_write(vault: Vault, idx: graph.Index, path: Path, nid: str, *, create
         return {}
     try:
         state = organization.load_state(vault)
+        if not review_runner.Assignment(vault, state).shared:
+            return {}   # the designated checkout sees this write when it next compares the files
         last = state.get("last_node_locations")
         kind = placement.space_of(vault, path)
         profile = _profile(vault) if kind[0] == "person" else None
@@ -82,15 +84,6 @@ def record_write(vault: Vault, idx: graph.Index, path: Path, nid: str, *, create
             parent = placement.hub_file(path.parent)
             if parent:
                 hub = idx.node(parent).id
-        assignment = review_runner.Assignment(vault, state)
-        if assignment.rows and assignment.role != "owner":
-            if hub:
-                core.ledger_append(review_runner.journal(vault), {
-                    "kind": "created" if created else "deleted", "node": nid, "hub": hub})
-            return {}
-        if assignment.incoming:
-            _, roots = _inventory(graph.Index(vault))
-            _receive(state, assignment, roots, today().isoformat())
         # No full inventory yet: keep the events but never seed a partial baseline.
         if hub and (not created or last is None or nid not in last):
             queued = _queued(state)
@@ -144,34 +137,8 @@ def _inventory(idx):
     return locations, roots
 
 
-def _receive(state, assignment, roots, day):
-    """Apply unseen events before comparing files. The recipient may have synced other branches."""
-    last = state["last_node_locations"]
-    queued = _queued(state)
-    for row in assignment.rows:
-        if row["rid"] in assignment.seen or row["kind"] == "grant":
-            continue
-        nid, hub, kind = row["node"], row["hub"], row["kind"]
-        if kind == "created":
-            if nid in last:
-                continue
-            last[nid] = hub
-        elif kind == "deleted":
-            if nid not in last:
-                continue
-            del last[nid]
-        else:
-            raise ValueError("Unknown hub activity event")
-        if hub in roots and roots[hub] not in queued:
-            _add(state, hub, day, kind)
-    state["activity_heads"] = core.heads(assignment.rows)
-
-
-def _reconcile(state, idx, day, assignment=None):
+def _reconcile(state, idx, day):
     locations, roots = _inventory(idx)
-    assignment = assignment or review_runner.Assignment(idx.vault, state)
-    if assignment.incoming:
-        _receive(state, assignment, roots, day)
     previous = state.get("last_node_locations")
     queued = _queued(state)
     if previous is not None:
@@ -194,13 +161,12 @@ def _candidates(state, roots, through):
             if hid in roots and roots[hid] not in queued and (value := _total_score(days, through)) >= THRESHOLD]
 
 
-def _observe(vault, idx, state, assignment=None):
-    before = state.get("activity_heads")
+def _observe(vault, idx, state):
     day = today()
     previous = state.get("last_node_locations")
     old_hubs = set(state.get("activity", {}))
-    roots = _reconcile(state, idx, day.isoformat(), assignment)
-    if before != state.get("activity_heads") or previous != state["last_node_locations"] or old_hubs != state["activity"].keys():
+    roots = _reconcile(state, idx, day.isoformat())
+    if previous != state["last_node_locations"] or old_hubs != state["activity"].keys():
         organization.save_state(vault, state)
     return roots, day - timedelta(days=1)
 
@@ -229,35 +195,23 @@ def initialize_locked(vault: Vault, idx: graph.Index) -> None:
         organization.save_state(vault, state)
 
 
-def initialize(vault: Vault) -> None:
-    with core.mutation_lock(vault):
-        initialize_locked(vault, graph.Index(vault))
-
-
 def install(vault, *, first):
-    """Only setup of a new vault or an explicit migration can make the first grant."""
+    """Setup of a new vault designates its first checkout. Joining one never does."""
     with core.mutation_lock(vault):
-        return _install_locked(vault, first=first)
-
-
-def _install_locked(vault, *, first):
-    review_runner.identity(vault, create=True)
-    state = organization.load_state(vault)
-    assignment = review_runner.Assignment(vault, state)
-    if not first:
-        if assignment.role == "unassigned":
+        review_runner.identity(vault, create=True)
+        if review_runner.Assignment(vault, organization.load_state(vault)).role == "unassigned":
+            if first:
+                return _designate_locked(vault)
             initialize_locked(vault, graph.Index(vault))
-        return assignment.report()
-    if assignment.role == "unassigned":
-        _reconcile(state, graph.Index(vault), today().isoformat(), assignment)
-        organization.save_state(vault, state)
-        grant = assignment.designate(vault, assignment.local)
-    elif assignment.role == "pending" and "snapshot" not in assignment.grant:
-        grant = assignment.grant  # Retry just the initial receipt after an interrupted setup.
-    else:
-        raise ValueError("This vault already has a designated review runner")
-    state["activity_heads"] = [grant["rid"]]
+        return review_runner.status(vault)
+
+
+def _designate_locked(vault):
+    """Save what this checkout has observed first. An interrupted designation can then simply run again."""
+    state = organization.load_state(vault)
+    _reconcile(state, graph.Index(vault), today().isoformat())
     organization.save_state(vault, state)
+    review_runner.Assignment(vault, state).designate(vault, review_runner.identity(vault))
     return review_runner.status(vault)
 
 
@@ -353,48 +307,68 @@ def _notebooks(vault):
             yield path.stem
 
 
-def handoff(vault, *, initial=False, target=None, output=None, source=None):
-    """Explicit one-way switch. The grant retires the sender; its receipt enables the receiver."""
+def designate_here(vault, *, take_over=False):
+    """Make this checkout the owner without a transfer. The user decides when the owner is lost or two were designated."""
     with review_runner.paused(vault):
-        if initial:
-            return _install_locked(vault, first=True)
+        review_runner.identity(vault, create=True)
+        role = review_runner.Assignment(vault, organization.load_state(vault)).role
+        if role == "owner":
+            return review_runner.status(vault)
+        if role != "unassigned" and not take_over:
+            raise ValueError("This vault already has a designated review runner. If that checkout is lost or two "
+                             "were designated, ask the user which one to keep and run --take-over there.")
+        return _designate_locked(vault)
+
+
+def hand_over(vault, *, target, output):
+    """Retire this owner. Its progress travels in a private file, and the receiver starts after importing it."""
+    with review_runner.paused(vault):
         state = organization.load_state(vault)
         assignment = review_runner.Assignment(vault, state)
-        if target:
-            if assignment.role != "owner" or target == assignment.local or not output:
-                raise ValueError("Only the current owner can hand off to another runner with --out")
-            if not review_runner.valid_id(target):
-                raise ValueError("Use the destination runner_id from growth status")
-            output = Path(output).resolve()
-            if output.is_relative_to(vault.root.resolve()) or output.exists():
-                raise ValueError("Choose a new private file outside the vault for the handoff")
-            _not_moving(state)
-            _observe(vault, graph.Index(vault), state, assignment)
-            data = {"state": {k: state[k] for k in _PORTABLE if k in state},
-                    "memos": {key or "global": _read_memo(_memo_path(vault, key)) for key in _notebooks(vault)}}
-            payload = json.dumps(data, ensure_ascii=False).encode()
-            core.atomic_write(output, payload)
-            assignment.designate(vault, target, core.sha256_bytes(payload))
-        else:
-            payload = Path(source).read_bytes()
-            grant = assignment.grant
-            if (not grant or grant["target"] != assignment.local
-                    or grant.get("snapshot") != core.sha256_bytes(payload)):
-                raise ValueError("This handoff does not match the current grant. Check the recipient and sync.")
-            if assignment.role == "owner":
-                return assignment.report()
-            _not_moving(state)
-            data = json.loads(payload)
-            for key in _PORTABLE:
-                state.pop(key, None)
-                if key in data["state"]:
-                    state[key] = data["state"][key]
-            state["activity_heads"] = [grant["rid"]]
-            memos = dict.fromkeys(_notebooks(vault), "")
-            memos.update({None if key == "global" else key: value for key, value in data["memos"].items()})
-            _save_selection(vault, state, memos)
-        return {**review_runner.status(vault), "queued": len(state.get("review_queue", [])),
-                "unconfirmed": len(state.get("pending_structure", {}))}
+        if assignment.role != "owner" or target == assignment.local:
+            raise ValueError("Only the current owner can hand off to another runner")
+        if not review_runner.valid_id(target):
+            raise ValueError("Use the destination runner_id from growth status")
+        output = Path(output).resolve()
+        if output.is_relative_to(vault.root.resolve()) or output.exists():
+            raise ValueError("Choose a new private file outside the vault for the handoff")
+        _not_moving(state)
+        _observe(vault, graph.Index(vault), state)
+        data = {"state": {k: state[k] for k in _PORTABLE if k in state},
+                "memos": {key or "global": _read_memo(_memo_path(vault, key)) for key in _notebooks(vault)}}
+        payload = json.dumps(data, ensure_ascii=False).encode()
+        core.atomic_write(output, payload)
+        assignment.designate(vault, target, core.sha256_bytes(payload))
+        return _handed(vault, state)
+
+
+def accept_handoff(vault, *, source):
+    with review_runner.paused(vault):
+        state = organization.load_state(vault)
+        assignment = review_runner.Assignment(vault, state)
+        payload = Path(source).read_bytes()
+        grant = assignment.grant
+        if (not grant or grant["target"] != assignment.local
+                or grant.get("snapshot") != core.sha256_bytes(payload)):
+            raise ValueError("This handoff does not match the current grant. Check the recipient and sync.")
+        if assignment.role == "owner":
+            return assignment.report()
+        _not_moving(state)
+        data = json.loads(payload)
+        for key in _PORTABLE:
+            state.pop(key, None)
+            if key in data["state"]:
+                state[key] = data["state"][key]
+        state["accepted_handoff"] = grant["rid"]
+        memos = dict.fromkeys(_notebooks(vault), "")
+        memos.update({None if key == "global" else key: value for key, value in data["memos"].items()})
+        _save_selection(vault, state, memos)
+        return _handed(vault, state)
+
+
+def _handed(vault, state):
+    return {**review_runner.status(vault), "queued": len(state.get("review_queue", [])),
+            "unconfirmed": len(state.get("pending_structure", {}))}
 
 
 def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
@@ -406,12 +380,11 @@ def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
         context = state.get("meta_context", {})
         # Active work can accompany selection, but never wake the reviewer on its own.
         released = context.get("reviews", {}).keys() - _queued(state)
-        assignment = review_runner.Assignment(vault, state)
-        if not assignment.incoming and not released and not any(_total_score(days, through) >= THRESHOLD
+        if not released and not any(_total_score(days, through) >= THRESHOLD
                                     for days in state.get("activity", {}).values()):
             return {}
         idx = graph.Index(vault)
-        roots, through = _observe(vault, idx, state, assignment)
+        roots, through = _observe(vault, idx, state)
         rows = _candidates(state, roots, through)
         reports, recent = _review_runs(vault, context, through.isoformat())
         # A released review stays only while its last run can still be reported. Otherwise it would

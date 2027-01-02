@@ -440,8 +440,6 @@ class Synthesis(unittest.TestCase):
         self.addCleanup(home.cleanup)
         self.v = v = Vault.open(Path(home.name) / "test")
         validate.make_mini_vault(v, v.root)
-        from osk import hub_activity
-        hub_activity.install(v, first=True)
         self.space = f"{v.person}/사용자상"     # Keep exercising existing vaults through synthesis and rechecks.
         folder = v.root / self.space
         folder.mkdir()

@@ -533,6 +533,16 @@
        },
        {
         "flags": [
+         "--take-over"
+        ],
+        "action": "_StoreTrueAction",
+        "nargs": 0,
+        "required": false,
+        "default": false,
+        "help": "Designate this checkout without a transfer. Only after the user confirms that the current owner is lost, or which of two designated checkouts to keep"
+       },
+       {
+        "flags": [
          "--to"
         ],
         "action": "_StoreAction",
@@ -562,6 +572,7 @@
         "required": true,
         "dests": [
          "initial",
+         "take_over",
          "to",
          "source"
         ]

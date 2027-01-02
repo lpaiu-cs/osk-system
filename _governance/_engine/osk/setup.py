@@ -39,7 +39,7 @@ if __name__ == "__main__":
     from . import env_boot
     env_boot.dispatch()
 
-from . import (app_selection, core, services, update, response_growth, sync_status, review_runner, worker_process,
+from . import (app_selection, core, services, update, response_growth, sync_status, growth_ledger, review_runner, worker_process,
                daemon_control, update_source, update_state, worker_preflight, worker_usage)
 from . import app_status, developer, display, doctor, harness as adapters, hub_activity
 from .harness import activation, base
@@ -494,6 +494,10 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
     runner = review_runner.status(vault)
     if runner["role"] in ("secondary", "pending"):
         notes.append("This registration processes local chats only. Shared reviews require an accepted handoff.")
+    elif runner["role"] == "unassigned" and out["task"].get("action") == "add" and growth_ledger.daily_status(vault)["ran"]:
+        notes.append("A scheduled run occurred within the last 3 days. If another device runs it, shared reviews "
+                     "would run twice. Ask the user which checkout should keep them, run `osk growth handoff "
+                     "--initial` there and sync. The other devices then review only their own chats.")
     spare = file.with_name("growth-command-claude.json")
     if out["task"].get("action") == "replace" and spare not in files and any(
             base.fold(str(spare)) in map(base.fold, r["tokens"]) for r in manager.entries()
@@ -648,10 +652,7 @@ def _human(vault: Vault, items: list[dict], baseline: dict | None, uninstall: bo
         steps.append("Commit the baseline record (`00_Scope/Workbench/_ledger/update.jsonl`)")
     runner = extras.get("review_runner")
     if runner and runner["first"]:
-        steps.append("This checkout handles shared reviews. Sync Workbench/_ledger/hub_activity.jsonl with the vault.")
-    elif runner and runner["role"] == "unassigned":
-        steps.append("For an existing vault choose one checkout for shared reviews and run "
-                     "osk growth handoff --initial there. Other devices process local chats only.")
+        steps.append("This checkout handles shared reviews. Sync Workbench/_ledger/review_owner.jsonl with the vault.")
     if not uninstall:
         steps += _fork_human(extras.get("fork") or {}, check_login=check_login)
         steps += _extras_human(vault, extras)
@@ -1064,8 +1065,11 @@ def _apply(vault: Vault, p: dict) -> dict:
             runner = hub_activity.install(vault, first=p["review_runner"]["first"])
             done.append({"step": "Shared review runner", "ok": True, **runner})
         except (OSError, ValueError) as exc:
-            ok = False
-            done.append({"step": "Shared review runner", "ok": False, "error": str(exc)})
+            if p["review_runner"]["first"]:
+                ok = False
+                done.append({"step": "Shared review runner", "ok": False, "error": str(exc)})
+            else:   # only the activity baseline is missing, and the next session start takes it again
+                human.append(f"Hub activity baseline deferred until the next session: {exc}")
     return {"ok": ok, "applied": True, "uninstall": p["uninstall"], "steps": done,
             **({"edition": p["edition"]} if ok and "edition" in p else {}),
             "backups": backups, "human": human,

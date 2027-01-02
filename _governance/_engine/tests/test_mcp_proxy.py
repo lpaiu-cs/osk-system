@@ -522,8 +522,6 @@ class ProxyTests(unittest.TestCase):
             (directory / "stdout.txt").write_text("", encoding="utf8")
             return None, 0, None
 
-        from osk import hub_activity
-        hub_activity.install(v, first=True)
         with mock.patch.object(growth, "_launch", worker):
             growth.run(v, [sys.executable, "-c", "pass"], queues=["recheck_jobs"], capture=False)
         self.assertEqual(growth_plan.recheck_status(v, job, graph.Index(v))["status"], "complete")
@@ -579,8 +577,6 @@ class ProxyTests(unittest.TestCase):
             (directory / "stdout.txt").write_text("", encoding="utf8")
             return None, 0, None
 
-        from osk import hub_activity
-        hub_activity.install(v, first=True)
         with mock.patch.object(growth, "_launch", worker):
             growth.run(v, [sys.executable, "-c", "pass"], queues=["recheck_jobs"], capture=False)
         self.assertFalse(rechecks.report(v, graph.Index(v)))

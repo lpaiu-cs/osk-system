@@ -507,7 +507,7 @@ def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int,
     # 정기 실행이 없으면 이 scope의 조직 검토와 재검토를 fork가 맡는다 — 그런 설치에서는 fork가 유일한 길이다.
     # 정기 실행이 있으면 붙이지 않는다: fork가 같은 scope에 노드를 쓰면 조직 검토는 미뤄야 하고(`_QUEUE_RULES`),
     # 쓰지 않아도 대화 검토에 밀려 판정 없이 남았다(fork에 붙은 224건 가운데 143건).
-    alone = review_runner.owner(vault) and not growth_ledger.daily_active(vault, rows=rows)
+    alone = review_runner.shared(vault) and not growth_ledger.daily_active(vault, rows=rows)
     planned["organization_jobs"] = growth_plan.skip_stalled(
         organization.pending(vault, scopes, limit=min(len(scopes), 20)) if scopes and alone else [],
         stalled, 1, planned)
@@ -1133,7 +1133,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                 runner = review_runner.status(vault)
                 if daily:
                     daily = {**daily, "runner_id": runner["runner_id"]}
-                if runner["role"] != "owner":
+                if not runner["shared"]:
                     context = "local"
                     wanted &= {"scope_jobs"}
                     if not wanted:

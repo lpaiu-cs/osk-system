@@ -440,7 +440,7 @@ def checkpoint(vault: Vault, packet: dict) -> dict:
                                  for key, job in _scope_jobs(planned).items()]
     reviews = _validate_packet(packet, planned)
     if any(reviews[q] for q in _QUEUES if q != "scope"):
-        review_runner.require_owner(vault)
+        review_runner.require_shared(vault)
     result = _apply_reviews(vault, reviews, planned)
     return {**result, "ok": not result["errors"]}
 

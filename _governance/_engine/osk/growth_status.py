@@ -296,7 +296,7 @@ def report(vault: Vault, *, since: str | None = None, until: str | None = None, 
         out['errors'].append({'section': 'graph', 'error': str(exc)})
         out.update(organization=None, rechecks=None, preservation=None)
     else:
-        if runner and runner["role"] == "owner":
+        if runner and runner["shared"]:
             section('organization', lambda: _organization(vault, idx))
         else:
             out['organization'] = None

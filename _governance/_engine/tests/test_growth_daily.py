@@ -64,9 +64,10 @@ class DailyTests(unittest.TestCase):
 
     def test_secondary_only_runs_its_own_conversation_batches(self):
         self.check_case("""
-            from osk import review_runner
+            from osk import hub_activity, review_runner
             from osk.vault import Vault
             import shutil
+            hub_activity.install(VAULT,first=True)
             b=Vault.open(VAULT.root/'peer')
             shutil.copytree(VAULT.root/VAULT.scope,b.root/b.scope)
             # An existing scheduled checkout can receive the update without reinstalling.
@@ -89,6 +90,7 @@ class DailyTests(unittest.TestCase):
             from osk import hub_activity
             from osk.vault import Vault
             import shutil
+            hub_activity.install(VAULT,first=True)
             b=Vault.open(VAULT.root/'peer')
             shutil.copytree(VAULT.root/VAULT.scope,b.root/b.scope)
             hub_activity.install(b,first=False)
@@ -851,11 +853,11 @@ class DailyTests(unittest.TestCase):
             assert f'{today - timedelta(days=1):%m-%d}~{today:%m-%d}. Consecutive days without a batch: 2' in text and 'no workers available' in text, text
             days((today.isoformat(), 'complete', 3))
             assert hook._daily_note(VAULT) == ''
-            # Only an existing installation without a shared designation needs to migrate.
-            from osk import review_runner, update_state
-            review_runner.journal(VAULT).unlink()
-            update_state.journal_path(VAULT).touch()
-            assert 'handoff --initial' in hook._daily_note(VAULT)
+            # An update asks nothing. Only two designations wait for the user.
+            from osk import review_runner
+            assert review_runner.status(VAULT)['role'] == 'unassigned'
+            with patch.object(review_runner, 'status', return_value={'role': 'conflict'}):
+                assert 'handoff --take-over' in hook._daily_note(VAULT)
         """)
 
     def test_an_item_error_goes_on_and_two_in_a_row_stop_the_queue(self):

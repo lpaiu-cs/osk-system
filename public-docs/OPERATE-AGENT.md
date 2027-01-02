@@ -804,11 +804,14 @@ it can register other detected apps. For example, use
 - From v7.3.0 the first installation of a new vault defaults to daily review
   at 09:00 local time. Use `--no-schedule` to skip it during installation.
   Connecting an existing vault or updating it preserves the current choice.
-  Each scheduled device handles its own unreviewed chats. Only the designated
-  checkout runs shared reviews. Check `runner` in `osk growth status`. When
-  upgrading an unassigned vault, confirm which checkout has the review progress
-  to keep, run `osk growth handoff --initial` there once, and sync. To switch
-  later, follow the [handoff steps](multi-device-review-design.md#3-담당-변경).
+  Each scheduled device handles its own unreviewed chats. Once a checkout is
+  designated, only that one runs shared reviews. Check `runner` in `osk growth
+  status`. `unassigned` needs no action on a single device. When several devices
+  run the schedule, ask which checkout has the review progress to keep, run
+  `osk growth handoff --initial` there once, and sync. To switch later, follow
+  the [handoff steps](multi-device-review-design.md#3-담당-변경). If the owner
+  is lost, or `role` is `conflict`, ask the user which checkout to keep and run
+  `osk growth handoff --take-over` only there.
   Use `--schedule` to reuse an existing primary
   command. For new commands, ask the user to choose `--schedule codex` (default
   when both are available), `--schedule claude`, or `--schedule auto` to let

@@ -18,8 +18,6 @@ from osk.vault import Vault
 VAULT = Vault.open()
 epoch._measure = epoch.loaded  # tests/fixed_engine.py
 validate.make_mini_vault(VAULT, VAULT.root)
-from osk import hub_activity
-hub_activity.install(VAULT, first=True)
 def node(title, scope='W1', body=None):
     directory = VAULT.root / '00_Scope' / scope
     directory.mkdir(parents=True, exist_ok=True)

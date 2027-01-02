@@ -906,7 +906,7 @@ def prompt(vault: Vault, harness: str, conversation_id: str, *, include_organiza
     try:
         with core.mutation_lock(vault):
             jobs = (organization.pending(vault, scopes, limit=1, record=True)
-                    if scopes and include_organization and review_runner.owner(vault) else [])
+                    if scopes and include_organization and review_runner.shared(vault) else [])
     except (OSError, ValueError, write.WriteError) as exc:
         text += (f"Reference and organization review is pending: {exc}. Continue with the conversation "
                  "integration below.\n")
