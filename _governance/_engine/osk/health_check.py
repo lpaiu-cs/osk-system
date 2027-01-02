@@ -11,7 +11,8 @@
 
 알림은 지난 결과만 읽는다 — 세션 시작은 검증을 기다리지 않는다. 고친 뒤 `doctor --vault`로 확인하면 그
 결과가 새로 남아 알림이 그 자리에서 사라진다. 에이전트 문맥에는 실패가 있는 동안 세션마다 싣는다. 사용자
-화면에는 실패의 내용이 바뀐 때에만 띄운다 — 당장 고칠 수 없는 실패를 세션마다 사람에게 되풀이하지 않는다.
+화면에는 새 종류의 문제가 생기거나 검증 실패가 늘었을 때에만 띄운다(`_news`) — 당장 고칠 수 없는 실패나 날마다
+달라지는 대기 건수를 사람에게 되풀이하지 않는다.
 
 기록은 기기 로컬이고 작업 트리마다 따로다. 고치는 일은 여기서 하지 않는다.
 
@@ -60,9 +61,10 @@ def _read(vault: Vault) -> dict:
     for key in ("at", "asked", "error_at"):
         if key in data and (type(data[key]) not in (int, float) or not 0 <= data[key] < 253402214400):
             return {}
-    failures, usage = data.get("failures", {}), data.get("usage", {})
-    if not isinstance(failures, dict) or not all(type(n) is int and n >= 0 for n in failures.values()):
-        return {}
+    for counts in (data.get("failures", {}), data.get("told", {})):
+        if not isinstance(counts, dict) or not all(type(n) is int and n >= 0 for n in counts.values()):
+            return {}
+    usage = data.get("usage", {})
     if not isinstance(usage, dict) or not isinstance(usage.get("alerts", {}), dict):
         return {}
     for item in usage.get("alerts", {}).values():
@@ -80,8 +82,9 @@ def record(vault: Vault, verdict: str, failures: dict[str, int], started: float 
            *, usage: dict | None = None) -> bool:
     """점검을 잰 쪽이 결과를 남긴다 — 검증기의 verdict와 실패한 검사마다의 건수. `started`는 그 점검을 재기
     시작한 시각이다. 더 늦게 시작한 점검의 결과가 이미 남아 있으면 남기지 않고 False다 — 먼저 시작해 늦게
-    끝난 결과가 새 결과를 덮지 않는다. 사용자에게 무엇을 알렸는지(`told`)는 실패가 이어지는 동안 그대로
-    둔다. 통과하면 지운다 — 나중에 같은 실패가 다시 생기면 새 소식이다."""
+    끝난 결과가 새 결과를 덮지 않는다. 사용자에게 무엇을 알렸는지(`told`)는 문제가 이어지는 동안만 둔다.
+    풀린 문제는 지우고 줄어든 검증 실패는 그 수로 낮춘다 — 다시 생기거나 다시 늘면 새 소식이다. 이번에 재지 못한
+    사용 경고는 풀린 것이 아니므로 그대로 둔다."""
     started = time.time() if started is None else started
     with conversation_state.locked_path(_path(vault)):
         state = _read(vault)
@@ -91,8 +94,9 @@ def record(vault: Vault, verdict: str, failures: dict[str, int], started: float 
                   "failures": {name: n for name, n in sorted(failures.items()) if n}}
         if result.get("error_at", 0) <= started:
             result.pop("error_at", None)
-        if not _issues(result):
-            result.pop("told", None)
+        issues, unseen = _issues(result), {"usage/" + name for name in usage_health.unseen(result["usage"])}
+        result["told"] = {name: min(n, issues.get(name, n)) for name, n in state.get("told", {}).items()
+                          if name in issues or name in unseen}
         _write(vault, result)
     return True
 
@@ -153,11 +157,20 @@ def _issues(state: dict) -> dict:
     # issue needs a new receipt. Health measurements contain no conversation text.
     failures = state.get("failures") if state.get("verdict") == "FAIL" else {}
     issues = dict(failures) if isinstance(failures, dict) else {}
+    # A waiting count moves every day. Whether one is open is the issue, not how many. Nor is setting up
+    # the daily run, which only changes the words of the same wait.
     for name, item in (state.get("usage") or {}).get("alerts", {}).items():
-        issues["usage/" + name] = item["count"]
+        kind = usage_health.IDLE if name == usage_health.IDLE_NO_LOG else name
+        issues["usage/" + kind] = item["count"] if name in usage_health.EACH else 1
     if "error_at" in state:
         issues["usage/Latest health check failed"] = 1
     return issues
+
+
+def _news(state: dict, issues: dict) -> bool:
+    """사용자에게 알릴 것이 생겼는가 — 새 종류의 문제나 늘어난 검증 실패. 그대로이거나 줄어든 것은 이미 들었다."""
+    told = state.get("told", {})
+    return any(n > told.get(name, 0) for name, n in issues.items())
 
 
 def _failing(vault: Vault) -> dict | None:
@@ -203,7 +216,7 @@ def _fix_hint(failures: dict, *, compact: bool = False) -> str:
 
 def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | None]:
     """(에이전트 문맥, 사용자 화면, 사용자에게 새로 알리는 실패) — 지난 점검이 실패였으면 세션마다
-    에이전트에게 싣는다. 사용자에게는 실패의 내용이 지난번 알린 것과 다를 때만 알린다(`told`). 화면이 있는
+    에이전트에게 싣는다. 사용자에게는 지난번 알린 것(`told`)보다 새롭거나 늘어난 문제가 있을 때만 알린다. 화면이 있는
     호스트는 사용자 화면에 띄우고, 띄웠으면 셋째 값을 `mark_told`에 넘긴다. 에이전트가 전할 때는
     (`screen=False`) 전한 뒤 부를 명령(`doctor --told`)을 함께 싣는다 —
     그 명령이 적기 전에는 세션마다 지시가 실린다. 셋째 값은 그때 알리는 실패다(없으면 None). 읽기만 한다."""
@@ -219,7 +232,7 @@ def session_notice(vault: Vault, screen: bool = True) -> tuple[str, str, dict | 
         extra.insert(0, "Latest check failed. Previous counts may be out of date")
     operations = " · ".join(extra)
     total = sum(state.get("failures", {}).values())
-    news = state.get("told") != issues
+    news = _news(state, issues)
     details = [operations] if operations else []
     if usage_health.IDLE in alerts or usage_health.IDLE_NO_LOG in alerts:
         details.append("These chats need review on this device, even when scheduled review runs elsewhere")
@@ -244,11 +257,12 @@ def mark_told(vault: Vault, failures: dict) -> None:
     """그 실패를 사용자에게 알렸다고 적는다 — 같은 실패는 다시 사용자에게 알리지 않는다. `failures`는
     알림이 실제로 전한 것이다(`session_notice`의 셋째 값): 알림을 만든 뒤 점검 결과가 바뀌었으면 지금의
     실패는 그것과 다르므로 다음 세션에 알린다. 그 사이 점검이 통과했으면 적지 않는다 — 통과 뒤의 실패는
-    같은 것이어도 새 소식이다."""
+    같은 것이어도 새 소식이다. 이번에 재지 못해 남겨 둔 것(`record`)은 함께 둔다."""
     with conversation_state.locked_path(_path(vault)):
         state = _read(vault)
-        if failures and _issues(state) == failures and state.get("told") != failures:
-            _write(vault, {**state, "told": failures})
+        told = {**state.get("told", {}), **failures}
+        if failures and _issues(state) == failures and state.get("told") != told:
+            _write(vault, {**state, "told": told})
 
 
 def acknowledge(vault: Vault, said: str) -> dict:

@@ -142,6 +142,22 @@ def _refusal_advice(s: dict, phase: str, basis: str) -> dict:
                            "recover conversations individually or reset coordinates or review cursors."}
 
 
+def needs_user(vault: Vault, s: dict, recovery: dict) -> bool:
+    """막힌 포착이 사용자를 기다리는가(`_capture_recovery`) — 제 프로젝트 키로도 착지하지 못하거나, 의존성이 빠졌거나,
+    원본을 하나로 정하지 못했다. 나머지는 사용자 없이 풀리거나 사용자가 풀 수 없다: 다른 프로젝트 폴더로 옮겨 가 거부된
+    대화는 하루 묶음이 제 키로 다시 포착하고(`integration.capture_known`), 없어진 원본은 스스로 닫히며(`source_clock`),
+    읽지 못했거나 거부한 원본은 다시 읽거나 엔진을 고쳐야 풀린다."""
+    if recovery["state"] != "action_required":
+        return False
+    if recovery["phase"] != "landing":
+        return recovery["phase"] == "dependency" or recovery["basis"] == "source_lookup_failed"
+    try:
+        _land(vault, deepcopy(s), None, s["session"], None, None)
+    except (OSError, ValueError):
+        return True
+    return False
+
+
 def state_view(vault: Vault, s: dict) -> dict:
     rs = conversation_state.live_rounds(s)
     retired = len(s["rounds"]) - len(rs)

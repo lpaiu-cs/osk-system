@@ -112,12 +112,45 @@ class DailyTests(unittest.TestCase):
             assert not ops.status(VAULT) and not alerts()['run_problems']
             observe('worker.timeout')
             assert ops.status(VAULT)[0]['count']==1
+            observe(None)
+            # A chat's own review goes back to the chat and is tried again. It is listed, but is no scheduled run.
+            def failed(invocation):
+                with core.device_lock(VAULT):
+                    ops.run_locked(VAULT,{'invocation':invocation},dict(state='failed',ok=False,provider='claude',error='worker.timeout'))
+            for work in ('stop_hook','recovery'):
+                failed(work); failed(work)
+            assert [i['count'] for i in ops.status(VAULT)]==[2,2] and not alerts()['run_problems'],ops.status(VAULT)
+            failed('scheduled'); failed('scheduled')
+            assert alerts()['run_problems']==['worker.timeout']
             # Listing a problem never starts a worker.
             with patch.object(growth,'_launch',side_effect=AssertionError('unexpected worker')):
                 day=growth_daily.daily(VAULT,[[sys.executable,'-c','pass']],invocation='manual')
             assert day['ok'],day
             (VAULT.root/ops._RECORD).write_text('{',encoding='utf-8')
-            assert 'Could not check scheduled run problems' in alerts()['alerts']
+            found=alerts()
+            assert 'Could not check scheduled run problems' in found['alerts'],found
+            assert usage_health.unseen(found)=={'Review sign-in required','Recurring scheduled run problems'},found
+        """)
+
+    def test_operations_count_overview_failures_in_a_row_whatever_stopped_them(self):
+        self.check_case("""
+            from osk import growth_ops as ops, usage_health
+            def ended(provider,error=None,*,overview=True):
+                row=dict(review_role='meta',provider=provider,error=error,ok=not error,returncode=int(bool(error)))
+                with core.mutation_lock(VAULT):
+                    ops.run_locked(VAULT,{},row,overview)
+            def announced():
+                return usage_health.collect(VAULT,0,{},{},{})['run_problems']
+            ended('codex','worker.timeout')
+            ended('codex',overview=False)   # ordinary selection works in between
+            assert [(p['work'],p['count']) for p in ops.status(VAULT)]==[(['overview'],1)] and not announced()
+            ended('claude','parse.unreadable')
+            assert announced()==['parse.unreadable']
+            for _ in range(2):
+                ended('codex','worker.timeout',overview=False)
+            assert announced()==['parse.unreadable','worker.timeout']
+            ended('codex')   # the overview carried the same candidates
+            assert not ops.status(VAULT)
         """)
 
     def test_operations_aborted_day_is_retryable(self):

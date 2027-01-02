@@ -182,7 +182,9 @@ def _organization(vault: Vault, idx) -> dict:
                           'wiring_issues': len(job['issues']),
                           'reference_issues': len(job['references']),
                           'pending_moves': len(job['pending_moves'])})
+    overview = state.get('meta_context', {}).get('overview')
     return {**hub_activity.counts(idx, state),
+            'overview': {k: overview[k] for k in ('at', 'report')} if overview else None,
             'pending_scopes': len(items), 'remaining_units': sum(i['remaining'] for i in items),
             'units_in_pending_scopes': sum(i['total'] for i in items), 'items': items,
             'basis': 'current body ranges and structural receipts; not semantic verification'}

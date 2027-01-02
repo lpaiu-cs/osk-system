@@ -316,8 +316,8 @@ display.configure(VAULT, language="ko")
 done("v4.0.0", "0")
 cached()
 usage = {"alerts": {"Blocked capture": {"count": 7, "priority": "urgent"},
-                    "Repeated review failures": {"count": 1, "priority": "attention"},
-                    "Unreviewed chats idle for a week": {"count": 47, "priority": "attention"}}}
+                    "Recurring scheduled run problems": {"count": 1, "priority": "attention"},
+                    "Unreviewed chats idle for four weeks": {"count": 47, "priority": "attention"}}}
 health_check.record(VAULT, "FAIL", {"근거 절": 8, "구형 3칸 관측 줄": 7}, usage=usage)
 payload = {"session_id": "chat", "harness": "claude", "cwd": str(root), "hook_event_name": "SessionStart"}
 with mock.patch('sys.stdin', io.StringIO(json.dumps(payload))), mock.patch.object(start, 'emit_raw') as emitted, \
