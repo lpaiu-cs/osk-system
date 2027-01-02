@@ -421,7 +421,7 @@ def _bundle_room(jobs: list, job: dict, limit: int, bundle: int, scope: str | No
 
 
 def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_state.MAX_REVIEW_ROUNDS, tried=None, capture_new: bool = True,
-            exclude=frozenset(), bundle: int = 0) -> dict:
+            exclude=frozenset(), bundle: int = 0, assign_dedicated=None) -> dict:
     """Bounded scheduler catch-up of known own vault states; never inject these in a normal session.
     포착(모델 비용이 없다)과 작업 선택을 나눈다. 대기 전체를 먼저 포착하고, 따라잡은 커서로
     다시 세운 순서에서 `limit`개를 고른다 — 작업이 차면 포착도 멈추던 때에는 뒤에 선 대화의 새
@@ -429,7 +429,8 @@ def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_sta
     못한 대화(원본 유실·포착 실패 등)와 `exclude`의 작업(하루 묶음에서 그날 진척 없던 것)은 건너뛰고
     다음 대화로 `limit`을 채운다. `bundle`을 주면 그 뒤에 같은 scope의 작은 꼬리 — 대기 전체가 남은
     턴에 드는 대화 — 를 더해 모두 `bundle` 턴까지 고른다: 묶음을 띄우는 고정비가 턴 수보다 크다(#306
-    D5). `capture_new=False`는 선택만 한다 — 하루 묶음은 하루 시작에 `capture_known`으로 한 번만
+    D5). `assign_dedicated`가 단독 검토 대상으로 표시한 대화 뒤로는 추가 작업을 준비하지 않는다.
+    `capture_new=False`는 선택만 한다 — 하루 묶음은 하루 시작에 `capture_known`으로 한 번만
     포착한다(#175)."""
     if not isinstance(limit, int) or not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
@@ -452,12 +453,17 @@ def catchup(vault: Vault, limit: int = 20, *, max_rounds: int = conversation_sta
                 continue
             job = prompt(vault, s["harness"], s["conversation_id"], include_organization=False,
                          max_rounds=max_rounds, offline=True)
-            if job["pending_refs"] and job["key"] not in exclude:
-                job["prompt"] = job.pop("text")
-                jobs.append(job)
-                scope, room = _bundle_room(jobs, job, limit, bundle, scope, room)
+            if not job["pending_refs"] or job["key"] in exclude:
+                continue
+            job["prompt"] = job.pop("text")
         except Exception as exc:      # 격리: 대화 하나의 실패를 적고 나머지 대화를 잇는다
             errors.append({"harness": s["harness"], "conversation_id": s["conversation_id"], "error": str(exc)})
+            continue
+        jobs.append(job)
+        # The first dedicated chat owns this batch or waits behind the preceding ones.
+        if assign_dedicated and assign_dedicated(job):
+            break
+        scope, room = _bundle_room(jobs, job, limit, bundle, scope, room)
     return {"ok": not errors and all(r["ok"] for r in captures), "jobs": jobs,
             "captures": captures, "remaining": max(0, len(states) - len(jobs) - closed_convs), "errors": errors,
             "awaiting_native": awaiting_native, **({"deduped_turns": deduped_turns} if deduped_turns else {})}

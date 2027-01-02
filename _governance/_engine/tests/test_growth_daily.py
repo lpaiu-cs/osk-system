@@ -405,6 +405,36 @@ class DailyTests(unittest.TestCase):
             assert who is None and skipped == {'codex': 'rest'} and limits['weekly'] == 100, (who, skipped)
         """)
 
+    def test_daily_distinguishes_codex_sign_in_from_an_unreadable_limit(self):
+        self.check_case("""
+            from osk import worker_preflight
+            command = worker_preflight.codex_standalone('codex', sys.executable, 'server.py',
+                                                       str(VAULT.root), 'gpt-6.2-sol', 'high')
+            missing = {'signal': False, 'exhausted': True}
+            def status(message, code=1):
+                return subprocess.CompletedProcess([], code, '', message)
+            with resolved, patch.object(worker_usage, 'codex_limits', return_value=missing), \\
+                    patch.object(worker_preflight, 'cli_query') as query, patch.object(growth, 'run') as run:
+                for reply in (status('Not logged in'), status('Logged in using an API key - private', 0)):
+                    query.return_value = reply
+                    day = growth_daily.daily(VAULT, [command])
+                    assert day['state'] == 'unavailable' and not day['ok'], day
+                    assert day['skipped'] == {'codex': 'subscription_required'}, day
+                    assert 'ChatGPT' in day['errors'][0]['error'] and 'private' not in str(day)
+                    assert query.call_args.args[1] == ['login', 'status']
+                    who, _, skipped = growth_daily._choose(VAULT, {'codex': command, 'claude': ['claude']}, {})
+                    assert who == 'claude' and skipped == day['skipped']
+                for reply in (status('Logged in using ChatGPT', 0), status('unknown'), OSError('offline')):
+                    query.side_effect = [reply]
+                    day = growth_daily.daily(VAULT, [command])
+                    assert day['ok'] and day['state'] == 'limited' and day['skipped'] == {'codex': 'no_signal'}, day
+                query.reset_mock()
+                day = growth_daily.daily(VAULT, [['codex', 'exec', '-']])
+                assert day['ok'] and day['skipped'] == {'codex': 'no_signal'}
+                query.assert_not_called()
+                run.assert_not_called()
+        """)
+
     def test_usage_counts_tokens_without_cache_reads_and_flags_misses(self):
         self.check_case("""
             claude, codex = ['/x/claude.exe', '-p'], ['/x/codex.exe', 'exec']
@@ -1222,12 +1252,39 @@ class DailyTests(unittest.TestCase):
             check = "import os; [j]=json.loads(worker_input.splitlines()[-1])['scope_jobs']; assert os.environ['OSK_PERSON_REVIEW']==j['key']; "
             check += "assert list(json.loads(os.environ['OSK_PERSON_REFS']))==j['pending_refs']"
             for left in (1, 0):
-                result = growth.run(VAULT, [sys.executable, '-c', packet_worker(check)], limit=1,
-                                    queues=('scope_jobs',), scope_bundle=9, capture=False)
+                with patch.object(integration, 'prompt', wraps=integration.prompt) as prepare:
+                    result = growth.run(VAULT, [sys.executable, '-c', packet_worker(check)], limit=1,
+                                        queues=('scope_jobs',), scope_bundle=9, capture=False)
+                # A dedicated worker cannot take another chat. Don't prepare or snapshot it.
+                assert prepare.call_count == 1, prepare.call_count
                 plan = [r for r in growth_ledger.ledger_records(VAULT) if r['kind'] == 'plan'][-1]
                 assert result['ok'] and result['selected'] == 1 and plan['scope_remaining'] == left, result
                 assert 'search_person' in (VAULT.root / result['output'] / 'prompt.txt').read_text('utf8')
                 assert growth_daily.backlog(VAULT)['conversations'] == left
+        """)
+
+    def test_profile_restart_allows_an_older_bundle_before_the_first_dedicated_chat(self):
+        self.check_case("""
+            import uuid
+            for day, sid in enumerate(('a','b','c','d'), 1):
+                at = f'2020-01-0{day}T00:00:00Z'
+                path = lines(VAULT.root / (sid + '.jsonl'), [
+                    dict(type='user', sessionId=sid, timestamp=at, uuid=str(uuid.uuid4()),
+                         message=dict(role='user', content='question')),
+                    dict(type='assistant', sessionId=sid, timestamp=at, uuid=str(uuid.uuid4()),
+                         message=dict(role='assistant', id=sid, content=[dict(type='text', text='answer')],
+                                      stop_reason='end_turn'))])
+                os.utime(path, (time.time() - 86400,) * 2)
+                conversation_capture.capture(VAULT, 'claude', sid, str(path), sid, space='00_Scope/W1')
+            with patch.object(growth.person_setup, 'review_start', return_value='2020-01-03T00:00:00Z'), \\
+                    patch.object(integration, 'prompt', wraps=integration.prompt) as prepare:
+                result = growth.run(VAULT, [sys.executable, '-c', packet_worker()], limit=1,
+                                    queues=('scope_jobs',), scope_bundle=9, capture=False)
+            plan = [r for r in growth_ledger.ledger_records(VAULT) if r['kind'] == 'plan'][-1]
+            assert result['ok'] and plan['scope_remaining'] == 2, result
+            assert [j['conversation_id'] for j in plan['scope_jobs']] == ['a','b']
+            # c needs its own worker. Don't inspect d after that boundary.
+            assert [call.args[2] for call in prepare.call_args_list] == ['a','b','c']
         """)
 
     def test_scope_batch_bundles_small_tails_of_its_scope(self):

@@ -479,19 +479,22 @@ def _progress(planned: dict, outcomes: dict, scope: dict, organization: dict, ev
 
 
 def _caught_up(vault: Vault, scope_job: dict | None, wanted: set, limit: int, scope_rounds: int, capture: bool,
-               exclude: set, scope_bundle: int, rows: list[dict] | None = None) -> dict:
+               exclude: set, scope_bundle: int, rows: list[dict] | None = None) -> tuple[dict, str | None]:
     """이번 실행이 볼 대화 검토 작업 — 대화에서 갈라진 실행은 제 대화 하나, 정기 실행은 밀린 대화들."""
     # A response-triggered fork owns one frozen conversation snapshot.
     # Daily runs retain their existing cross-conversation/Domain queue.
     if scope_job is not None:
-        catchup = {"ok": not bool(scope_job.get("capture_error")), "jobs": [scope_job], "remaining": 0}
-    elif "scope_jobs" in wanted:
-        catchup = integration.catchup(vault, limit=min(100, limit), max_rounds=scope_rounds,
-                                      tried=growth_plan.scope_tried(growth_ledger.or_read(vault, rows)), capture_new=capture,
-                                      exclude=exclude, bundle=scope_bundle)
-    else:
-        catchup = {"ok": True, "jobs": [], "remaining": 0}
-    return catchup
+        catchup = {"ok": not bool(scope_job.get("capture_error")), "jobs": [dict(scope_job)], "remaining": 0}
+        return catchup, person_setup.assign_refs(vault, catchup["jobs"])
+    if "scope_jobs" not in wanted:
+        return {"ok": True, "jobs": [], "remaining": 0}, None
+
+    since = person_setup.review_start(vault)
+    catchup = integration.catchup(vault, limit=min(100, limit), max_rounds=scope_rounds,
+                                  tried=growth_plan.scope_tried(growth_ledger.or_read(vault, rows)), capture_new=capture,
+                                  exclude=exclude, bundle=scope_bundle,
+                                  assign_dedicated=lambda job: person_setup.assign_job(vault, job, since))
+    return catchup, since
 
 
 def _fork_scope(vault: Vault, scope_job: dict, planned: dict, limit: int,
@@ -1170,11 +1173,11 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
                             "engine_rev": core.epoch.loaded(), "daily": daily, "timeout_seconds": timeout})
                     return _hub_batch(vault, [checked["executable"], *command[1:]], worker_env, cwd,
                                       timeout, manifest, offer)
-            catchup = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
+            # Selecting profile turns can read whole transcripts. Keep it outside the write lock.
+            catchup, since = _caught_up(vault, scope_job, wanted, limit, scope_rounds, capture, exclude, scope_bundle)
             if capture and scope_job is None and "scope_jobs" in wanted:
                 growth_ops.capture(vault, catchup)
-            scope_jobs = [dict(job) for job in (catchup["jobs"] if scope_bundle else catchup["jobs"][:limit])]
-            since = person_setup.assign_refs(vault, scope_jobs)     # outside the lock: this searches whole transcripts
+            scope_jobs = catchup["jobs"]
             with core.mutation_lock(vault):
                 if not recovering:
                     try:
@@ -1240,7 +1243,7 @@ def run(vault: Vault, command: list[str], limit: int = 3, timeout: int = 600, *,
             if (not person_key and _profile_work(planned)) or _profile_stopped(vault, planned):
                 return {"ok": True, "state": "skipped", "selected": 0}
             planned["manifest"] = manifest["rid"]
-            # Outside the lock, as `assign_refs` above: this reads the whole transcript.
+            # Outside the lock, as `_caught_up` above: this reads the whole transcript.
             eligible = (person_setup.source_bindings(vault, planned["scope_jobs"][0])
                         if person_key and planned["scope_jobs"] else None)
             directory = core.resolve_in_root(vault, Path(".osk/growth/runs") / manifest["rid"])
