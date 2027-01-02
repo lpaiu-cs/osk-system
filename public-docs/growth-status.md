@@ -13,7 +13,10 @@ $env:PYTHONPATH = '_governance/_engine'
 
 POSIX에서는 `PYTHONPATH=_governance/_engine .venv/bin/python -B -m osk.cli growth status`를 쓴다.
 `--since`를 생략하면 읽을 수 있는 전체 이력, `--until`을 생략하면 관측 시작 시각까지다.
-시각에는 시간대가 필요하며 시작은 포함하고 끝은 제외한다. 현재 대기량에는 이 기간 필터를 적용하지 않는다.
+시각에는 시간대가 필요하며 시작은 포함하고 끝은 제외한다. 현재 대기량과 이 기기의 `operations`에는 이 기간 필터를 적용하지 않는다.
+
+`operations`는 아직 풀리지 않은 문제를 증상과 작업별로 묶어 발생 횟수, 대상 수, 첫 관측과 최근 관측 시각을 보여 준다.
+같은 대상이 다시 성공하면 사라진다. 실행별 `error`에는 새 기록부터 단계와 원인을 합친 코드가 들어간다.
 
 ## 분모와 완료 경계
 

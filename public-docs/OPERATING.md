@@ -101,7 +101,7 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
   - Start read-only memory questions with `search(session=...)`. Call `read_node` before applying rules/formats or quoting body details rather than relying on the 1-line `summary`.
   - Call `overview(session=...)` once before the first write in a session (or when you need `clusters`, `hub_tree`, `open_cases`, or folded hook sections via `include`).
 - **Write:** `create_node` (requires prior `search` in the session), `update_node` (`old_text`/`new_text` anchor edit preferred; full `body` requires `expect_hash`), `rename_node`, `move_nodes`, `move_cluster`, `delete_node` (moves one node the user asked to delete to `.trash/osk/`, which Git ignores; move the file back to restore it)
-  - `drafter` is automatically trimmed and lowercased (e.g., `"GPT-5"` -> `"gpt-5"`); harness names like `"claude"` or `"codex"` are still rejected.
+  - Set `drafter` to the model that wrote the draft. If someone else decided the content, set `author` separately. Use `user` for the user, `agent` for an agent whose model is unknown, and `unknown` for an unidentified party. Both fields are trimmed and lowercased. Harness names like `claude` and `codex` are invalid.
   - `distill.sources` accepts either full `round_ref` paths or unambiguous short `cite_round` coordinates (e.g., `"3cb03a1b#1"`).
   - Write validation collects all contract, topology, observation-line, and distillation violations in a single response (`violations`) so callers can fix everything in one retry.
 - **Cite & session state:** `cite_round` (returns `round_ref`, `coordinate`, and a copy-ready `observation_line` for `# Observations` or `# 관측`), `scope_memory`, `record_candidate`.
@@ -116,6 +116,7 @@ Run `python -m osk.cli --help` to see all layers and subcommands.
 | `create_node` rejected with `violations` | One or more contract/distillation rules failed (all violations are returned together) | Fix every listed violation in one retry; copy `observation_line` from `cite_round` for `# Observations` entries |
 | `search-index` or semantic search falls back to lexical | Ollama is offline, `bge-m3` is missing, or the model digest changed | Start Ollama, ensure `bge-m3` is pulled, and re-run `python -m osk.cli search-index` |
 | Corrupt local cache in `.osk/` | Power loss or interrupted write in `.osk/*.sqlite3` | Lexical cache auto-rebuilds on next `search`; for vectors re-run `osk.cli search-index` (or delete `.osk/search-*.sqlite3`) |
+| `update_node` reports missing fields | An existing note lost metadata or a file has yet to be registered | For a missing summary alone, supply `summary`. Otherwise preview [single-note recovery or registration](OPERATE-AGENT.md) with `osk doctor --repair frontmatter --plan` and UTF-8 JSON such as `{"name":"Hand note"}` on stdin. |
 | `validate` reports broken files or duplicate IDs | Manual edit created invalid YAML frontmatter or copied a node file | Fix the file's frontmatter or remove the duplicate copy after comparing contents; never edit ledgers under `_ledger/` |
 | Windows hook fails on paths with spaces or `& % $` | Shell quoting differences across Git Bash, PowerShell, and `cmd.exe` (especially Antigravity) | Move the vault to a plain path such as `C:/osk/my-vault` and re-run `setup.py --apply` |
 

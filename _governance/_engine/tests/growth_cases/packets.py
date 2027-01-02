@@ -67,7 +67,9 @@ class PacketCases:
             assert not retry['ok']
             next_plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='plan'][-1]
             assert [j['conversation_id'] for j in next_plan['scope_jobs']] == ['second'], next_plan
-            visible = growth._reading_plan(next_plan)['scope_jobs'][0]
+            prompt = VAULT.root / '.osk/growth/runs' / next_plan['rid'] / 'prompt.txt'
+            visible = json.loads(prompt.read_text(encoding='utf-8').splitlines()[-1])['scope_jobs'][0]
+            assert 'pending_refs' not in next_plan['scope_jobs'][0]
             assert visible['raw_review'] == {'state':'verified','rounds':1,'error':None}
             assert visible['capture_recovery']['state'] == 'ready'
             after = conversation_state.load_state(VAULT, conversation_state.state_path(VAULT, 'claude','first'),'claude','first')

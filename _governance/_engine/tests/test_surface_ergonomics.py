@@ -972,9 +972,36 @@ def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
         "title": "McpDispatchDrafter", "summary": "디스패치 정규화", "body": "본문",
         "drafter": "  GPT-5.6-Sol  ", "space": "00_Scope/W1",
     }))
-    check("실제 MCP dispatch에서 대문자·공백 drafter 통과 및 소문자 저장",
+    check("실제 MCP dispatch에서 정규화한 모델명을 두 필드에 저장",
           r_disp_ok.get("ok") is True
-          and contract.parse(ROOT / r_disp_ok["path"]).meta["drafter"] == "gpt-5.6-sol", r_disp_ok)
+          and all(contract.parse(ROOT / r_disp_ok["path"]).meta[k] == "gpt-5.6-sol"
+                  for k in ("author", "drafter")), r_disp_ok)
+
+    for i, author in enumerate(("user", "  Opus-5.6  ", "unknown", "agent")):
+        created = asyncio.run(_call("create_node", {
+            "title": f"AuthorChoice{i}", "summary": "저작자", "body": "본문",
+            "author": author, "drafter": "fable-5", "space": "00_Scope/W1",
+        }))
+        meta = contract.parse(ROOT / created["path"]).meta if created.get("ok") else {}
+        check(f"MCP 저작자와 기초자 구분: {author}",
+              (meta.get("author"), meta.get("drafter")) == (author.strip().lower(), "fable-5"), created)
+    for drafter, expected in (("user", "unknown"), ("unknown", "unknown"), ("agent", "agent")):
+        created = asyncio.run(_call("create_node", {
+            "title": f"Credit-{drafter}", "summary": "저작 정보", "body": "본문",
+            "drafter": drafter, "space": "00_Scope/W1",
+        }))
+        meta = contract.parse(ROOT / created["path"]).meta
+        check(f"모델명 없는 기초자 표기: {drafter}",
+              (meta["author"], meta["drafter"]) == (expected, drafter), meta)
+    revised = asyncio.run(_call("update_node", {"name": "AuthorChoice1", "summary": "바뀐 요약"}))
+    saved = contract.parse(ROOT / "00_Scope/W1/AuthorChoice1.md").meta
+    check("갱신 시 별개 모델명 두 개를 보존", revised.get("ok") is True
+          and (saved["author"], saved["drafter"]) == ("opus-5.6", "fable-5"), revised)
+    rejected = asyncio.run(_call("create_node", {
+        "title": "BadAuthor", "summary": "저작자", "body": "본문",
+        "author": "Codex", "drafter": "fable-5", "space": "00_Scope/W1",
+    }))
+    check("MCP는 저작자 자리에 하네스명도 거절", rejected.get("ok") is False, rejected)
 
     r_disp_blank = asyncio.run(_call("create_node", {
         "title": "McpDispatchBlank", "summary": "빈 drafter", "body": "본문",
@@ -988,7 +1015,8 @@ def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
         "drafter": "Codex", "space": "00_Scope/W1",
     }))
     check("실제 MCP dispatch에서 대문자 하네스명(Codex) 거부",
-          r_disp_har.get("ok") is False and any("harness name" in v for v in r_disp_har.get("violations", [])), r_disp_har)
+          r_disp_har.get("ok") is False and len(r_disp_har.get("violations", [])) == 1
+          and "harness name" in r_disp_har["violations"][0], r_disp_har)
 
     non_str_rejected = False
     try:
@@ -1128,9 +1156,9 @@ def test_p1_mcp_dispatch_edge_validations_and_stability() -> None:
               and raw_hash != norm_hash
               and r_leg_replay["distillation"]["status"] == "complete",
               (passed_raw_drafter, r_leg_replay, raw_hash, norm_hash))
-        check("_clean_drafter(_raw_drafter=True/False) 분기 확인",
-              write._clean_drafter("  GPT-5 ", True) == "  GPT-5 "
-              and write._clean_drafter("  GPT-5 ", False) == "gpt-5")
+        raw = write._build_create_meta(VAULT, "원래 표기", "  GPT-5 ", None, None,
+                                       author="agent", _raw_drafter=True)
+        check("예약된 구버전 저작 정보 재현", (raw["author"], raw["drafter"]) == ("agent", "  GPT-5 "))
 
     # #491 Step 2b: Real FastMCP dispatch of update_node(distill={key, sources, covered_by})
     cov_quote = "실제 FastMCP update_node 경유 covered_by 0바이트 재확인 문장입니다."

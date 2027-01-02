@@ -62,7 +62,9 @@ class RecoveryCases:
             assert run['ok'] and run['state'] == result, run
             assert plan['work_context'] == plan['invocation'] == 'recovery', plan
             assert [k for k in growth_ledger.QUEUES if plan[k]] == ['scope_jobs'], plan
-            job, = plan['scope_jobs']
+            prompt = VAULT.root / '.osk/growth/runs' / plan['rid'] / 'prompt.txt'
+            job = json.loads(prompt.read_text(encoding='utf-8').splitlines()[-1])['scope_jobs'][0]
+            assert 'pending_refs' not in plan['scope_jobs'][0]
             assert job['conversation_id'] == 'failed' and len(job['pending_refs']) == 9, job
             assert job['remaining_rounds'] == 3, job
             assert len(cursors.pending_refs(cursor('failed'))) == 3

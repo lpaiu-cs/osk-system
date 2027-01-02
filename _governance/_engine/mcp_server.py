@@ -804,11 +804,10 @@ def _with_read_revisions(distill: dict) -> dict:
 def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
                 session: str | None = None, space: str | None = None,
                 edges: Edges | None = None, settle: str | None = None,
-                distill: dict | None = None) -> dict:
-    """Run search first. Unique title=filename=name, summary ≤80 chars, body=full text, drafter=model.
-    space=cluster path (default primary scope). session=hook project key. derived-from=node titles.
-    conflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.
-    Retry unchanged until distillation.status=complete."""
+                distill: dict | None = None, author: str | None = None) -> dict:
+    """Run search first. Unique title=name, summary ≤80 chars, full body. drafter=model|user|agent (no model)|unknown.
+    author=decider (default drafter). space=cluster path. session=hook key.
+    derived-from=titles. conflicts=case ID. settle=evict rid. distill={key,sources,hub?}. Retry unchanged until complete."""
     folder = resolve_in_root(_vault(), space) if _growth_worker and space else None
     in_person = folder and folder.is_relative_to(_vault().root / _vault().person)
     if _profile_only and not in_person:
@@ -826,9 +825,9 @@ def create_node(title: Title, summary: Summary, body: str, drafter: Drafter,
     if distill is not None:
         return _guard(distillation.create_node, _vault(), distill, title=title,
                       summary=summary, body=body, drafter=drafter,
-                      session=session, space=space, edges=edges, settle=settle)
+                      session=session, space=space, edges=edges, settle=settle, author=author)
     return _guard(write.create_node, _vault(), title, summary, body, drafter,
-                  session, space, edges, settle)
+                  session, space, edges, settle, author=author)
 
 
 @mcp.tool()

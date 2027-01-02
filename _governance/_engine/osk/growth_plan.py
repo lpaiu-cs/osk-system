@@ -30,8 +30,7 @@ MAX_LIMIT = 20
 
 def node_index(vault: Vault) -> graph.Index:
     idx = graph.Index(vault)
-    if idx.scan_errors or idx.broken or idx.dup_ids or idx.dup_stems:
-        raise ValueError("growth needs a complete, unambiguous node inventory")
+    idx.require_review_inventory("growth")
     return idx
 
 

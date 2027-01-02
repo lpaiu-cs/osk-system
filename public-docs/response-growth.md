@@ -63,8 +63,9 @@ the first-party one in any config layer (system, user, or project `.codex/` from
 project root down to cwd), a source model outside the `chatgpt-web/` bridge route, and a
 native permission policy the fork can preserve or narrow once a final answer recorded it.
 The fork pins `openai_base_url` to `https://chatgpt.com/backend-api/codex` and drops
-`OPENAI_BASE_URL`, so a top-level local bridge or proxy is bypassed; each run folder keeps
-its `argv.json`. Granular approval policies use TOML inline tables, not JSON objects. An
+`OPENAI_BASE_URL`, so a top-level local bridge or proxy is bypassed; the run folder holds
+`argv.json` until cleanup. A daily run removes known artifacts 24 hours after completion, or 30 days
+after a failed run, and preserves [evidence still in use](growth-ledger-design.md#원문과-파일-보존). Granular approval policies use TOML inline tables, not JSON objects. An
 unknown approval policy, an external sandbox or an unknown sandbox field refuses the fork at
 routing and again before inference (see below). A Claude fork runs
 with the source conversation's permission mode (`permissionMode` in force at its last

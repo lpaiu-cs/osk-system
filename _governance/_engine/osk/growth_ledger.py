@@ -10,6 +10,15 @@ from .errors import LedgerDamage
 from .vault import Vault
 
 
+def append(vault, record):
+    try:
+        return core.ledger_append(ledger_path(vault), record)
+    except OSError as exc:
+        # Keep the original OS exception for the caller, including PermissionError.
+        exc.growth_code = "save.ledger_write_failed"
+        raise
+
+
 def ledger_path(vault: Vault) -> Path:
     """성장 기록부."""
     return vault.ledger / "growth.jsonl"
@@ -150,6 +159,40 @@ def run_failed(result: dict) -> bool:
     final = result.get("final_reviews") or {}
     return (result.get("returncode") != 0 or bool(result.get("error"))
             or final.get("state") in {"rejected", "not_applied"} or bool(final.get("faults")))
+
+
+def compact_run(result: dict, cause: str | None = None) -> dict:
+    """Keep the live response intact. Collapse faults only after judging the full batch."""
+    row = {k: result[k] for k in (
+        "kind", "manifest", "review_role", "ok", "state", "provider", "usage", "metrics", "progress",
+        "selected", "returncode", "domain_outcomes", "recheck_head", "containment", "seven_day",
+        "organization_effort", "abandoned") if k in result}
+    if run_failed(result):
+        final = result.get("final_reviews") or {}
+        if final.get("faults"):
+            cause = "save.state_write_failed"
+        elif not cause and final.get("state") == "rejected":
+            cause = "parse.unreadable" if final.get("unreadable") else "parse.invalid_packet"
+        row["error"] = cause or ("worker.abnormal_exit" if result.get("returncode") else "worker.unknown")
+    if any(step and step.get("cleanup_error") for step in (result, result.get("retry"), result.get("followup"))):
+        row["cleanup_error"] = True
+    if final := result.get("final_reviews"):
+        row["final_reviews"] = {"state": final["state"]}
+    for queue in ("scope", "organization", "eviction", "recheck", "recheck_claim"):
+        field = queue + "_outcomes"
+        if not result.get(field):
+            continue
+        outcomes = row[field] = {}
+        for key, value in result[field].items():
+            item = outcomes[key] = {k: value[k] for k in ("status", "outcome") if k in value}
+            if queue == "recheck" and value.get("reason") in (
+                    "node gone", "basis removed", "basis dangling", "escalated to the user"):
+                item["reason"] = value["reason"]
+            if queue == "eviction":
+                for name in ("review", "settlement"):
+                    if entry := value.get(name):
+                        item[name] = {"outcome": entry["outcome"]}
+    return row
 
 
 def loop_runs(rows: list[dict]) -> dict[tuple, list[tuple]]:

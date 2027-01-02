@@ -755,7 +755,7 @@ Codex fork는 `-c openai_base_url`로 공식 백엔드(`https://chatgpt.com/back
 실행하지 않는다. 사용자 `config.toml`뿐 아니라 `%ProgramData%\OpenAI\Codex\config.toml`과
 프로젝트 루트(기본 `.git`)부터 작업 폴더까지의 `.codex/config.toml`도 층마다 따로 검사한다.
 Claude fork는 원대화의 권한 모드를 그대로 쓰며, 입력 뒤 모드를 바꿔 Stop의 모드가 전사와
-다르면 실행하지 않는다. 실행 argv는 run 폴더의 `argv.json`에 남는다.
+다르면 실행하지 않는다. 실행 인수는 정리 전까지 run 폴더의 `argv.json`에서 확인할 수 있다.
 Codex 앱의 전사는 앱용 도구 정의도 보존한다. 쓰기 가능 경로·네트워크·임시 폴더
 제외 플래그와 구조화된 승인 정책을 명시적으로 전달하며, 표현할 수 없는 제한은
 실행하지 않는다. Codex 작업 폴더가 Git 작업 트리도, `config.toml`의 `trusted` 프로젝트(Codex가
@@ -827,7 +827,7 @@ Mechanism §6-2 10항). `create_node`는 새 노드를 같은 쓰기 안에서 �
 fallback 사유를, 실행 결과의 `cache`에서 자식 사용량을
 확인한다. 다음 시작/입력 훅에 실패 진단을 한 번 싣는다 — 같은 진단은 다시 싣지 않고(새 세션의
 시작은 다시 싣는다) `integration status`에 남는다. 로그는 기기 로컬 상태와
-`.osk/growth/runs/`에 남는다.
+`.osk/growth/runs/`에 남는다. 실행 폴더에는 아래의 [보존 기준](growth-ledger-design.md#원문과-파일-보존)을 적용한다.
 
 캐시는 조건부다. CLI끼리의 적중은 앱에서 출발한 fork의 적중을 증명하지 않는다.
 실제 앱의 최종 답변 직후 Sol→Sol로 시험하면 앱용 도구 정의를 맞춘 첫 fork는
@@ -1269,6 +1269,22 @@ python _governance/_engine/scripts/setup.py doctor --harness codex --verify
     `events.jsonl`의 기존 행은 유지한다. 장부 이름이 노드에 나오거나, 동명 파일이나 충돌 표시가 있거나,
     결과가 불완전하거나, Git이 새 이름을 무시하면 보류한다. `doctor --vault`에서 경로와 사유를 확인한다.
     여러 기기에서는 한 곳에서만 이행한 뒤 동기화한다. 이후 이행·수리 장부도 모두 `.txt`로 쓴다.
+- **노드의 필수 항목 복구와 신규 등록.** 요약만 빠졌으면 본문을 읽고 `update_node(summary=…)`를 쓴다.
+  그 밖에는 `doctor --help`에 `frontmatter`가 있는지 확인한 뒤 한 편씩 처리한다.
+  `osk doctor --repair frontmatter --plan`의 표준 입력에 UTF-8 JSON `{"name":"Hand note"}`를 보낸다.
+  파일 경로, 원본 해시(`expect_hash`), 분류와 근거, 채울 값(`fill`), 추가로 필요한 항목(`required`)과
+  보호영역을 확인한다. 미리보기에서는 ID를 발급하지 않는다.
+  - 복구(`recovery`)는 원래 ID를 유지한다. 이전 판본이나 승인본에서 확인한 ID가 표시되면 그대로 복원한다.
+    다른 자료에서 같은 글의 ID를 확인했다면 `id`에 그 값을 보낸다. 생성 시각은 원래 값을 확인해 쓴다.
+  - `previous_ids`가 나오면 같은 경로에 본문이 다른 글이 그 ID로 있었다는 뜻이다. 이전 판본과 비교해 고쳐 쓴
+    같은 글이면 그 값을 `id`로 보낸다. 기록된 생성 시각과 저작 정보는 엔진이 채운다. 새 ID를 발급하면 원래
+    글을 기다리는 검토가 끝나지 않는다.
+  - 신규 등록 후보(`registration`)는 이전 동일성을 확인하지 못한 글이다. 등록하려면 본문을 읽고
+    `osk doctor --repair frontmatter`에 예를 들어
+    `{"name":"Hand note","expect_hash":"sha256:…","id":"new","summary":"보관한 기록의 저작자 표기 방법"}`을
+    보낸다. 해시는 미리보기 값으로 교체한다. 원문의 결정자와 기초자 중 미상인 항목만 `unknown`이 된다.
+  - 적용 후 `osk doctor --vault`로 재진단한다. 보호영역은 사용자 승인이 필요하다.
+    [필드별 처리와 이전 판본 확인 범위](frontmatter-repair-design.md)를 참고한다.
 - **관측 절 수리.** `doctor --vault`의 `Observation section repair`에서 자동으로 고칠 항목과
   그 뒤에도 남는 위반의 수를 본다. 미리 보기를 지원하는 판에서는 `doctor --repair --plan`으로
   수리할 노드와 보류 사유(`nodes`), 줄별 전후(`details`), 해제 대상(`containment`)을 확인한다.
@@ -1770,9 +1786,14 @@ Windows에서 앱과 함께 갱신하려면 위의 실제 앱 실행 경로를 �
 후보가 없으면 모델을 띄우지 않는다. 실패·보류는 완료로 접지 않으며 후속 실행에서
 다시 검토할 수 있다. 입력 집합을 읽었다는 사실과 모든 입력을 같은 결론의 근거로
 인용하는 것은 다르다. 의미 판정·적용 범위·반례는 에이전트가 설명해야 한다.
-작업 증거는 `.osk/growth/runs/`와 Workbench `_ledger/growth.jsonl`에 남는다.
+실행 계획과 결과는 Workbench `_ledger/growth.jsonl`에 남는다. 정기 실행은 종료 후 24시간이 지난
+`.osk/growth/runs/`의 알려진 입력·출력 파일을 정리한다. 실패한 실행은 원인을 찾을 수 있게 30일 동안 남긴다.
+미종결 실행, 미해결 격리 위반의 증거, 지연 제출할 피드백의 입력, 이전 판의 사용률 계산에 필요한 출력은 보존한다.
+아직 풀리지 않은 운영 문제는 이 기기의 `.osk/growth/operations.json`에 있고 `growth status`의 `operations`에서 본다.
+로그인이 필요하거나 같은 문제가 되풀이되면 세션 시작의 점검 안내에도 나온다.
 명령에 `--model`(`-m`)이 있으면 실행 계획에 그 이름을 적고, 작업자가 새로 만드는 노드의
-`drafter`로 쓰게 지시한다. Codex 작업자는 자기 정확한 모델명을 알지 못한다. Claude API 이름
+`drafter`로 쓰게 지시한다. 같은 모델이 내용도 결정하면 그 이름이 `author`에도 들어간다.
+내용을 결정한 주체가 다르면 `author`를 따로 지정한다. Codex 작업자는 자기 정확한 모델명을 알지 못한다. Claude API 이름
 (`claude-…`)은 vault 표기(`opus-5.5`)와 달라 넣지 않는다.
 검토하는 턴은 현행 노드보다 오래됐을 수 있다. 작업자는 옛 사실을 날짜를 붙인 이력으로만 더하고,
 현행 주장을 옛 내용으로 바꾸거나 약화·재배열하지 않는다. 이미 노드에 있는 주장을 받치기만 하는 턴은

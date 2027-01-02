@@ -84,6 +84,8 @@ def _nodes(s: _Suite) -> None:
             continue
         for e in contract.validate(n):
             errs.append(f"{stem}: {e}")
+        if not n.id:
+            continue
         if n.id in ids:
             other, q = ids[n.id]
             link = (" — both paths point to the same file. Remove the link so only one path remains"

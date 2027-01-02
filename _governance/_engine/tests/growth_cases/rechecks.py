@@ -486,6 +486,80 @@ class RecheckCases:
             assert jobs() == [('A', 'B', ['A', 'B'])] and rechecks.startup_counts(VAULT).direct == 1, jobs()
         """)
 
+    @on_every_system
+    def test_a_correction_cannot_know_a_judgement_on_another_device(self):
+        self.check_case(GATE + """
+            mk('A'); mk('C', 'A'); cite('A', 'C')
+            commit(); fix('A')
+            ledger = rechecks.ledger_path(VAULT)
+            base = ledger.read_bytes()
+            assert judge('unchanged')
+            remote = ledger.read_bytes()[len(base):]
+            ledger.write_bytes(base)
+            # This copy of C was edited outside the engine, so the pair goes straight to recheck.
+            path = graph.Index(VAULT).locate('C')[0]
+            path.write_bytes(path.read_bytes().replace(b'its bases', b'A'))
+            assert jobs() == [('C', 'A', [])], jobs()
+            fix('C', 'A')
+            local = ledger.read_bytes()[len(base):]
+            for rows in (remote + local, local + remote):
+                ledger.write_bytes(base + rows)
+                assert judge('changed')
+                assert jobs() == [('A', 'C', ['A', 'C'])] and not jobs('W1'), (jobs(), jobs('W1'))
+        """)
+
+    @on_every_system
+    def test_a_late_dispute_does_not_turn_an_unrelated_edit_into_a_correction(self):
+        self.check_case(GATE + """
+            mk('A'); mk('C', 'A'); cite('A', 'C')
+            commit(); fix('A')
+            ledger = rechecks.ledger_path(VAULT)
+            base = ledger.read_bytes()
+            assert judge('changed')
+            remote = ledger.read_bytes()[len(base):]
+            ledger.write_bytes(base)
+            assert judge('unchanged')                # the editor knows only this verdict
+            path = graph.Index(VAULT).locate('C')[0]
+            path.write_bytes(path.read_bytes().replace(b'its bases', b'A'))
+            fix('C', 'A')                            # only C needed checking here
+            ledger.write_bytes(ledger.read_bytes() + remote)
+            assert judge('changed')
+            assert jobs() == [('A', 'C', [])], jobs()
+        """)
+
+    @on_every_system
+    def test_a_cumulative_change_returns_to_the_pair_that_saw_it(self):
+        self.check_case(GATE + """
+            mk('A'); mk('C', 'A'); cite('A', 'C')
+            commit(); fix('A'); judge('unchanged')  # C still relies on A0
+            mk('E', 'A'); commit()                  # E relies on A1
+            fix('C'); judge('changed'); fix('A', 'C')
+            waiting = {c['citing_nodes'][0]: c for c in rechecks.claim_candidates(VAULT)[0]}
+            judge('changed', [waiting['C']])         # A0 -> A2
+            judge('unchanged', [waiting['E']])       # A1 -> A2
+            assert jobs() == [('C', 'A', ['A', 'C'])] and not jobs('W1'), (jobs(), jobs('W1'))
+        """)
+
+    @on_every_system
+    def test_reverting_the_evidence_reopens_checks_but_not_the_old_loop(self):
+        self.check_case(GATE + """
+            mk('A'); mk('C', 'A'); cite('A', 'C')
+            commit(); fix('C'); judge('changed'); fix('A', 'C')
+            mk('E', 'A'); commit()
+            settled, = judge('unchanged')           # A0 -> A1 ended the loop at C
+            path = graph.Index(VAULT).locate('A')[0]
+            original = contract.parse(path).body
+            fix('A'); mk('F', 'A'); commit()
+            judge('changed')                       # A0 and A1 -> A2
+            assert write.update_node(VAULT, 'A', body=original, expect_hash=core.sha256_file(path))['ok']
+            back, = judge('changed')                # only F relied on A2
+            assert back['citing_nodes'] == ['F'], back
+            # A changed on the way back. Both checks reopen, but the correction at A1 is still in the past.
+            assert rechecks.claim_status(VAULT, settled)['result'] == 'changed'
+            assert jobs() == [('C', 'A', []), ('F', 'A', [])], jobs()
+            assert jobs('W1') == jobs(), jobs('W1')
+        """)
+
     def test_only_a_change_of_the_evidence_can_bring_a_loop_back(self):
         # A run settled the loop. Then A changed in another editor, and later cited B there without a record.
         self.check_case(CHAIN + """

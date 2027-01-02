@@ -113,7 +113,7 @@ OSK created this file in an example vault at `00_Scope/Order server/Sales report
 id: "261213-0q67-cktg13kn"
 created: "2026-12-13 09:25 (KST)"
 updated: "2026-12-13 09:25 (KST)"
-author: "agent"
+author: "fable-5"
 drafter: "fable-5"
 summary: "Run the sales report at 4 a.m., after the backup finishes."
 derived-from: "[[Order data backup window]]"

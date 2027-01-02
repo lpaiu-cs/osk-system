@@ -5,12 +5,13 @@ Mechanism §2(id·시각 형식·drafter 단수·모델명·필드 순서).
 """
 from __future__ import annotations
 import functools
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .core import AUTHORS, DRAFTER_RE, ID_RE, TS_FMT, TS_RE
+from .core import DRAFTER_RE, ID_RE, TS_FMT, TS_RE
 
 def edge_targets(value) -> list[str]:
     """PE 스칼라·목록을 **대상명 목록**으로 읽는다(시행령 §1 3항 · Mechanism
@@ -204,6 +205,21 @@ PREDICATES = ["derived-from", "conflicts"]  # 헌법 8조 5항 (2술어 체제)
 ORDER = REQUIRED  # Mechanism §2 5항 — PE는 그 뒤 상호 순서 무관
 
 
+def missing_fields(meta: dict) -> list[str]:
+    """A nonblank invalid value needs correction, never an inferred replacement."""
+    return [key for key in REQUIRED if meta.get(key) is None
+            or isinstance(meta[key], str) and not meta[key].strip()]
+
+
+REPAIR_PLAN = "osk doctor --repair frontmatter --plan"
+
+
+def missing_message(fields: list[str], name: str) -> str:
+    action = ("Use update_node(summary=...) to supply the missing summary." if fields == ["summary"]
+              else f"Preview with {REPAIR_PLAN} and JSON on stdin: {json.dumps({'name': name}, ensure_ascii=False)}")
+    return f"Missing required fields: {', '.join(fields)}. {action}"
+
+
 @dataclass
 class Node:
     path: Path
@@ -213,7 +229,8 @@ class Node:
 
     @property
     def id(self) -> str:
-        return str(self.meta.get("id", ""))
+        value = self.meta.get("id")
+        return str(value) if value is not None and str(value).strip() else ""
 
     def edges(self, predicate: str) -> list[str]:
         """PE 대상 목록. 두 표기를 함께 읽는다(시행령 §1 3항 · Mechanism §8 2항):
@@ -353,6 +370,13 @@ def _flow_depth(text: str) -> int:
     return mx
 
 
+class MissingFrontmatter(ValueError):
+    """Valid text without a header can be inventoried before it has an ID."""
+    def __init__(self, note: Node):
+        super().__init__(f"Missing frontmatter: {note.path}")
+        self.note = note
+
+
 def parse(path: Path | str) -> Node:
     """노드 파일을 판독한다. 올리는 것은 둘뿐이다 — 읽지 못하면 `OSError`, 읽었는데 노드로 해석되지 않으면
     `ValueError`. 노드 파일은 사람이 고치고 동기화로 들어오는 바깥의 입력이다: 무엇이 들었든 이 둘로만 말해야
@@ -362,7 +386,7 @@ def parse(path: Path | str) -> Node:
 
 
 # `parse_bytes`와 같은 경계를 바이트로 — 첫 행 `---` 뒤에 처음 오는 `---` 행이 닫는다.
-_FM_SPAN = re.compile(rb"---(?:\r\n|\r|\n).*?(?:\r\n|\r|\n)---(?:\r\n|\r|\n)", re.S)
+_FM_SPAN = re.compile(rb"---(?=[\r\n]).*?(?:\r\n|\r|\n)---(?:\r\n|\r|\n)", re.S)
 
 
 def body_offset(data: bytes) -> int:
@@ -372,7 +396,7 @@ def body_offset(data: bytes) -> int:
     return m.end() if m else 0
 
 
-def parse_bytes(path: Path | str, data: bytes) -> Node:
+def parse_bytes(path: Path | str, data: bytes, *, allow_plain: bool = False) -> Node:
     """**주어진 바이트**에서 판독한다.
 
     경로가 아니라 바이트를 받는 갈래가 따로 있어야 하는 이유: 호출자가 판독한
@@ -388,8 +412,13 @@ def parse_bytes(path: Path | str, data: bytes) -> Node:
     p = Path(path)
     t = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     if not t.startswith("---\n"):
-        raise ValueError(f"Missing frontmatter: {p}")
-    end = t.find("\n---\n", 4)
+        if t == "---":
+            raise ValueError(f"Unterminated frontmatter: {p}")
+        note = Node(p, {}, t)
+        if allow_plain:
+            return note
+        raise MissingFrontmatter(note)
+    end = t.find("\n---\n", 3)
     if end < 0:
         raise ValueError(f"Unterminated frontmatter: {p}")
     fm_text = t[4:end]
@@ -409,7 +438,9 @@ def parse_bytes(path: Path | str, data: bytes) -> Node:
     strict, pure = _loaders()
     loader = pure if "\t" in fm_text else strict
     try:
-        meta = yaml.load(fm_text, Loader=loader) or {}
+        meta = yaml.load(fm_text, Loader=loader)
+        if meta is None and not any(ln.strip() and not ln.lstrip().startswith("#") for ln in fm_text.splitlines()):
+            meta = {}
     except Exception as e:      # 격리: 로더가 무엇을 내든 해석되지 않는 노드다 — 받는 쪽은 ValueError만 받는다
         raise ValueError(f"Failed to parse frontmatter: {p} — {e}") from e
     if not isinstance(meta, dict):
@@ -427,34 +458,31 @@ def _real_ts(s: str) -> bool:
         return False
 
 
-def validate(node: Node) -> list[str]:
-    """계약 위반 목록. 빈 목록 = 통과."""
+_HARNESS_NAMES = ("claude", "codex", "claude-code", "gemini-cli")
+
+
+def valid_credit(value) -> bool:
+    return (isinstance(value, str) and value not in _HARNESS_NAMES
+            and re.fullmatch(DRAFTER_RE, value) is not None)
+
+
+def field_errors(m: dict) -> list[str]:
+    """Check supplied values independently of completeness and physical field order."""
     errs = []
-    m = node.meta
-    for k in REQUIRED:
-        if k not in m:
-            errs.append(f"Missing required field: {k}")
-    if errs:
-        return errs
-    if node.fm_keys[:6] != ORDER:
-        errs.append(f"Fields are out of order: {node.fm_keys[:6]}")
-    for k in node.fm_keys[6:]:
-        if k not in PREDICATES:
-            errs.append(f"Field not defined in the contract: {k}")
-    if not re.match(ID_RE, str(m["id"])):
+    if "id" in m and not re.fullmatch(ID_RE, str(m["id"])):
         errs.append(f"Invalid id format: {m['id']}")
     for k in ("created", "updated"):
         # 식은 자릿수만 본다 — `2026-02-30`·`99:99`도 통과한다. 실재하는
         # 시각인지는 달력으로 판정한다.
-        if not re.match(TS_RE, str(m[k])) or not _real_ts(str(m[k])):
+        if k in m and (not re.fullmatch(TS_RE, str(m[k])) or not _real_ts(str(m[k]))):
             errs.append(f"Invalid timestamp format in {k}: {m[k]}")
-    ca = str(m["created"])
-    if str(m["id"])[:6] != ca[2:4] + ca[5:7] + ca[8:10]:
+    ca = str(m.get("created", ""))
+    if "id" in m and ca and str(m["id"])[:6] != ca[2:4] + ca[5:7] + ca[8:10]:
         errs.append(f"Date mismatch between id and created: {m['id']} vs {ca[:10]}")
     s = m.get("summary")
-    if s is None or not str(s).strip():
+    if "summary" in m and (s is None or not str(s).strip()):
         errs.append("summary is missing or blank — summarize the content in one line")
-    else:
+    elif "summary" in m:
         s = str(s)
         if len(s) > 80:
             errs.append(f"summary is {len(s)} characters long (limit 80)")
@@ -462,19 +490,37 @@ def validate(node: Node) -> list[str]:
             errs.append("summary must not contain a Link or Predicate Edge")
         if "\n" in s:
             errs.append("summary must be a single physical line")
-    if m["author"] not in AUTHORS:
-        errs.append(f"author must be user or agent: {m['author']!r} (Mechanism §2(4))")
+    if "author" in m and not valid_credit(m["author"]):
+        errs.append(f"author must be user, agent, unknown, or a model name: {m['author']!r} (Mechanism §2(4))")
+    if "drafter" not in m:
+        return errs
     dr = m["drafter"]
     if isinstance(dr, list):
         errs.append("drafter must identify exactly one lead drafter")
     elif isinstance(dr, str) and ":" in dr:
         errs.append(f"drafter must be a model name without a prefix: {dr} (Mechanism §2(4))")
-    elif dr in ("claude", "codex", "claude-code", "gemini-cli"):
+    elif dr in _HARNESS_NAMES:
         errs.append(f"drafter must be a model name, not a harness name: {dr}")
-    elif not isinstance(dr, str) or not re.fullmatch(DRAFTER_RE, dr):
-        errs.append(f"Invalid drafter format: {dr!r} — use user, agent, or a model name of up to 40 "
+    elif not valid_credit(dr):
+        errs.append(f"Invalid drafter format: {dr!r} — use user, agent, unknown, or a model name of up to 40 "
                     "characters. A model name must start with a lowercase letter and contain only lowercase "
                     "letters, digits, `.`, and `-` (Mechanism §2(4))")
+    return errs
+
+
+def validate(node: Node) -> list[str]:
+    """계약 위반 목록. 빈 목록 = 통과."""
+    errs = []
+    m = node.meta
+    if missing := missing_fields(m):
+        errs.extend(f"Missing required field: {key}" for key in missing)
+        return errs + field_errors({k: v for k, v in m.items() if k not in missing})
+    if node.fm_keys[:6] != ORDER:
+        errs.append(f"Fields are out of order: {node.fm_keys[:6]}")
+    for k in node.fm_keys[6:]:
+        if k not in PREDICATES:
+            errs.append(f"Field not defined in the contract: {k}")
+    errs.extend(field_errors(m))
     stem = node.path.stem
     sid = str(m["id"])
     for pred in PREDICATES:

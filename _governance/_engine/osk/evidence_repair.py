@@ -593,13 +593,9 @@ def apply(vault: Vault, expect=None, demote: bool = False) -> dict:
             old = path.read_bytes()
             if sha256_bytes(old) != it["before"]:
                 raise RuntimeError(f"Migration stopped — the node changed after the plan was created: {it['path']}")
-            after = sha256_bytes(it["new"])
             done = Counter(a["action"] for a in it["actions"])
-            core.ledger_append(em.events_path(vault), {
-                "kind": "transform", "source": it["path"], "dest": it["path"], "before": it["before"],
-                "after": after, "rule": RULE,
-                "note": " · ".join(f"{LABEL[a]} {done[a]}" for a in ACTIONS if done[a])})
-            core.atomic_write(path, it["new"], expect_hash=it["before"])
+            note = " · ".join(f"{LABEL[a]} {done[a]}" for a in ACTIONS if done[a])
+            after = ml.transform(vault, it["path"], it["before"], it["new"], RULE, note)
             _carry_receipts(vault, it, after)
             rewritten[it["id"]] = (old, it["new"])
         carried = rechecks.carry_mechanical_edits(vault, graph.Index(vault), rewritten)

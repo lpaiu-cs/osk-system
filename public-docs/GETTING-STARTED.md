@@ -110,13 +110,13 @@ That is supported; see [space-layout-migration.md](space-layout-migration.md).
   (`space`) for each write. Omit `session` from `create_node` in these cases.
 
 **Nodes, clusters and hubs.** A *node* is one Markdown file with a small header
-that the engine validates. The header holds:
+that the engine validates. It records the following information.
 
-- an id;
-- timestamps;
-- the author;
-- the drafter, which is the model that wrote the node;
-- a one-line summary of at most 80 characters.
+- an id
+- timestamps
+- who decided the content (`author`)
+- who wrote the first draft (`drafter`)
+- a one-line summary of at most 80 characters
 
 A node's title is its file name, and no two nodes in the vault share a title.
 Nodes link to each other with `[[Title]]`, just as in Obsidian. A folder of nodes
@@ -1342,7 +1342,7 @@ library.
 | `is bound to … but has no primary scope` | The project has no default destination. Specify `space` on each write. |
 | `one-off conversation ID` | A conversation UUID was used as the session key. Use the key that the hook printed. |
 | `The … cluster is empty` | A new cluster must start with its hub, named after the folder. Create the hub first. |
-| `drafter must be a model name, not a harness name` | `drafter` must be the model's own name in lowercase, not `claude` or `codex`, and without a `provider:` prefix. |
+| `drafter must be a model name, not a harness name` | For both `author` and `drafter`, use the lowercase model name without a `provider:` prefix. See [how to credit each role](FORMAT.md). |
 | `summary` with `limit 80` or `one line`, or *at most 80 characters* | A summary is one line of at most 80 characters, without `[[`. |
 | `anchored edit` or `expect_hash` | Replacing a whole body needs the `hash` from `read_node`. For a small change, use `old_text`/`new_text`. |
 | `Loaded version … ≠ version on disk` | After the update or pull finishes, ask the agent to check `overview`. Reconnect the OSK MCP server if the engine stays stale. |

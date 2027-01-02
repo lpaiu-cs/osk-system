@@ -95,31 +95,50 @@ def weekly_window(output: Path) -> dict | None:
     return None
 
 
+def _week_source(row):
+    return row.get("kind") == "run" and row.get("provider") == "claude"
+
+
+def freeze_window(vault, result, row):
+    if result.get("output") and _week_source(result):
+        row["seven_day"] = run_window(vault, result)
+
+
+def run_window(vault: Vault, result: dict) -> dict | None:
+    for step in (result.get("followup"), result.get("retry"), result):
+        if isinstance(step, dict) and step.get("output"):
+            try:
+                if week := weekly_window(vault.root / step["output"] / "stdout.txt"):
+                    return week
+            except OSError:
+                continue
+    return None
+
+
+def _recent_windows(rows):
+    """The reader and cleanup must agree on which runs can still supply a window."""
+    seen = 0
+    for row in reversed(rows):
+        if _week_source(row) and ("seven_day" in row or row.get("output")):
+            yield row
+            seen += 1
+            if seen == 20:
+                break
+
+
+def recent_outputs(rows):
+    return [r["manifest"] for r in _recent_windows(rows) if r.get("output")]
+
+
 def claude_week(vault: Vault, rows: list[dict], now: float | None = None) -> float | None:
     """Claude의 7일 사용률(0~1) — 가장 최근 Claude 실행(정기 묶음·대화 검토 fork) 출력의 한도 알림
     (`rate_limit_event`의 `unifiedWindows.seven_day`)에서 읽는다. Claude에는 모델을 부르지 않는 조회가
     없다. 그 창이 이미 새로 열렸거나 읽은 값이 없으면 None이다. 최근 Claude 실행 20개까지만 본다."""
     now = time.time() if now is None else now
-    seen = 0
-    for r in reversed(rows):
-        if r.get("kind") != "run" or r.get("provider") != "claude":
-            continue
-        if week := r.get("seven_day"):
+    for r in _recent_windows(rows):
+        week = r["seven_day"] if "seven_day" in r else run_window(vault, r)
+        if week:
             return float(week["utilization"]) if week["resetsAt"] > now else None
-        if not r.get("output"):
-            continue
-        seen += 1
-        for step in (r.get("followup"), r.get("retry"), r):
-            if not isinstance(step, dict) or not step.get("output"):
-                continue
-            try:
-                week = weekly_window(vault.root / step["output"] / "stdout.txt")
-            except OSError:
-                continue
-            if week:
-                return float(week["utilization"]) if week["resetsAt"] > now else None
-        if seen >= 20:
-            break
     return None
 
 
@@ -130,7 +149,7 @@ def _codex_sign_in_required(vault: Vault, executable: str) -> bool:
                                             str(vault.root), worker_preflight.subscription_env())
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    return worker_preflight.subscription_issue("codex", status) in ("login", "check")
+    return worker_preflight.subscription_issue("codex", status) in worker_preflight.SIGN_IN_ISSUES
 
 
 def pause_reason(vault: Vault, who: str, command: list[str], *, extra: bool = False) -> tuple[str | None, dict | None]:
@@ -208,6 +227,34 @@ def session(output: Path, command: list[str]) -> str | None:
              if e.get("type") == {"codex": "thread.started", "claude": "result"}.get(who)]
     sid = found[-1] if found else None
     return sid if isinstance(sid, str) and _SESSION_ID.fullmatch(sid) else None
+
+
+AUTH_RACE = "Failed to refresh OAuth token"
+
+
+def failure(output: Path, code: int | None, error: str | None) -> str | None:
+    """Only classify provider events, never quoted output from a tool or a conversation."""
+    if code is None:
+        return "worker.launch_failed"
+    if error and (error.startswith("Codex review deadline expired") or " timed out after " in error):
+        return "worker.timeout"
+    if not code:
+        return None
+    try:
+        events = output_events(output)
+    except OSError:
+        events = []
+    final = next((e for e in reversed(events) if e.get("type") in ("result", "turn.failed", "error")), None)
+    if final is None or final["type"] == "result" and final.get("is_error") is not True:
+        return "worker.abnormal_exit"
+    if final["type"] == "result":
+        if str(final.get("result", "")).startswith(AUTH_RACE):
+            return "worker.auth_refresh_conflict"
+        # Claude Code names the cause on the message it writes in place of an answer, not on the result.
+        said = next((e for e in reversed(events) if e.get("type") == "assistant"), {})
+        if said.get("error") == "authentication_failed":
+            return "worker.auth_failed"
+    return "worker.provider_error"
 
 
 def limited(vault: Vault, output: Path, command: list[str]) -> bool:
@@ -299,8 +346,8 @@ def usage(output: Path, command: list[str], *, cold_first: bool) -> dict:
             requests, flags = _codex_requests(output)
         else:
             requests, total = _claude_requests(output) if who == "claude" else ([], None)
-    except (OSError, ValueError, TypeError) as exc:
-        return {"measured": False, "reason": str(exc)}
+    except (OSError, ValueError, TypeError):
+        return {"measured": False}
     if not any(requests) and not total:
         return {"measured": False, "reason": "no per-request usage", **flags}
     whole, cached, out = total or tuple(map(sum, zip(*filter(None, requests))))

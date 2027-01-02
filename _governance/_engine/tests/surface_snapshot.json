@@ -379,10 +379,11 @@
       "nargs": "?",
       "required": false,
       "choices": [
+       "frontmatter",
        "mechanical",
        "unsourced"
       ],
-      "help": "Repair observation sections now. Mechanical repair also lifts reverified false containment alerts. Only unsourced moves unverifiable lines into the body and removes their status as evidence."
+      "help": "Repair observation sections now. Mechanical repair also lifts reverified false containment alerts. Only unsourced moves unverifiable lines into the body and removes their status as evidence. For one note, use --repair frontmatter with JSON on stdin. Preview with --plan and {\"name\":\"Note\"}. Apply with the preview hash and missing fields. Restore a known ID with {\"name\":\"Note\",\"expect_hash\":\"sha256:...\",\"id\":\"260801-zzzz-w1ix\"}. Register a plain note only if no previous identity is known, e.g. {\"name\":\"Note\",\"expect_hash\":\"sha256:...\",\"id\":\"new\",\"summary\":\"A short summary\"}."
      },
      {
       "flags": [
@@ -1718,7 +1719,7 @@
    }
   },
   "create_node": {
-   "description": "Run search first. Unique title=filename=name, summary ≤80 chars, body=full text, drafter=model.\nspace=cluster path (default primary scope). session=hook project key. derived-from=node titles.\nconflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.\nRetry unchanged until distillation.status=complete.",
+   "description": "Run search first. Unique title=name, summary ≤80 chars, full body. drafter=model|user|agent (no model)|unknown.\nauthor=decider (default drafter). space=cluster path. session=hook key.\nderived-from=titles. conflicts=case ID. settle=evict rid. distill={key,sources,hub?}. Retry unchanged until complete.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1785,6 +1786,12 @@
      "distill": {
       "type": [
        "object",
+       "null"
+      ]
+     },
+     "author": {
+      "type": [
+       "string",
        "null"
       ]
      }

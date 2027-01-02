@@ -227,7 +227,7 @@ def _tree(idx, root):
 def _current(vault, job):
     state = organization.load_state(vault)
     if job not in state.get("review_queue", []):
-        raise ValueError("Assignment no longer active")
+        raise hub_activity.StaleAssignment("Assignment no longer active")
     idx = graph.Index(vault)
     nodefile.require_complete(idx)
     root, profile = _root(idx, state, job["key"])
@@ -326,7 +326,7 @@ def submit(vault: Vault, job: dict, before: dict, result: dict, *, model: str) -
     with nodefile.mutation(vault):
         state, idx, view = _current(vault, job)
         if before.get("law_hash") != view.get("law_hash"):
-            raise ValueError("Review the current profile statute first")
+            raise hub_activity.StaleAssignment("Review the current profile statute first")
         key = job["key"]
         pending = state.get("pending_structure", {}).get(key)
         if "change" in result:
@@ -341,13 +341,13 @@ def submit(vault: Vault, job: dict, before: dict, result: dict, *, model: str) -
         interrupted = None
         if pending and "edits" in pending and "added_ids" in before:
             if set(result) != {"change"} or before["interrupted"]["id"] != pending["event"]["id"]:
-                raise ValueError("Review the new members before continuing the merge")
+                raise hub_activity.StaleAssignment("Review the new members before continuing the merge")
             interrupted, pending = pending, None
         if "unconfirmed" in view:
             # A replacement proposal checks its own source and destination in plan().
             if (before.get("unconfirmed") != view["unconfirmed"]
                     or ("change" not in result and before["tree"] != view["tree"])):
-                raise ValueError("Review the changed structure first")
+                raise hub_activity.StaleAssignment("Review the changed structure first")
             # Retire the stale result only with a successful keep or replacement proposal.
             # A refusal, a defer, or a failed write leaves the evidence available.
             del state["pending_structure"][key]

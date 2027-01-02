@@ -59,7 +59,7 @@ _NOT_FORK_FAILURES = {'busy', 'unavailable', 'capture_pending', 'running'}
 # conversation (Mechanism §9-4 3항). Only an explicit false selects it.
 OFF = 'per-conversation review is turned off in .osk/response-growth.json'
 NOT_CONFIGURED = 'subscription fork CLI is not configured'
-AUTH_RACE = 'Failed to refresh OAuth token'
+AUTH_RACE = worker_usage.AUTH_RACE
 AUTH_RACE_WAIT = 60
 # The fork CLI's version and login answers take seconds under load: `claude auth status` alone
 # outran its 5 s limit on every prompt in 2026-10 and flipped the route each time (#192). The
@@ -862,18 +862,8 @@ def _auth_race(vault: Vault, result: dict) -> bool:
     Only the CLI's own final result counts: a reviewed conversation may quote the message."""
     if result.get('returncode') in (0, None) or not result.get('output'):
         return False
-    try:
-        lines = (vault.root / result['output'] / 'stdout.txt').read_text(encoding='utf-8', errors='replace').splitlines()
-    except OSError:
-        return False
-    for line in reversed(lines):
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict) and event.get('type') == 'result':
-            return event.get('is_error') is True and str(event.get('result', '')).startswith(AUTH_RACE)
-    return False
+    return worker_usage.failure(vault.root / result['output'] / 'stdout.txt',
+                                result['returncode'], None) == 'worker.auth_refresh_conflict'
 
 
 def run(vault: Vault, source: dict, job: dict, executable: str) -> dict:

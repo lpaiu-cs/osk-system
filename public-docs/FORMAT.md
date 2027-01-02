@@ -127,7 +127,7 @@ begins with YAML frontmatter between two `---` lines; the body follows.
 id: "260802-1720-k7f2m9x3"
 created: "2026-08-02 15:30 (KST)"
 updated: "2026-08-02 15:30 (KST)"
-author: "agent"
+author: "opus-5.5"
 drafter: "opus-5.5"
 summary: "One line, at most 80 characters, without links"
 derived-from: ["[[Source node]]"]
@@ -160,8 +160,8 @@ Fields (Mechanism §2; Bylaws §1):
 | `id` | yes | `YYMMDD-ssss-rrrrrrrr`, see below |
 | `created` | yes | `YYYY-MM-DD hh:mm (KST)`, a real calendar time |
 | `updated` | yes | same format as `created` |
-| `author` | yes | `user` or `agent` |
-| `drafter` | yes | `user`, `agent`, or a model name |
+| `author` | yes | Who decided the content. A model name, `user`, `agent`, or `unknown` |
+| `drafter` | yes | Who wrote the first draft. A model name, `user`, `agent`, or `unknown` |
 | `summary` | yes | one non-empty line, at most 80 characters, no `[[` |
 | `derived-from` | no | one target or a list of targets (section 2.3) |
 | `conflicts` | no | one target or a list of targets (section 2.3) |
@@ -178,13 +178,16 @@ in any order (Mechanism §2 5). No other key is allowed.
   suffix `(KST)`. `updated` changes when the node's content changes. Moving a
   node does not change it, and neither does attaching or removing a `conflicts`
   case marker (Bylaws §1 4).
-- **`author`** (Mechanism §2 4): `user` for what the user wrote, `agent`
-  otherwise. Nodes created through the MCP surface have `agent`.
-- **`drafter`** (Mechanism §2 4): a single value. `user` when the user drafted
-  it, otherwise the model name alone (`fable-5`, `gpt-5.6-sol`), or `agent` when
-  the model is unknown. It matches `^[a-z][a-z0-9.\-]{0,39}$`. Harness names
-  (`claude`, `codex`, `claude-code`, `gemini-cli`), prefixes such as `agent:`,
-  and any colon are refused.
+- **`author` and `drafter`** (Mechanism §2 4) each identify one party. Use
+  `user` for the user or the model name alone for a known model (`fable-5`,
+  `gpt-5.6-sol`). Use `agent` only when an agent is known to have filled that
+  role but its model is unknown. Use `unknown` when the party is unknown.
+  Both fields match `^[a-z][a-z0-9.\-]{0,39}$`. Harness names (`claude`,
+  `codex`, `claude-code`, `gemini-cli`) and prefixes like `agent:` are invalid.
+  When the same model decides and drafts a new note, pass just `drafter` to
+  `create_node`. Set `author` explicitly if the roles differ or if the user
+  decided the content. A user draft alone leaves `author` as `unknown`.
+  Simply accepting a draft does not confer authorship. Edits preserve both values.
 - **`summary`** (Bylaws §1 2): at most 80 characters counted as Unicode code
   points, spaces included; one physical line; no Link or Predicate Edge.
 
@@ -431,7 +434,7 @@ Every `*.jsonl` file under `00_Scope/Workbench/_ledger/` is a ledger
 | `evictions.jsonl` | `evict`, `settle` | `of` names the evict | scope-memory writes (`evict`); node writes, `osk tidy settle`, growth runner (`settle`) | §9-2 12 |
 | `update.jsonl` | `begin`, `apply`, `remove`, `skip`, `done`, `rollback` | `path` | updater | §1-2 7 |
 | `validators.jsonl` | `activate`, `deactivate` | `rule` | hook worker (`activate` of a rule without records); `osk validators` (user) | §6-1 |
-| `growth.jsonl` | `plan`, `review`, `run`, `eviction_review`, `recheck_review` | `key` (reviews) | growth runner | none |
+| `growth.jsonl` | `plan`, `review`, `run`, `eviction_review`, `recheck_review`, `person_review` | `key` (reviews) | growth runner | none |
 | `review_owner.jsonl` | `grant` | the latest `grant` | setup of a new vault; `osk growth takeover` (user) | §9-4 3 |
 | `rechecks.jsonl` | `complete` | (`node`, `target`) | node writes; session start | §4-1 |
 | `workspaces.jsonl` | `rule` | none | `workspaces.add` (an installing agent) | §6-2 6 |
@@ -697,11 +700,18 @@ pressure of its size limit (Mechanism §9-2 12):
 
 | `kind` | Fields |
 |---|---|
-| `plan` | the run manifest: selected `candidates`, `scope_jobs`, `organization_jobs`, `eviction_jobs`, `recheck_jobs` and bookkeeping; its `rid` names the run; `recheck_head` with `recheck_jobs` |
+| `plan` | the run manifest: selected `candidates`, `scope_jobs`, `organization_jobs`, `eviction_jobs`, `recheck_jobs`, `recheck_claim_jobs`, `person_jobs` and bookkeeping; its `rid` names the run; `recheck_head` with `recheck_jobs` |
 | `review` | `key`, `manifest` (a plan rid), `candidate`, `outcome` (`preserved`, `no_value` or `deferred`), `target`, `reason`, `distillation` (a receipt or null); opt. `omitted_sources` |
-| `run` | `manifest`, `ok`, `state`, counts, per-queue outcomes, `output` (the run directory `.osk/growth/runs/<rid>/`); `recheck_head` with `recheck_jobs` |
+| `run` | `manifest`, `ok`, `state`, counts, progress and compact per-queue outcomes, optional failure code in `error`, `recheck_head` with `recheck_jobs` |
 | `eviction_review` | `manifest`, `of`, `outcome` (`node`, `merged`, `discarded` or `deferred`); opt. `target`, `reason`, `settlement` (a settle rid) |
 | `recheck_review` | `key` (`recheck:<node id>:<target key>`), `manifest`, `outcome` (`escalated` or `deferred`), `reason`, `node`, `target`, `node_state`, `target_state`, `recheck_head`; `proposal` with `escalated` |
+| `person_review` | `key`, `manifest`, `outcome`, `seen` and decision evidence |
+
+The [execution ledger](growth-ledger-design.md) retains the selection and validation keys for
+late submissions. Worker input, live results and saved rows have different shapes. Older rows
+can include full job descriptions, output paths and error text. New diagnostics use codes.
+The run folder on the device is `.osk/growth/runs/<plan rid>/`. New regular Claude runs record
+a numeric `seven_day` window or null. An absent field on an older run allows a local output lookup.
 
 A candidate `key` is `sha256:` of the compact JSON list of `[id, file hash]`
 pairs of its source nodes, sorted. A candidate's decision is the single causal

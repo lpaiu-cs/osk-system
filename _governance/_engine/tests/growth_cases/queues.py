@@ -51,11 +51,11 @@ class QueueCases:
             old = time.time() - conversation_capture.ENDED_AFTER - 60
             os.utime(path, (old,old))
             check = "import os; assert os.environ['OSK_PERSON_REVIEW']==p['scope_jobs'][0]['key']; "
-            check += "assert list(json.loads(os.environ['OSK_PERSON_REFS'])) == p['scope_jobs'][0]['pending_refs']; "
-            check += "received=json.loads(text.splitlines()[-1])['scope_jobs'][0]['dialogue']; "
+            check += "assert list(json.loads(os.environ['OSK_PERSON_REFS'])) == json.loads(worker_input.splitlines()[-1])['scope_jobs'][0]['pending_refs']; "
+            check += "received=json.loads(worker_input.splitlines()[-1])['scope_jobs'][0]['dialogue']; "
             check += "assert [r['turn'] for r in received]==['u0','u1']; "
             check += "assert 'Checked the first.' in received[0]['text'] and 'The second too.' in received[1]['text']"
-            worker = packet_worker(check).replace('sys.stdin.read();', 'text=sys.stdin.read();')
+            worker = packet_worker(check)
             run = growth.run(VAULT, [sys.executable,'-c',worker], limit=1, queues=['scope_jobs'], capture=False)
             assert run['state']=='complete', run
             audit = (VAULT.root / run['output'] / 'prompt.txt').read_text(encoding='utf8')
@@ -417,10 +417,13 @@ class QueueCases:
             result = growth.run(VAULT, [sys.executable,'-c',packet_worker()],limit=3)
             assert result['ok'] and result['scope_selected'] == 1, result
             plan = [r for r in core.ledger_read(growth_ledger.ledger_path(VAULT)) if r['kind']=='plan'][-1]
-            job = growth._reading_plan(plan)['scope_jobs'][0]
+            audit = (VAULT.root / result['output'] / 'prompt.txt').read_text(encoding='utf8')
+            job = json.loads(audit.splitlines()[-1])['scope_jobs'][0]
+            assert job['key']==plan['scope_jobs'][0]['key']
             assert job['pending_refs'] == ['native:claude:ended:u' + str(i) for i in (1, 2, 3)], job
             assert 'read_command' not in job, job
-            assert 'read_cited(ref=' in growth.prompt(VAULT, plan), 'a sandboxed worker reads through MCP'
+            # For longer conversations the worker gets the same references without inline dialogue.
+            assert 'read_cited(ref=' in growth.prompt(VAULT, {**plan, 'scope_jobs':[job]})
             state = conversation_capture.status(VAULT, 'claude','ended')
             assert (state['reviewed_rounds'], state['pending']) == (3, False), state
             assert state['prompt_count'] == state['reviewed_prompt_count'] == 5, state
@@ -508,14 +511,15 @@ class QueueCases:
                 queue = next(k for k in growth_ledger.QUEUES if plan[k])
                 seen.append(queue)
                 if plan['scope_jobs']:
-                    job = plan['scope_jobs'][0]
+                    audit = (VAULT.root / result['output'] / 'prompt.txt').read_text(encoding='utf8')
+                    visible = json.loads(audit.splitlines()[-1])['scope_jobs'][0]
+                    job = {**plan['scope_jobs'][0], **visible}
                     assert len(job['pending_refs']) == 9 and job['remaining_rounds'] == 3, job  # 9 rounds a job (#175)
                     assert job['through'] != original['through']
-                    visible = growth._reading_plan(plan)['scope_jobs'][0]
                     assert 'prompt' not in visible and 'last_review' not in visible
                     assert visible['through'] == job['through'] and visible['pending_refs'] == job['pending_refs']
                     job['last_review'] = {'through':job['through'], 'outcome':'deferred', 'reason':'Search CACHE_LIMIT retest first.'}
-                    visible = growth._reading_plan(plan)['scope_jobs'][0]
+                    visible = growth._reading_plan({'scope_jobs':[job]})['scope_jobs'][0]
                     assert visible['previous_deferral']['reason'] == job['last_review']['reason']
             assert seen == ['candidates', 'scope_jobs', 'organization_jobs'], seen
             assert conversation_capture.status(VAULT, 'claude','bounded')['pending_refs'] == original['pending_refs']
