@@ -128,7 +128,8 @@ class DailyTests(unittest.TestCase):
             assert day['ok'],day
             (VAULT.root/ops._RECORD).write_text('{',encoding='utf-8')
             found=alerts()
-            assert 'Could not check scheduled run problems' in found['alerts'] and usage_health.partial(found),found
+            assert 'Could not check scheduled run problems' in found['alerts'],found
+            assert usage_health.unseen(found)=={'Review sign-in required','Recurring scheduled run problems'},found
         """)
 
     def test_operations_aborted_day_is_retryable(self):

@@ -198,6 +198,19 @@ class GrowthStatusTests(unittest.TestCase):
             H.record(VAULT, 'PASS', {}, usage=observe())
             agent, user, _ = H.session_notice(VAULT)
             assert 'Blocked capture (2)' in agent and not user, user
+            # It says nothing about what the other parts did read: a solved sign-in that comes back is news.
+            signed_out = {'alerts': {U.SIGN_IN: {'count':1, 'priority':'urgent'}}}
+            for usage in (signed_out, {}, signed_out):
+                H.record(VAULT, 'PASS', {}, usage={**unknown, 'alerts': {**unknown['alerts'], **usage.get('alerts', {})}})
+                _, user, news = H.session_notice(VAULT)
+                assert (U.SIGN_IN in user) == bool(usage), (usage, user)
+                H.mark_told(VAULT, news or {})
+            # Every alert of a part is known to belong to it.
+            with patch.object(U, '_growth', side_effect=OSError), patch.object(U, '_backup', side_effect=OSError), \\
+                 patch.object(U, '_environment', return_value={'state':'unknown'}), patch.object(U, '_sidecars', side_effect=OSError), \\
+                 patch.object(U.growth_ops, 'status', side_effect=OSError):
+                blind = U.collect(VAULT, time.time(), {}, {}, {})
+            assert U.unseen(blind) == {label for labels in U._FINDS.values() for label in labels} and not U.unseen(observe())
         ''')
 
     def test_usage_tallies_scope_brief_and_legacy_summary_outcomes(self):

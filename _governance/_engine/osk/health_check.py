@@ -94,9 +94,9 @@ def record(vault: Vault, verdict: str, failures: dict[str, int], started: float 
                   "failures": {name: n for name, n in sorted(failures.items()) if n}}
         if result.get("error_at", 0) <= started:
             result.pop("error_at", None)
-        issues, unseen = _issues(result), usage_health.partial(result["usage"])
+        issues, unseen = _issues(result), {"usage/" + name for name in usage_health.unseen(result["usage"])}
         result["told"] = {name: min(n, issues.get(name, n)) for name, n in state.get("told", {}).items()
-                          if name in issues or unseen and name.startswith("usage/")}
+                          if name in issues or name in unseen}
         _write(vault, result)
     return True
 

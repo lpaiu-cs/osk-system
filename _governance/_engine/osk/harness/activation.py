@@ -635,8 +635,9 @@ def _warning(state: dict, host: str, sid: str | None, snapshot: dict | None = No
     stops = {s: at for s, at in stops.items() if never or _no_stop_hook(chats[s])}
     supplied = {s for s in starts if chats[s].get("start_memory")
                 or supplying_for and chats[s].get("start_entered") == supplying_for}
-    if supplied and not _start_fails(everyone):
-        starts = {s: at for s, at in starts.items() if s not in supplied}
+    # 이어지는 실패는 대화마다 한 번 알린다. 압축할 때마다 시작 훅이 다시 죽어도 같은 문제다.
+    fails = bool(supplied) and _start_fails(everyone)
+    starts = {s: 0 if s in supplied else at for s, at in starts.items() if fails or s not in supplied}
     latest = max(chats.values(), key=lambda c: c.get("at", 0), default={})
     if snapshot is None:
         snapshot = latest.get("wiring") or {}

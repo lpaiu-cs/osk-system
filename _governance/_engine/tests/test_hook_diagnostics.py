@@ -338,6 +338,9 @@ assert chat('second', start + 100, 31) == ('', '')
 assert chat('third', start + 200, 5) == ('', ''), 'this Start may still finish'
 said, detail = chat('third', start + 200, 31)
 assert 'session startup keeps failing' in said and 'memory' not in said and 'last three chats' in detail, (said, detail)
+with mock.patch.object(A.time, 'time', return_value=start + 240):
+    assert doctor.told(VAULT, A.warning(VAULT, host, sid='third', brief=True)[0])['ok']
+assert chat('third', start + 250, 31) == ('', ''), 'a compaction whose Start died too told it again'
 assert chat('fourth', start + 300, 3, finish=True) == ('', '')
 assert chat('fifth', start + 400, 31) == ('', ''), 'a Start finished in between'
 ''')

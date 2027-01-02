@@ -1131,7 +1131,7 @@ def _vault_items(vault: Vault, read_tools, *, details: dict | None = None) -> li
                            "merge the copies"))
 
     for f in rep["fail"]:
-        for name, errs in f.items():      # 목록은 스무 건에서 잘려 온다 — 건수는 `fail_counts`가 말한다
+        for name, errs in f.items():
             items.append(_failure(name, errs, rep["fail_counts"][name], idx=idx))
     for s in rep["skipped"]:
         for name, why in s.items():
