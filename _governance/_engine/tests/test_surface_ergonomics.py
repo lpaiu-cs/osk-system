@@ -596,7 +596,7 @@ def test_issue455_normalization_batch_errors_and_cli_help() -> None:
           all(lbl in help_txt for lbl in ("Everyday commands", "Protection & governance", "Workflow & automation", "Migration & maintenance"))
           and "display" in help_txt.split("Everyday commands", 1)[1].split("Protection & governance", 1)[0]
           and "developer" in help_txt.split("Workflow & automation", 1)[1].split("Migration & maintenance", 1)[0]
-          and len(commands) == 63 and "growth handoff" in commands and "display" in commands and "fork unseal" in commands
+          and len(commands) == 63 and "growth takeover" in commands and "display" in commands and "fork unseal" in commands
           and "developer report" in commands)
     # search(session=...) must NOT record overview delivery for doctor
     sess_key = "read-only-no-ov-455"

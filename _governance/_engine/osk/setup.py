@@ -492,12 +492,12 @@ def _schedule(vault: Vault, manager, harness: str | None, at: str, uninstall: bo
     out["command_files"] = [str(f) for f in files]
     out["task"] = services.plan(vault, manager, "growth", services.job(vault, "growth", command_files=files, at=at), False)
     runner = review_runner.status(vault)
-    if runner["role"] in ("secondary", "pending"):
-        notes.append("This registration processes local chats only. Shared reviews require an accepted handoff.")
+    if runner["role"] == "secondary":
+        notes.append("This registration processes local chats only. Another checkout handles shared reviews.")
     elif runner["role"] == "unassigned" and out["task"].get("action") == "add" and growth_ledger.daily_status(vault)["ran"]:
         notes.append("A scheduled run occurred within the last 3 days. If another device runs it, shared reviews "
-                     "would run twice. Ask the user which checkout should keep them, run `osk growth handoff "
-                     "--initial` there and sync. The other devices then review only their own chats.")
+                     "would run twice. Ask the user which checkout should keep them, run `osk growth "
+                     "takeover` there and sync. The other devices then review only their own chats.")
     spare = file.with_name("growth-command-claude.json")
     if out["task"].get("action") == "replace" and spare not in files and any(
             base.fold(str(spare)) in map(base.fold, r["tokens"]) for r in manager.entries()

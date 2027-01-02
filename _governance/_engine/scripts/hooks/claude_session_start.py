@@ -833,8 +833,7 @@ def _daily_note(vault) -> str:
         from osk import growth_daily, review_runner
         if review_runner.status(vault)["role"] == "conflict":
             return ("[osk shared reviews paused — two checkouts were designated before they synced. Ask the user which "
-                    "one to keep, then run `osk growth handoff --take-over` only there and sync. Local chat reviews "
-                    "continue.]")
+                    "one to keep, then run `osk growth takeover` only there and sync. Local chat reviews continue.]")
         idle = growth_daily.idle(vault)
     except Exception as exc:
         return f"[osk could not read the scheduled run status — {type(exc).__name__}: {exc}]"

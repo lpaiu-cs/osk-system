@@ -1084,7 +1084,6 @@ base = VAULT.root
 A, B = (Vault.open(base / name) for name in ('one','two'))
 validate.make_mini_vault(A, A.root)
 VAULT = A
-packet = base / 'handoff.json'
 def sync(src,dst):
     target=dst.root / dst.scope
     if target.exists(): shutil.rmtree(target)
@@ -1100,10 +1099,6 @@ def initial():
     activity.install(B, first=False)
     assert status(A)['role']=='owner' and status(B)['role']=='secondary'
     assert status(B)['owner_id']==status(A)['runner_id']!=status(B)['runner_id']
-def send(a=A,b=B,path=packet):
-    return activity.hand_over(a,target=status(b)['runner_id'],output=path)
-def accept(v=B,path=packet):
-    return activity.accept_handoff(v,source=path)
 def merge(*vaults):
     # Git keeps the lines that each side appended (merge=union).
     rows=dict.fromkeys(line for v in vaults for line in review_runner.ledger(v).read_bytes().splitlines(True))
@@ -1133,15 +1128,14 @@ class MultiDeviceTests(OrganizationCase):
             node('counted here')
             assert counts(A)=={'2026-09-01':{'created':1,'deleted':0}}
             assert not review_runner.ledger(A).exists()
-            activity.designate_here(A)
+            activity.take_over(A)
             assert status(A)['role']=='owner' and status(A)['runner_id']==old['runner_id']
-            assert activity.designate_here(A)==status(A) and len(core.ledger_read(review_runner.ledger(A)))==1
+            assert activity.take_over(A)==status(A) and len(core.ledger_read(review_runner.ledger(A)))==1
             sync(A,B)
             activity.install(B,first=False)
             peer=status(B)
             activity.install(B,first=True)    # a second setup never replaces a designation
             assert peer==status(B) and peer['role']=='secondary' and not peer['shared']
-            rejected(lambda: activity.designate_here(B))
             rejected(lambda: review_runner.require_shared(B))
             assert growth_status.report(B)['organization'] is None
         """)
@@ -1152,7 +1146,7 @@ class MultiDeviceTests(OrganizationCase):
             key=hashlib.sha256(os.path.normcase(str(A.root.resolve())).encode()).hexdigest()[:16]
             path=core.local_lock_path(f'osk-organization-{key}.json',A.root)
             path.write_text(json.dumps(dict(version=1,plans={},reviews={},review_queue=[{'cluster_id':root}])))
-            activity.designate_here(A)
+            activity.take_over(A)
             assert organization.load_state(A)['review_queue']==[{'cluster_id':root}]
             assert organization._state_path(A).is_file()
         """)
@@ -1171,11 +1165,11 @@ class MultiDeviceTests(OrganizationCase):
         self.case("""
             activity.install(A,first=False)
             with patch.object(organization,'save_state',side_effect=OSError('disk')):
-                try: activity.designate_here(A)
+                try: activity.take_over(A)
                 except OSError: pass
                 else: raise AssertionError('lost failure')
             assert status(A)['role']=='unassigned'
-            assert activity.designate_here(A)['role']=='owner'
+            assert activity.take_over(A)['role']=='owner'
             assert len(core.ledger_read(review_runner.ledger(A)))==1
         """)
 
@@ -1183,16 +1177,14 @@ class MultiDeviceTests(OrganizationCase):
         self.case("""
             sync(A,B)
             for v in (A,B): activity.install(v,first=False)
-            for v in (A,B): activity.designate_here(v)
+            for v in (A,B): activity.take_over(v)
             assert status(A)['role']==status(B)['role']=='owner'
             merge(A,B)
             assert [(status(v)['role'],status(v)['shared']) for v in (A,B)]==[('conflict',False)]*2
             with patch.object(activity,'meta_input',side_effect=AssertionError('unexpected meta')):
                 assert growth.run(A,[sys.executable,'-c','pass'],queues=['organization_jobs'],
                                   daily={'day':'2026-09-01','kind':'light'},capture=False)['selected']==0
-            rejected(lambda: activity.designate_here(A))
-            rejected(send)
-            assert activity.designate_here(B,take_over=True)['role']=='owner'
+            assert activity.take_over(B)['role']=='owner'
             merge(A,B)
             assert (status(A)['role'],status(B)['role'])==('secondary','owner')
         """)
@@ -1205,8 +1197,7 @@ class MultiDeviceTests(OrganizationCase):
             (A.root/'.osk'/'runner-id').unlink()          # recreated or cloned again: a new ID
             activity.install(A,first=False)
             assert status(A)['role']==status(B)['role']=='secondary'
-            rejected(lambda: activity.designate_here(B))
-            assert activity.designate_here(B,take_over=True)['role']=='owner'
+            assert activity.take_over(B)['role']=='owner'
             queue(B)
             on(2)
             event(B,'after the switch')
@@ -1261,67 +1252,27 @@ class MultiDeviceTests(OrganizationCase):
             assert counts(A)['2026-09-08']=={'created':1,'deleted':0}
         """)
 
-    def test_handoff_preserves_keys_memos_and_checked_ranges_once(self):
-        self.case("""
-            initial()
-            node('Long note',long('Evidence',parts=5))
-            finish_review('W1','Reviewed range')
-            on(8)
-            activity.select(A,activity.meta_input(A)['candidates'],enqueue=[root],skip=[],
-                            memos={None:'global',root:'cluster'})
-            job,=queue(A)
-            send()
-            assert status(A)['role']=='secondary'
-            rejected(accept)
-            sync(A,B)
-            assert status(B)['role']=='pending'
-            rejected(lambda: activity.designate_here(B))
-            stale=base/'stale.json'
-            stale.write_text(json.dumps(dict(json.loads(packet.read_bytes()),memos={})),encoding='utf8')
-            rejected(lambda: accept(B,stale))
-            with patch.object(organization,'save_state',side_effect=OSError('disk')):
-                try: accept()
-                except OSError: pass
-                else: raise AssertionError('lost failure')
-            assert status(B)['role']=='pending'
-            assert not activity._read_memo(activity._memo_path(B,root))
-            accept()
-            assert status(B)['role']=='owner' and queue(B)==[job]
-            assert organization.plan(B,'W1',record=False)['status']=='complete'
-            assert activity._read_memo(activity._memo_path(B,root))=='cluster'
-            hub_review.submit(B,job,hub_review.brief(B,job),
-                dict(keep=[dict(hub_id=root,reason='Keep existing structure')]),model='fixture')
-            accept()
-            assert not queue(B)
-            send(B,A,base/'back.json')
-            sync(B,A)
-            assert status(A)['role']=='pending'
-            accept(A,base/'back.json')
-            assert status(A)['role']=='owner' and not queue(A)
-            rejected(accept)
-        """)
-
-    def test_notes_written_during_a_transfer_are_counted_by_the_new_owner(self):
+    def test_a_new_owner_starts_from_its_own_progress_and_can_give_it_back(self):
         self.case("""
             initial()
             queue(A)
-            send()
-            event(B,'offline')
+            node('Long note',long('Evidence',parts=5))
+            finish_review('W1','Reviewed range')
+            sync(A,B)
+            assert activity.take_over(B)['role']=='owner'
             merge(A,B)
-            accept()
-            queue(B)
-            assert counts(B)['2026-09-01']=={'created':1,'deleted':0}
             assert status(A)['role']=='secondary'
-        """)
-
-    def test_partial_moves_block_a_transfer(self):
-        self.case("""
-            initial()
-            state=organization.load_state(A)
-            state['pending_structure']={'job':{'edits':[]}}
-            organization.save_state(A,state)
-            rejected(send)
-            assert status(A)['role']=='owner' and not packet.exists()
+            # What the earlier owner reviewed waits for the new one. Nothing is marked done on its behalf.
+            assert organization.plan(B,'W1',record=False).get('status')!='complete'
+            assert organization.plan(A,'W1',record=False).get('status')=='complete'
+            event(A,'from the earlier owner')
+            sync(A,B)
+            queue(B)
+            assert counts(B)['2026-09-01']['created']==1
+            activity.take_over(A)
+            merge(A,B)
+            assert (status(A)['role'],status(B)['role'])==('owner','secondary')
+            assert organization.plan(A,'W1',record=False).get('status')=='complete'
         """)
 
 

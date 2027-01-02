@@ -175,13 +175,9 @@ def _growth_cmd(vault: Vault, a) -> None:
         if a.growth_cmd == "status":
             from . import growth_status
             result = growth_status.report(vault, since=a.since, until=a.until, preflight=a.preflight)
-        elif a.growth_cmd == "handoff":
+        elif a.growth_cmd == "takeover":
             from . import hub_activity
-            if bool(a.to) != bool(a.out):
-                raise ValueError("--to and --out must be used together")
-            result = {"ok": True, **(hub_activity.hand_over(vault, target=a.to, output=a.out) if a.to else
-                                     hub_activity.accept_handoff(vault, source=a.source) if a.source else
-                                     hub_activity.designate_here(vault, take_over=a.take_over))}
+            result = {"ok": True, **hub_activity.take_over(vault)}
         elif a.growth_cmd in ("plan", "prompt"):
             result = growth_plan.plan(vault, limit=a.limit)
             if a.growth_cmd == "prompt":

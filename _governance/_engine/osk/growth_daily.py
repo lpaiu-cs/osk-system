@@ -407,7 +407,7 @@ def _spent_today(rows: list[dict], day: str, runner_id=None) -> tuple:
     plans = {r["rid"]: r for r in rows if r.get("kind") == "plan"}
     today = [(plans[r["manifest"]], r) for r in rows if r.get("kind") == "run" and r.get("manifest") in plans
              and (plans[r["manifest"]].get("daily") or {}).get("day") == day]
-    # Public work follows the vault across a handoff. Only a conversation retry is local.
+    # Shared work follows the vault to a new owner. Only a conversation retry is local.
     exclude = {k for p, r in today
                if p["daily"].get("kind") != "scope" or _local(p, runner_id)
                for k in _excluded_today(r)}

@@ -857,7 +857,7 @@ class DailyTests(unittest.TestCase):
             from osk import review_runner
             assert review_runner.status(VAULT)['role'] == 'unassigned'
             with patch.object(review_runner, 'status', return_value={'role': 'conflict'}):
-                assert 'handoff --take-over' in hook._daily_note(VAULT)
+                assert 'growth takeover' in hook._daily_note(VAULT)
         """)
 
     def test_an_item_error_goes_on_and_two_in_a_row_stop_the_queue(self):

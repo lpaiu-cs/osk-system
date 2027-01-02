@@ -807,11 +807,10 @@ it can register other detected apps. For example, use
   Each scheduled device handles its own unreviewed chats. Once a checkout is
   designated, only that one runs shared reviews. Check `runner` in `osk growth
   status`. `unassigned` needs no action on a single device. When several devices
-  run the schedule, ask which checkout has the review progress to keep, run
-  `osk growth handoff --initial` there once, and sync. To switch later, follow
-  the [handoff steps](multi-device-review-design.md#3-담당-변경). If the owner
-  is lost, or `role` is `conflict`, ask the user which checkout to keep and run
-  `osk growth handoff --take-over` only there.
+  run the schedule, ask the user which checkout should keep them, run
+  `osk growth takeover` only there, and sync. Use the same command to switch
+  later, when the owner is lost, or when `role` is `conflict`. Review progress
+  [stays on the earlier owner](multi-device-review-design.md#3-담당-변경).
   Use `--schedule` to reuse an existing primary
   command. For new commands, ask the user to choose `--schedule codex` (default
   when both are available), `--schedule claude`, or `--schedule auto` to let

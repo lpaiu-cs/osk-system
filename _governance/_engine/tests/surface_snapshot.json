@@ -518,67 +518,6 @@
       ],
       "commands": {}
      },
-     "handoff": {
-      "help": "Designate the first shared reviewer or transfer it between checkouts",
-      "options": [
-       {
-        "flags": [
-         "--initial"
-        ],
-        "action": "_StoreTrueAction",
-        "nargs": 0,
-        "required": false,
-        "default": false,
-        "help": "Designate this checkout for an existing unassigned vault"
-       },
-       {
-        "flags": [
-         "--take-over"
-        ],
-        "action": "_StoreTrueAction",
-        "nargs": 0,
-        "required": false,
-        "default": false,
-        "help": "Designate this checkout without a transfer. Only after the user confirms that the current owner is lost, or which of two designated checkouts to keep"
-       },
-       {
-        "flags": [
-         "--to"
-        ],
-        "action": "_StoreAction",
-        "required": false,
-        "help": "Relinquish shared reviews to this checkout ID"
-       },
-       {
-        "flags": [
-         "--from"
-        ],
-        "action": "_StoreAction",
-        "required": false,
-        "help": "Accept a transfer after syncing"
-       },
-       {
-        "flags": [
-         "--out"
-        ],
-        "action": "_StoreAction",
-        "required": false,
-        "help": "New private transfer file outside this vault"
-       }
-      ],
-      "commands": {},
-      "exclusive": [
-       {
-        "required": true,
-        "dests": [
-         "initial",
-         "take_over",
-         "to",
-         "source"
-        ]
-       }
-      ]
-     },
      "plan": {
       "options": [
        {
@@ -767,6 +706,11 @@
         "help": "Also use fork doctor to check the CLI and subscription authentication (no inference)"
        }
       ],
+      "commands": {}
+     },
+     "takeover": {
+      "help": "Designate this checkout for the reviews that the vault shares, in place of any earlier designation. Only after the user chooses it",
+      "options": [],
       "commands": {}
      }
     }

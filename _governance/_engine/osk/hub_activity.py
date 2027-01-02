@@ -1,7 +1,6 @@
 """Organization activity in this checkout. Only ordinary creations and deletions count."""
 from __future__ import annotations
 
-import json
 import re
 from datetime import date, datetime, timedelta
 from math import fsum, sqrt
@@ -73,9 +72,9 @@ def record_write(vault: Vault, idx: graph.Index, path: Path, nid: str, *, create
     if not nid:
         return {}
     try:
-        state = organization.load_state(vault)
-        if not review_runner.Assignment(vault, state).shared:
+        if not review_runner.shared(vault):
             return {}   # the designated checkout sees this write when it next compares the files
+        state = organization.load_state(vault)
         last = state.get("last_node_locations")
         kind = placement.space_of(vault, path)
         profile = _profile(vault) if kind[0] == "person" else None
@@ -199,11 +198,18 @@ def install(vault, *, first):
     """Setup of a new vault designates its first checkout. Joining one never does."""
     with core.mutation_lock(vault):
         review_runner.identity(vault, create=True)
-        if review_runner.Assignment(vault, organization.load_state(vault)).role == "unassigned":
+        if review_runner.status(vault)["role"] == "unassigned":
             if first:
                 return _designate_locked(vault)
             initialize_locked(vault, graph.Index(vault))
         return review_runner.status(vault)
+
+
+def take_over(vault):
+    """The user chose this checkout for shared reviews. It starts from its own progress and the current notes."""
+    with core.mutation_lock(vault):
+        runner = review_runner.status(vault)
+        return runner if runner["role"] == "owner" else _designate_locked(vault)
 
 
 def _designate_locked(vault):
@@ -211,7 +217,7 @@ def _designate_locked(vault):
     state = organization.load_state(vault)
     _reconcile(state, graph.Index(vault), today().isoformat())
     organization.save_state(vault, state)
-    review_runner.Assignment(vault, state).designate(vault, review_runner.identity(vault))
+    review_runner.designate(vault)
     return review_runner.status(vault)
 
 
@@ -288,87 +294,6 @@ def _save_selection(vault, state, memos):
         for path, old in changed.items():
             _replace_memo(path, old)
         raise
-
-
-# Only review progress travels. Never export local settings, transcripts or unfinished edits.
-_PORTABLE = ("activity", "last_node_locations", "review_queue", "meta_context",
-             "structure_history", "pending_structure", "plans", "reviews", "coverage", "handoff")
-
-
-def _not_moving(state):
-    if state.get("moves") or any("edits" in p for p in state.get("pending_structure", {}).values()):
-        raise ValueError("Finish interrupted moves before transferring shared reviews")
-
-
-def _notebooks(vault):
-    yield None
-    for path in _memo_path(vault, None).parent.glob("*.md"):
-        if re.fullmatch(core.ID_RE, path.stem):
-            yield path.stem
-
-
-def designate_here(vault, *, take_over=False):
-    """Make this checkout the owner without a transfer. The user decides when the owner is lost or two were designated."""
-    with review_runner.paused(vault):
-        review_runner.identity(vault, create=True)
-        role = review_runner.Assignment(vault, organization.load_state(vault)).role
-        if role == "owner":
-            return review_runner.status(vault)
-        if role != "unassigned" and not take_over:
-            raise ValueError("This vault already has a designated review runner. If that checkout is lost or two "
-                             "were designated, ask the user which one to keep and run --take-over there.")
-        return _designate_locked(vault)
-
-
-def hand_over(vault, *, target, output):
-    """Retire this owner. Its progress travels in a private file, and the receiver starts after importing it."""
-    with review_runner.paused(vault):
-        state = organization.load_state(vault)
-        assignment = review_runner.Assignment(vault, state)
-        if assignment.role != "owner" or target == assignment.local:
-            raise ValueError("Only the current owner can hand off to another runner")
-        if not review_runner.valid_id(target):
-            raise ValueError("Use the destination runner_id from growth status")
-        output = Path(output).resolve()
-        if output.is_relative_to(vault.root.resolve()) or output.exists():
-            raise ValueError("Choose a new private file outside the vault for the handoff")
-        _not_moving(state)
-        _observe(vault, graph.Index(vault), state)
-        data = {"state": {k: state[k] for k in _PORTABLE if k in state},
-                "memos": {key or "global": _read_memo(_memo_path(vault, key)) for key in _notebooks(vault)}}
-        payload = json.dumps(data, ensure_ascii=False).encode()
-        core.atomic_write(output, payload)
-        assignment.designate(vault, target, core.sha256_bytes(payload))
-        return _handed(vault, state)
-
-
-def accept_handoff(vault, *, source):
-    with review_runner.paused(vault):
-        state = organization.load_state(vault)
-        assignment = review_runner.Assignment(vault, state)
-        payload = Path(source).read_bytes()
-        grant = assignment.grant
-        if (not grant or grant["target"] != assignment.local
-                or grant.get("snapshot") != core.sha256_bytes(payload)):
-            raise ValueError("This handoff does not match the current grant. Check the recipient and sync.")
-        if assignment.role == "owner":
-            return assignment.report()
-        _not_moving(state)
-        data = json.loads(payload)
-        for key in _PORTABLE:
-            state.pop(key, None)
-            if key in data["state"]:
-                state[key] = data["state"][key]
-        state["accepted_handoff"] = grant["rid"]
-        memos = dict.fromkeys(_notebooks(vault), "")
-        memos.update({None if key == "global" else key: value for key, value in data["memos"].items()})
-        _save_selection(vault, state, memos)
-        return _handed(vault, state)
-
-
-def _handed(vault, state):
-    return {**review_runner.status(vault), "queued": len(state.get("review_queue", [])),
-            "unconfirmed": len(state.get("pending_structure", {}))}
 
 
 def meta_input(vault: Vault, *, title_budget: int = 1600) -> dict:
