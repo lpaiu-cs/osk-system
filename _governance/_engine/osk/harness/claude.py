@@ -28,7 +28,7 @@ def review_argv(argv: list[str]) -> list[str]:
 
 
 def private_argv(argv: list[str], *, tools: bool) -> list[str]:
-    """Keep the private review out of transcript capture. Selection needs no MCP server."""
+    """Keep the private review out of transcript capture. Ordinary selection needs no MCP server."""
     if Path(argv[0]).stem.lower() != "claude":
         return argv
     args = list(argv)

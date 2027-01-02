@@ -120,6 +120,27 @@ class DailyTests(unittest.TestCase):
             assert 'Could not check scheduled run problems' in alerts()['alerts']
         """)
 
+    def test_operations_count_overview_failures_in_a_row_whatever_stopped_them(self):
+        self.check_case("""
+            from osk import growth_ops as ops, usage_health
+            def ended(provider,error=None,*,overview=True):
+                row=dict(review_role='meta',provider=provider,error=error,ok=not error,returncode=int(bool(error)))
+                with core.mutation_lock(VAULT):
+                    ops.run_locked(VAULT,{},row,overview)
+            def announced():
+                return usage_health.collect(VAULT,0,{},{},{})['run_problems']
+            ended('codex','worker.timeout')
+            ended('codex',overview=False)   # ordinary selection works in between
+            assert [(p['work'],p['count']) for p in ops.status(VAULT)]==[(['overview'],1)] and not announced()
+            ended('claude','parse.unreadable')
+            assert announced()==['parse.unreadable']
+            for _ in range(2):
+                ended('codex','worker.timeout',overview=False)
+            assert announced()==['parse.unreadable','worker.timeout']
+            ended('codex')   # the overview carried the same candidates
+            assert not ops.status(VAULT)
+        """)
+
     def test_operations_aborted_day_is_retryable(self):
         self.check_case("""
             from osk import growth_status

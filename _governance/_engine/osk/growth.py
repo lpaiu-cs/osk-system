@@ -947,7 +947,7 @@ def _run_record(vault: Vault, manifest: dict, planned: dict, command: list[str],
             "output": core.posix_rel(directory, vault.root)}
 
 
-def _save_run(vault, plan, result, cause=None):
+def _save_run(vault, plan, result, cause=None, overview=False):
     """Append only the durable evidence. Callers still receive the full live result."""
     row = growth_ledger.compact_run(result, cause)
     worker_usage.freeze_window(vault, result, row)
@@ -958,16 +958,17 @@ def _save_run(vault, plan, result, cause=None):
         row["abandoned"] = {**abandoned, "reason": codes.get(abandoned["reason"], "move.cannot_resume")}
     saved = growth_ledger.append(vault, row)
     result.update({k: saved[k] for k in ("at", "rid", "parents")})
-    growth_ops.run_locked(vault, plan, saved)
+    growth_ops.run_locked(vault, plan, saved, overview)
 
 
 def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=None):
     """Run a private assignment. The shared ledger receives only accounting and the work key."""
     meta = job is None
     key = hub_review.META if meta else job["key"]
+    overview = meta and "overview" in data
     cause = None
     phase = "apply"
-    command = adapters.claude.private_argv(adapters.codex.private_argv(command), tools=not meta)
+    command = adapters.claude.private_argv(adapters.codex.private_argv(command), tools=not meta or overview)
     env = dict(os.environ if worker_env is None else worker_env, OSK_VAULT_ROOT=str(vault.root),
                PYTHONPATH=str(Path(__file__).resolve().parent.parent), OSK_GROWTH_WORKER="1")
     for name in (person_review.ENV, person_review.REFS_ENV, person_review.RECHECKS_ENV):
@@ -989,6 +990,8 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
             if job:
                 data = hub_review.brief(vault, job)
                 members = sum(len(h["items"]) for h in data["tree"]) - len(data["tree"]) + 1
+            if overview:
+                hub_activity.mark_overview(vault, started=True)
             while data:
                 abandoned = data.pop("abandoned", abandoned)
                 call_start = time.monotonic()
@@ -1002,7 +1005,8 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                     cause = "worker.timeout"
                     error = "Hub review deadline expired"
                     break
-                env[hub_review.ENV] = key + (":" + data["law_hash"] if "law_hash" in data else "")
+                env[hub_review.ENV] = (hub_review.OVERVIEW if overview else
+                                       key + (":" + data["law_hash"] if "law_hash" in data else ""))
                 error, code, cleanup = _launch(vault, command, hub_review.prompt(data, meta=meta),
                                                env, cwd or directory, left, directory)
                 if job:
@@ -1038,7 +1042,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                     data = hub_review.submit(vault, job, data, packet, model=worker_usage.review_model(output, command))
                 except hub_changes.Correction as exc:
                     # Both roles get one private correction within the original time budget.
-                    if "rejected" in data:
+                    if "rejected" in data or (meta and deadline - time.monotonic() < FOLLOWUP_FLOOR):
                         raise
                     if meta:
                         data = {**data, "rejected": str(exc), "proposal": packet}
@@ -1059,16 +1063,22 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
         if status == "incomplete" and (not attempted or code) and output.exists():
             # A denial before any answer is free. A follow-up already used this assignment.
             if worker_usage.limited(vault, output, command):
-                if not attempted:
+                # Codex prints nothing while the model reasons, so a deadline alone shows that it worked.
+                if overview and not attempted and (error or worker_usage.worked(output)):
+                    cause = cause if error else "worker.limit_reached"
+                elif not attempted:
                     status = "limited"
             elif code and not error:
                 # The launcher reports a deadline expiry separately from an abnormal exit.
                 status = "worker_fault"
         unfinished = status not in ("complete", "limited")
         record_effort = bool(job and calls) and status not in ("limited", "fault", "unavailable")
-        if job and unfinished and can_rotate:
+        if can_rotate:
             try:
-                hub_review.postpone(vault, job, track=record_effort)
+                if job and unfinished:
+                    hub_review.postpone(vault, job, track=record_effort)
+                elif overview and not attempted and (status == "limited" or code is None and not cleanup):
+                    hub_activity.mark_overview(vault, started=False)
             except OSError:
                 status = "fault"
                 record_effort = False
@@ -1090,7 +1100,7 @@ def _hub_batch(vault, command, worker_env, cwd, timeout, manifest, data, *, job=
                                                   timeout=timed_out)
             if budget_pause:
                 record["organization_effort"]["budget_pause"] = True
-        _save_run(vault, manifest, record, cause)
+        _save_run(vault, manifest, record, cause, overview)
     return record
 
 

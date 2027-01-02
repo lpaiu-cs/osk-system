@@ -20,7 +20,7 @@ use `/`.
 | scope, domain, facet | A top-level cluster in the Scope, Domain or Person Space |
 | cluster | A directory of nodes; clusters nest |
 | hub | The node named like its cluster directory |
-| node | A Markdown file with the frontmatter of section 2 |
+| node | A Markdown file in a node location with the frontmatter of section 2 |
 | Predicate Edge | A typed reference in frontmatter: `derived-from` or `conflicts` |
 | ledger | An append-only JSON Lines file under `_ledger/` |
 | region | A directory under approval control (a protected region) |
@@ -92,7 +92,10 @@ three Spaces, `Workbench/transit/`, and `_governance/` (Mechanism §1 4). Inside
 them, these are not node locations and not clusters:
 
 - a directory whose name begins with `_` or `.`, and everything below it;
-- a file whose name begins with `.`.
+- a file whose name begins with `.`. A leading dot marks a non-node even when
+  the filename ends in `.md`. The meta reviewer uses this convention for both
+  private notes in `.osk/meta/` (the shared `.metacontext.md` and each
+  `.<top-level hub ID>.md`).
 
 A file whose name begins with `_` is a node. The `.md` extension matches in any
 letter case, on every operating system: `Note.MD` is a node. Governance nodes

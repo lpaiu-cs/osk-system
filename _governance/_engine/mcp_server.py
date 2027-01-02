@@ -52,7 +52,7 @@ if __name__ == "__main__":
 # 쥔다(`osk.epoch`). 그래서 쓰는 모듈은 함수 안이 아니라 여기서 읽는다. 구조 시험의 `late_loads`가 지킨다.
 from osk import (cases, containment, contract, distillation, epoch, graph, health_check, organization, review_runner, prose, provenance_query,  # noqa: E402
                  raw, rechecks, update_check, validate, write, cluster_gate, node_checks, node_moves, nodefile,
-                 conversation_cite, person_review, placement, hub_review)
+                 conversation_cite, person_review, placement, hub_activity, hub_review)
 from osk.harness import NAMES, activation, runs as hook_runs  # noqa: E402
 # 도구명이 모듈명을 가린다 — search와 같은 이유로 별칭 import.
 from osk import scope_memory as scope_memory_mod  # noqa: E402
@@ -392,6 +392,11 @@ def read_node(name: Annotated[str, Field(validation_alias=AliasChoices("name", "
         return {"error": ("Set view to full, main_prose, outline, start:end (zero-based, end excluded), "
                           "or a quote from the body")}
     idx = _idx()
+    if _hub_job == hub_review.OVERVIEW:
+        try:
+            return hub_activity.open_notebook(idx, str(name).strip())
+        except ValueError as e:
+            return {"error": str(e)}
     # 동명 노드는 **고르지 않는다** — id 갈래(아래)와 같은 규율이다. 구판은
     # 이름 갈래에만 이 방어가 없어, 쓰기 통로가 "어느 것인지 정해지지 않는다"고
     # 거부하는 상황에서 읽기는 조용히 한쪽을 돌려줬다(Mechanism §2 1항).
