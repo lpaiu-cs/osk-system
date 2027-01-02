@@ -124,10 +124,11 @@ def _new_branch(idx, source, branch, event, seen):
 
 
 def _drafter(model):
-    model = model.strip().lower()
-    if match := re.fullmatch(r"claude-([a-z]+-\d+)[.-](\d+)(?:-\d{8})?", model):
-        model = ".".join(match.groups())
-    return model if contract.valid_credit(model) and model not in ("unknown", "user") else "agent"
+    if match := re.fullmatch(r"claude-([a-z]+-\d+)-(\d+)(?:-\d{8})?", model):
+        return ".".join(match.groups())
+    if model == "unknown" or model.startswith("claude-") or not re.fullmatch(core.DRAFTER_RE, model):
+        return "agent"
+    return model
 
 
 def _creation(vault, folder, branch, event, titles):

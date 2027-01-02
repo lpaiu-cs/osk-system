@@ -103,8 +103,8 @@ Markdown 파일 하나다. 머리말에는 다음이 들어간다.
 
 - id
 - 생성·수정 시각
-- 내용을 결정한 주체(`author`)
-- 초안을 쓴 주체(`drafter`)
+- 작성자(`author`)
+- 작성 모델(`drafter`) — 그 노드를 쓴 모델
 - 80자 이내의 한 줄 요약(`summary`)
 
 노드의 제목은 곧 파일 이름이며, 한 vault 안에서 두 노드가 같은 제목을 가질 수
@@ -1246,7 +1246,7 @@ Windows (PowerShell):
 | `is bound to … but has no primary scope` | 프로젝트에 기본 저장 위치가 없다. 쓸 때마다 `space`를 지정한다. |
 | `one-off conversation ID` | 대화 UUID를 프로젝트 키로 썼다. 훅이 출력한 키를 쓴다. |
 | `The … cluster is empty` | 새 군집은 폴더 이름과 같은 허브로 시작해야 한다. 허브부터 만든다. |
-| `drafter must be a model name, not a harness name` | `author`와 `drafter`에 모델명을 적을 때는 `provider:` 접두사 없이 모델명만 소문자로 쓴다. [저작 표기 규칙](FORMAT.md)을 참고한다. |
+| `drafter must be a model name, not a harness name` | `drafter`에는 `claude`나 `codex`가 아니라 모델 자신의 이름을 소문자로, `provider:` 접두사 없이 쓴다. |
 | `summary`와 함께 `limit 80`이나 `one line`, 또는 *at most 80 characters* | 요약은 80자 이내의 한 줄이며 `[[`를 넣을 수 없다. |
 | `anchored edit` 또는 `expect_hash` | 본문 전체를 바꾸려면 `read_node`의 `hash`가 필요하다. 작은 수정은 `old_text`/`new_text`로 한다. |
 | `Loaded version … ≠ version on disk` | 갱신이나 pull이 끝난 뒤 에이전트에게 `overview` 확인을 요청한다. 여전히 구판이면 OSK MCP 서버를 다시 연결한다. |

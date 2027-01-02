@@ -78,14 +78,11 @@ def _child(only):
                 return mock.patch.object(nodefile, "write_file", side_effect=fail)
 
             def test_create_and_response_retry(self):
-                self.args["author"] = "opus-5.6"
                 out = self.create()
                 self.assertTrue(out["ok"])
                 self.assertEqual(out["distillation"]["status"], "complete")
                 path = VAULT.root / out["path"]
                 saved = path.read_bytes()
-                meta = contract.parse(path).meta
-                self.assertEqual((meta["author"], meta["drafter"]), ("opus-5.6", "fable-5"))
                 again = self.create()
                 self.assertTrue(again["resumed"])
                 self.assertEqual(again["id"], out["id"])
@@ -414,17 +411,6 @@ def _child(only):
                         finally:
                             D._job_path(VAULT, self.key).unlink(missing_ok=True)
                             M._SEEN.clear()
-
-            def test_mcp_retry_keeps_the_binding_of_a_create_without_author(self):
-                import mcp_server as M
-                M._searched = True
-                first = D.create_node(VAULT, self.spec, **self.args, session=None, edges=None, settle=None)
-                self.assertTrue(first["ok"], first)
-                again = M.create_node(**self.args, distill=self.spec)
-                self.assertTrue(again.get("resumed"), again)
-                changed = M.create_node(**self.args, author="user", distill=self.spec)
-                self.assertFalse(changed["ok"], changed)
-                self.assertIn("different request", str(changed))
 
             def test_mcp_retry_keeps_the_binding_of_a_request_without_rechecked(self):
                 import mcp_server as M

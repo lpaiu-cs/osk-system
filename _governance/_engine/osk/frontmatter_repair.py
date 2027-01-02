@@ -28,8 +28,9 @@ def _versions(vault, rel, regions):
 
 
 def _previous(vault, node, rel, regions):
-    """A matching path alone cannot identify a replacement file."""
-    matches = {}
+    """Identify the note, and list the other IDs this path has held.
+    A matching path alone cannot identify a replacement file, so those are for a person to compare."""
+    matches, others = {}, {}
     for source, data in _versions(vault, rel, regions):
         try:
             old = contract.parse_bytes(node.path, data)
@@ -37,16 +38,20 @@ def _previous(vault, node, rel, regions):
             continue
         if not old.id or contract.field_errors({'id': old.id}):
             continue
-        if node.id:
-            if node.id != old.id:
-                continue
-        elif not node.body.strip() or node.body != old.body:
-            continue
         missing = contract.missing_fields(old.meta)
-        matches.setdefault(old.id, (source, {k: v for k, v in old.meta.items() if k not in missing}))
+        fields = {k: v for k, v in old.meta.items() if k not in missing}
+        if node.id:
+            if node.id == old.id:
+                matches.setdefault(old.id, (source, fields))
+        elif node.body.strip() and node.body == old.body:
+            matches.setdefault(old.id, (source, fields))
+        else:
+            # The same ID can span different bodies. Reuse a summary only after a full body match.
+            fields.pop('summary', None)
+            others.setdefault(old.id, (source, fields))
     if len(matches) > 1:
         raise ValueError("Prior copies identify different nodes. Resolve the conflicting IDs before repair.")
-    return next(iter(matches.values()), (None, {}))
+    return next(iter(matches.values()), (None, {})), others
 
 
 def _plan(vault, idx, node, data, request):
@@ -67,9 +72,11 @@ def _plan(vault, idx, node, data, request):
     if new:
         del supplied['id']
     regions = approvals.containing_regions(vault, node.path)
-    # The same ID can span different bodies. Reuse a summary only after a full body match.
+    # The current ID does not show that the body is unchanged, so it cannot restore a summary.
     restore = editable if not node.id else editable - {'summary'}
-    source, prior = _previous(vault, node, rel, regions) if restore else (None, {})
+    (source, prior), others = _previous(vault, node, rel, regions) if restore else ((None, {}), {})
+    if not prior and supplied.get('id') in others:
+        source, prior = others[supplied['id']]      # the caller compared the copies and confirmed this one
     if new and prior:
         raise ValueError("The confirmed original ID must be restored. Preview the repair again.")
     nid = node.id or prior.get('id') or supplied.get('id')
@@ -90,10 +97,13 @@ def _plan(vault, idx, node, data, request):
         raise ValueError(f"ID already used by another node: {nid}")
     fill['updated'] = now
     required = [k for k in missing if k not in fill and not (k == 'id' and new)]
+    # An ID that lives on elsewhere was not lost with this header.
+    previous = [] if nid else [{'id': i, 'evidence': s} for i, (s, _) in others.items() if i not in idx.by_id]
     return {'ok': True, 'name': node.path.stem, 'path': rel, 'expect_hash': core.sha256_bytes(data),
             'classification': 'recovery' if nid else 'registration',
             'evidence': 'current ID' if node.id else source or ('supplied ID' if nid else 'no confirmed ID'),
-            'missing': missing, 'fill': fill, 'required': required, 'protected_regions': regions}
+            'missing': missing, 'fill': fill, 'required': required, 'protected_regions': regions,
+            **({'previous_ids': previous} if previous else {})}
 
 
 def _render(vault, idx, node, data, fill):

@@ -1714,7 +1714,7 @@
    }
   },
   "create_node": {
-   "description": "Run search first. Unique title=name, summary ≤80 chars, full body. drafter=model, user, agent (model unknown) or unknown.\nauthor=who decided (defaults to drafter, user→unknown). space=cluster path. session=hook key.\nderived-from=titles. conflicts=case ID. settle=evict rid. distill={key,sources,hub?}. Retry unchanged until complete.",
+   "description": "Run search first. Unique title=filename=name, summary ≤80 chars, body=full text, drafter=model.\nspace=cluster path (default primary scope). session=hook project key. derived-from=node titles.\nconflicts=open case ID. settle=kept evict rid. distill={key,sources,hub?} logs turns.\nRetry unchanged until distillation.status=complete.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1781,13 +1781,6 @@
      "distill": {
       "type": [
        "object",
-       "null"
-      ]
-     },
-     "author": {
-      "pattern": "^\\s*[A-Za-z][A-Za-z0-9.\\-]{0,39}\\s*$",
-      "type": [
-       "string",
        "null"
       ]
      }

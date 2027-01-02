@@ -113,7 +113,7 @@
 id: "261213-0q68-0rkm7xvn"
 created: "2026-12-13 09:25 (KST)"
 updated: "2026-12-13 09:25 (KST)"
-author: "fable-5"
+author: "agent"
 drafter: "fable-5"
 summary: "等备份结束后，凌晨 4 点再开始汇总销售额。"
 derived-from: "[[订单数据备份时间]]"

@@ -913,7 +913,7 @@ class _Distilling:
     def _save_new_job(self, planned: dict, n: contract.Node) -> None:
         candidate = {"version": 2, "key": self.key, "binding": self.binding,
                      "sources": self.sources, "hub": self.hub, "target": planned,
-                     "identity": {"id": n.id, "created": n.meta["created"], "author": n.meta["author"]},
+                     "identity": {"id": n.id, "created": n.meta["created"]},
                      "stamp": n.meta["updated"], "summary_stripped": True,
                      "drafter_normalized": True,
                      "provenance_event_id": provenance.event_id_for("distilled", self.key, n.id),
@@ -998,9 +998,6 @@ class _Distilling:
             if job and nfc(request["title"]) == nfc(job["target"]["name"]):
                 # Reuse the reserved spelling, including jobs prepared before NFC writes.
                 request["title"] = job["target"]["name"]
-            if job:
-                # Older journals reserved the literal author "agent" in the target hash.
-                request["author"] = job["identity"].get("author", "agent")
             result = write.create_node_locked(self.vault,
                 **request, _before_write=self.prepare, _legacy_raw=legacy_raw,
                 _raw_summary=raw_summary, _raw_drafter=raw_drafter,
@@ -1245,10 +1242,7 @@ def record_covered(vault: Vault, distill: dict, name: str, **other_kwargs) -> di
         return out
 
 
-def create_node(vault: Vault, distill: dict, *, author: str | None = None, **kwargs) -> dict:
-    # Omit the default from the request hash so prior calls can resume unchanged.
-    if author is not None:
-        kwargs["author"] = author
+def create_node(vault: Vault, distill: dict, **kwargs) -> dict:
     return _execute(vault, "create", distill, kwargs)
 
 

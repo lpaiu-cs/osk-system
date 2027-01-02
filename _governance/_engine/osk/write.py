@@ -55,12 +55,12 @@ CANDIDATE_TYPES = ("contradiction", "duplication", "competition",
 
 def create_node(vault: Vault, title: str, summary: str, body: str, drafter: str,
                 session: str | None = None, space: str | None = None,
-                edges: dict | None = None, settle: str | None = None, *, author: str | None = None) -> dict:
+                edges: dict | None = None, settle: str | None = None) -> dict:
     """Create an ordinary node under the shared mutation lock, then hang it in its place."""
     with nodefile.mutation(vault):
         idx = graph.Index(vault)             # 생성과 자리 걸기가 이 한 벌을 쓴다
         return _place(vault, create_node_locked(vault, title, summary, body, drafter, session,
-                                          space, edges, settle, author=author, _idx=idx), idx)
+                                          space, edges, settle, _idx=idx), idx)
 
 
 def _append_hub_link(body: str, title: str) -> str:
@@ -214,9 +214,9 @@ def _clean_summary(summary, raw_summary: bool = False):
     return summary.strip() if isinstance(summary, str) and not raw_summary else summary
 
 
-def _clean_credit(value):
+def _clean_drafter(drafter, raw_drafter: bool = False):
     """앞뒤 공백과 대문자를 무손실 정규화한다(#455) — 예: `GPT-5` → `gpt-5`."""
-    return value.strip().lower() if isinstance(value, str) else value
+    return drafter.strip().lower() if isinstance(drafter, str) and not raw_drafter else drafter
 
 
 def _apply_summary(meta: dict, summary, raw_summary: bool = False) -> tuple[bool, str | None]:
@@ -276,17 +276,12 @@ def _check_cluster_entry(vault: Vault, dest: str, dest_dir: Path, title: str, id
 
 
 def _build_create_meta(vault: Vault, summary: str, drafter: str, edges: dict | None, idx, *,
-                       author: str | None = None, _identity=None, _legacy_raw: bool = False,
+                       _identity=None, _legacy_raw: bool = False,
                        _raw_summary: bool = False, _raw_drafter: bool = False) -> dict:
     now = _identity["created"] if _identity else now_kst()
-    if not _raw_drafter:
-        drafter = _clean_credit(drafter)
-    if author is None:
-        # A user-supplied draft alone does not establish who decided the content.
-        author = drafter if drafter != "user" and contract.valid_credit(drafter) else "unknown"
     meta = {"id": _identity["id"] if _identity else new_node_id(),
-            "created": now, "updated": now, "author": _clean_credit(author),
-            "drafter": drafter,
+            "created": now, "updated": now, "author": "agent",
+            "drafter": _clean_drafter(drafter, _raw_drafter),
             "summary": _clean_summary(summary, _raw_summary)}
     for pred, tg in (edges or {}).items():
         if pred not in contract.PREDICATES:
@@ -330,7 +325,7 @@ def _check_create_dest(
 def _collect_create_validation(
     vault: Vault, title: str, summary: str, body: str, drafter: str,
     session: str | None, space: str | None, edges: dict | None, settle: str | None, idx, *,
-    author: str | None = None, _identity=None, _legacy_raw=False, _raw_summary=False, _raw_drafter=False,
+    _identity=None, _legacy_raw=False, _raw_summary=False, _raw_drafter=False,
     _extra_errs: list[str] | None = None, _pre_check=None, _allow_legacy_3col: bool = False,
 ) -> tuple[str | None, Path | None, Path, tuple | None, dict, str, list[dict], bytes, list[str], str | None]:
     errs: list[str] = list(_extra_errs or ())
@@ -352,7 +347,7 @@ def _collect_create_validation(
     obs_norm: list[dict] = []
     if not _allow_legacy_3col:
         synced_body, obs_norm = evidence.normalize_observations(vault, synced_body, idx=idx)
-    meta = _build_create_meta(vault, summary, drafter, edges, idx, author=author, _identity=_identity,
+    meta = _build_create_meta(vault, summary, drafter, edges, idx, _identity=_identity,
                               _legacy_raw=_legacy_raw, _raw_summary=_raw_summary, _raw_drafter=_raw_drafter)
     data, render_errs = node_checks.validate_render(
         vault, check_path, meta, synced_body, idx, _allow_legacy_3col=_allow_legacy_3col)
@@ -399,10 +394,10 @@ def _create_node_bytes(vault: Vault, path: Path, data: bytes) -> None:
 def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafter: str,
                 session: str | None = None, space: str | None = None,
                 edges: dict | None = None, settle: str | None = None, *, _before_write=None,
-                author: str | None = None, _identity=None, _legacy_raw=False, _raw_summary=False, _raw_drafter=False,
+                _identity=None, _legacy_raw=False, _raw_summary=False, _raw_drafter=False,
                 _idx=None, _extra_errs: list[str] | None = None, _pre_check=None,
                 _allow_legacy_3col: bool = False) -> dict:
-    """노드 생성. id·시각은 서버가 정한다. 내용 결정자와 기초자가 다르면 author를 따로 받는다.
+    """노드 생성. id·시각은 **서버 전속**이고 author는 `agent` 고정이다(D5).
     space가 없으면 세션 라우팅으로 착지를 정하고, 라우팅이 없으면 space를
     요구한 뒤 성공 시 그 scope로 세션을 확정한다. 위반은 첫 오류에서 멈추지 않고 일괄 반환한다(#455)."""
     # Git on macOS can compose a filename without updating its Markdown links.
@@ -424,7 +419,7 @@ def create_node_locked(vault: Vault, title: str, summary: str, body: str, drafte
     nodefile.require_complete(idx)
     dest, dest_dir, path, kind, meta, body, date_adjusted, obs_norm, data, errs, primary = _collect_create_validation(
         vault, title, summary, body, drafter, session, space, edges, settle, idx,
-        author=author, _identity=_identity, _legacy_raw=_legacy_raw, _raw_summary=_raw_summary,
+        _identity=_identity, _legacy_raw=_legacy_raw, _raw_summary=_raw_summary,
         _raw_drafter=_raw_drafter, _extra_errs=_extra_errs, _pre_check=_pre_check,
         _allow_legacy_3col=_allow_legacy_3col)
     if errs:

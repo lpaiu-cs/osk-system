@@ -226,7 +226,8 @@ class FrontmatterTests(OrganizationCase):
             git('add','--',out['path'])
             git('commit','-m','initial')
             p.write_bytes(b'Unrelated replacement')
-            assert fm.repair(VAULT,dict(name='Past'),plan_only=True)['classification']=='registration'
+            other=fm.repair(VAULT,dict(name='Past'),plan_only=True)
+            assert other['classification']=='registration' and other['previous_ids']==[dict(id=out['id'],evidence='git')],other
             p.write_bytes(body)
             req=dict(name='Past',expect_hash=plan['expect_hash'])
             rejected(lambda:fm.repair(VAULT,dict(req,id='new',summary='New')))
@@ -234,6 +235,39 @@ class FrontmatterTests(OrganizationCase):
             plan=fm.repair(VAULT,dict(name='Past'),plan_only=True)
             assert plan['classification']=='recovery' and plan['fill']['id']==out['id'],plan
             assert fm.repair(VAULT,dict(req,id=out['id']))['id']==out['id']
+        """)
+
+    def test_frontmatter_edited_note_shows_its_previous_id_and_keeps_tidying_possible(self):
+        self.case(r"""
+            import re,subprocess
+            from osk import frontmatter_repair as fm
+            def git(*args):
+                subprocess.run(['git','-c','user.name=Test','-c','user.email=test@example.org',*args],check=True,capture_output=True)
+            git('init')
+            out=node('Edited',long('Evidence'))
+            p=VAULT.root/out['path']
+            old=contract.parse(p)
+            git('add','--',out['path'])
+            git('commit','-m','initial')
+            assert out['id'] in {n['id'] for n in organization.plan(VAULT,'W1')['nodes']}
+            # Another editor dropped the whole header and added a sentence.
+            data=p.read_bytes()
+            p.write_bytes(data[contract.body_offset(data):].rstrip()+b' One more.')
+            plan=fm.repair(VAULT,dict(name='Edited'),plan_only=True)
+            assert plan['classification']=='registration' and not plan['fill'].get('id')
+            assert [i['id'] for i in plan['previous_ids']]==[old.id],plan
+            req=dict(name='Edited',expect_hash=plan['expect_hash'],id=old.id)
+            plan=fm.repair(VAULT,req,plan_only=True)
+            assert plan['classification']=='recovery' and plan['required']==['summary'] and 'previous_ids' not in plan,plan
+            fm.repair(VAULT,dict(req,summary='Edited'))
+            saved=contract.parse(p)
+            assert all(saved.meta[k]==old.meta[k] for k in ('id','created','author','drafter')),saved.meta
+            finish_review('W1','checked')
+            # A renamed note still owns its ID. A new file at the old path did not lose it.
+            p.write_bytes(data)
+            git('mv',out['path'],out['path'].replace('Edited.md','Renamed.md'))
+            p.write_bytes(b'A different note')
+            assert 'previous_ids' not in fm.repair(VAULT,dict(name='Edited'),plan_only=True)
         """)
 
     def test_frontmatter_previous_incomplete_note_still_identifies_the_original(self):
@@ -3230,18 +3264,14 @@ class HubChangeTests(OrganizationCase):
 
     def test_hub_drafter_and_review_model_are_separate(self):
         self.case(r"""
-            from osk import hub_changes
-            assert hub_changes._drafter('claude-opus-5.6')=='opus-5.6'
-            assert hub_changes._drafter(' GPT-6.3-Astra ')=='gpt-6.3-astra'
             one=hub_review.submit(VAULT,job,brief(),{'change':split(root,branch('Build',a,b))},model='claude-opus-5-6')
             x=one['pending']['results'][0]['hub_id']
             two=hub_review.submit(VAULT,job,one,{'confirm':one['pending']['id'],'assessment':'useful',
                                   'change':split(root,branch('Design',c))},model='unknown')
             y=two['pending']['results'][0]['hub_id']
             confirm(two)
-            known,other=[contract.parse(lookup(i)).meta for i in (x,y)]
-            assert known['author']==known['drafter']=='opus-5.6'
-            assert other['author']==other['drafter']=='agent'
+            assert contract.parse(lookup(x)).meta['drafter']=='opus-5.6'
+            assert contract.parse(lookup(y)).meta['drafter']=='agent'
             assert [h['model'] for h in finished_changes()]==['claude-opus-5-6','unknown']
         """)
 

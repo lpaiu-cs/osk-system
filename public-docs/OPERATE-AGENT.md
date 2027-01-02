@@ -623,6 +623,11 @@ Read the original file before supplying missing information.
 - For `recovery`, preserve the original ID. If the header lost it and you
   confirmed it independently, supply that exact `id`. An existing ID stays
   in place. Use a verified original creation time if requested.
+- If `previous_ids` is listed, this path held a note with that ID and a
+  different body. Compare it with the earlier copy before choosing `new`. If
+  the file is an edited version of that note, supply the listed `id`. The
+  engine then restores the recorded creation time and credits. A new ID would
+  leave reviews of the original note waiting for it.
 - For `registration`, confirm that no previous identity is known. A file name
   alone cannot identify the original note. Credit the original author and
   drafter independently. The engine fills each unidentified role with `unknown`.
