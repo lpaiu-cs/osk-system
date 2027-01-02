@@ -68,14 +68,31 @@ for sid in ('private-session-a', 'private-session-b'):
     with mock.patch.object(adapter,'registrations',side_effect=AssertionError('re-read settings')):
         assert doctor.told(VAULT, receipt)['ok']
         assert notice(sid) == ('', '', '')
+at = runs.evidence(VAULT, host)['chats'][sid]['input']
+assert receipt == notices.token(notices.token('activation:' + host, (sid, False)), (None, {}, {sid: at}, False, False)), \
+    'an update would repeat the start warnings that the previous version told'
 assert notice('private-session-a') == ('', '', '')
 assert notice('healthy') == ('', '', '')
 prior = 'private-session-a'
+A.stopped(VAULT, host, 'earlier', key)  # the Stop hook works on this device
 A.prompted(VAULT, host, prior, key, 0, 2, False)
-_, combined, both = notice(prior)
-assert 'replies' in combined and 'memory' in combined and notices.mark(VAULT, both)
+assert notice(prior) == ('', '', ''), 'a missed Stop replayed the previous Start warning'
 A.stopped(VAULT, host, prior, key)
-assert notice(prior) == ('', '', ''), 'temporary Stop warning replayed the previous Start warning'
+assert notice(prior) == ('', '', '')
+# Without a Stop hook the user has something to do. Registering it ends the warning at the next Start.
+unwired = {**snap, 'events':['start','input']}
+A.started(VAULT, host, 'no-stop', key, 'code', unwired)
+assert notice('no-stop') == ('', '', '')
+A.prompted(VAULT, host, 'no-stop', key, 0, 1, False)
+_, message, wired = notice('no-stop')
+assert 'replies' in message and 'memory' not in message, message
+assert notice('no-stop', unwired)[2] == wired and notice('no-stop', snap) == ('', '', '')
+assert notices.mark(VAULT, wired) and notice('no-stop') == ('', '', '')
+A.prompted(VAULT, host, 'no-stop', key, 0, 2, False)
+assert notice('no-stop') == ('', '', ''), 'the same missing hook was told twice'
+A.started(VAULT, host, 'no-stop', key, 'code', unwired)
+A.prompted(VAULT, host, 'no-stop', key, 0, 3, False)
+assert notice('no-stop') == ('', '', ''), 'a compaction told the same missing hook again'
 assert notice(sid, snap) == ('', '', ''), 'do not replay old failures as Start is completing'
 A.started(VAULT, host, sid, key, 'code', snap)
 assert not doctor.told(VAULT, receipt)['ok']
@@ -90,6 +107,33 @@ with mock.patch.object(notices, '_CHAT_RECEIPTS', 2):
     data = notices._read(VAULT)
     assert data['containment'] == 'containment:keep' and 'activation:kiro:other' in data
     assert sorted(k for k in data if k.startswith('activation:codex:')) == ['activation:codex:c1', 'activation:codex:c2']
+# A registered hook that never ran in any chat of this app (not trusted) is as good as missing.
+assert A.applied(VAULT, host)
+A.started(VAULT, host, 'untrusted', key, 'code', snap)
+A.prompted(VAULT, host, 'untrusted', key, 0, 1, False)
+assert notice('untrusted') == ('', '', ''), 'the first answer is still running'
+A.prompted(VAULT, host, 'untrusted', key, 0, 2, False)
+assert 'replies' in notice('untrusted')[1]
+with mock.patch.object(A, '_lookup_registration', return_value=(set(harness.SCRIPTS), '')):
+    assert 'never run in this app' in A.lookup_notice(VAULT, host, '', time.time(), key)['how']
+    A.started(VAULT, host, 'other', key, 'code', snap)
+    A.stopped(VAULT, host, 'other', key)
+    A.prompted(VAULT, host, 'untrusted', key, 0, 3, False)
+    assert notice('untrusted') == ('', '', '') and not A.lookup_notice(VAULT, host, '', time.time(), key)
+# One chat shows that the hook works, even after a resume starts its record over.
+assert A.applied(VAULT, host)
+def ask(n):
+    A.prompted(VAULT, host, 'only', key, 0, n, False)
+A.started(VAULT, host, 'only', key, 'code', snap)
+ask(1)
+A.stopped(VAULT, host, 'only', key)
+ask(2)
+A.started(VAULT, host, 'only', key, 'code', snap)
+ask(3)
+assert 'only' in A._gaps(runs.evidence(VAULT, host))[0] and notice('only') == ('', '', '')
+# Records of the previous version say it with another chat's last Stop.
+A.stopped(VAULT, host, 'earlier', key)
+assert runs.amend(VAULT, host, lambda state: state.pop('stop_ran')) and notice('only') == ('', '', '')
 ''')
 
     def test_missing_start_reports_only_local_facts_in_the_input_warning(self):
@@ -126,6 +170,7 @@ proj = root.parent / key
 proj.mkdir()
 scope_memory.replace(VAULT, key, 'saved before the first prompt', space='00_Scope/W1')
 snap = {'known': True, 'events': list(harness.SCRIPTS), 'mcp': True, 'timeout':30}
+A.stopped(VAULT, 'claude', 'earlier', key)  # the Stop hook works on this device
 def prompt(sid, question):
     payload = {'session_id':sid, 'transcript_path':str(claude_home / 'projects' / 'p' / (sid + '.jsonl')),
                'cwd':str(proj), 'hook_event_name':'UserPromptSubmit', 'prompt':question}
@@ -142,8 +187,7 @@ assert 'osk installation check' not in first and 'osk evidence recheck' not in f
 row = runs.evidence(VAULT, 'claude')['chats'][sid]
 assert row['start_input'] and 'start_completed' not in row and 'nonce' not in row
 second = prompt(sid, 'second')
-assert '[osk session start' not in second and 'saved memory may not have loaded' not in second, second
-assert 'some replies may not be saved yet' in second, second
+assert '[osk session start' not in second and 'OSK warning' not in second, second
 assert conversation_capture.status(VAULT, 'claude', sid)['prompt_count'] == 2
 assert '[osk session start' not in prompt('other-chat', 'first')
 A.entered(VAULT, 'claude', 'ready', key, time.time(), snap)
@@ -151,7 +195,9 @@ A.started(VAULT, 'claude', 'ready', key, 'code', snap)
 assert '[osk session start' not in prompt('ready', 'first')
 A.entered(VAULT, 'claude', 'slow', key, time.time() - 30, snap)
 slow = prompt('slow', 'first')
-assert 'saved before the first prompt' in slow and 'session startup is still unconfirmed' in slow, slow
+assert 'saved before the first prompt' in slow and 'OSK warning' not in slow, slow
+history = A._history(runs.evidence(VAULT, 'claude'))
+assert (history['missing_stop'], history['incomplete_start'], history['possible_timeout']) == (1, 2, 1), history
 ''')
 
     def test_codex_prompt_supplies_memory_on_start_and_resume_without_claiming_completion(self):
@@ -186,8 +232,7 @@ assert '[osk session start' not in prompt('t1', 'steer')
 A.stopped(VAULT, 'codex', sid, key)
 A.entered(VAULT, 'codex', sid, key, time.time() - 30, snap)
 late = prompt('t2', 'resume')
-assert 'codex saved context' in late and 'session startup is still unconfirmed' in late, late
-assert 'saved memory may not have loaded' not in late
+assert 'codex saved context' in late and 'OSK warning' not in late, late
 row = runs.evidence(VAULT, 'codex')['chats'][sid]
 assert row['start_input'] and 'start_completed' not in row and 'nonce' not in row
 assert '[osk session start' not in prompt('t2', 'continue')
@@ -230,7 +275,9 @@ with mock.patch.object(start, '_recovery', return_value=Block('recovery', 'x'*12
 assert not warning()
 with mock.patch.object(A.time, 'time', return_value=first + 31):
     A.prompted(VAULT, 'codex', sid, key, 0, 2, False, turn_id='turn')
-assert 'session startup is still unconfirmed' in warning()
+assert not warning(), 'the memory is in the chat, whether or not Start finished'
+with mock.patch.object(A, '_lookup_registration', return_value=(set(harness.SCRIPTS), '')):
+    assert not A.lookup_notice(VAULT, 'codex', '', first, key)
 A.entered(VAULT, 'codex', sid, key, time.time(), snap)
 with mock.patch.object(start, '_budget', return_value=2100), mock.patch.object(conversation_state, 'note_memory') as recorded:
     out = send('tight budget')
@@ -250,30 +297,52 @@ with mock.patch.object(start, 'emit_context', side_effect=[OSError('write failed
 assert 'saved memory may not have loaded' in warning()
 ''')
 
-    def test_start_timeout_after_acknowledged_stop_warning(self):
+    def test_missed_stop_and_unfinished_start_reach_only_the_diagnosis(self):
         self.check_case(r'''
 from osk import doctor
 from osk.harness import activation as A
 host, sid, key = 'codex', 'slow-resume', 'proj'
 snap = {'known':True, 'events':list(harness.SCRIPTS), 'mcp':True, 'timeout':30}
+A.stopped(VAULT, host, 'earlier', key)  # the Stop hook works on this device
 A.started(VAULT, host, sid, key, 'code', snap)
 A.prompted(VAULT, host, sid, key, 0, 1, False, turn_id='previous')
 start = time.time()
 A.entered(VAULT, host, sid, key, start, snap)
-def submit(seconds):
+def submit(seconds, turn='current'):
     with mock.patch.object(A.time, 'time', return_value=start + seconds):
-        entered = A.prompted(VAULT, host, sid, key, 0, 2, False, turn_id='current')
-    return A.warning(VAULT, host, sid=sid, brief=True, supplying_for=entered)
-stop, message = submit(1)
-assert 'some replies' in message and 'startup' not in message, message
+        return A.prompted(VAULT, host, sid, key, 0, 2, False, turn_id=turn)
+def told(**kw):
+    return A.warning(VAULT, host, sid=sid, brief=True, **kw)[1]
+entered = submit(30)
+assert entered == start and not told(supplying_for=entered)
+assert 'saved memory may not have loaded' in told(), 'the first input did not supply it'
 A.note_start_memory(VAULT, host, sid, start)
-assert doctor.told(VAULT, stop)['ok']
-assert submit(10) == ('', '')
-late, message = submit(31)
-assert 'session startup is still unconfirmed' in message and 'some replies' not in message, message
-assert late != stop and not doctor.told(VAULT, stop)['ok']
-assert doctor.told(VAULT, late)['ok']
-assert submit(32) == ('', '')
+submit(31)
+assert not told()
+item, = [i for i in doctor._hook_history({'history':A._history(runs.evidence(VAULT, host))}) if i['check'] == 'Hook history']
+assert all(x in item['detail'] for x in ('Missing Stop: 1', 'completion record: 1', 'Possible timeouts: 1')), item
+# A resumed Start that gives this chat nothing is told again.
+A.entered(VAULT, host, sid, key, start + 60, snap)
+submit(61, 'next')
+assert 'saved memory may not have loaded' in told() and 'replies' not in told()
+# Only Start delivers the check, backup and release notices. Three chats in a row without them are no busy moment.
+def chat(name, entered, seconds, finish=False):
+    A.entered(VAULT, host, name, key, entered, snap)
+    with mock.patch.object(A.time, 'time', return_value=entered + seconds):
+        A.prompted(VAULT, host, name, key, 0, 1, False, turn_id='t')
+        A.note_start_memory(VAULT, host, name, entered)
+        if finish:
+            A.started(VAULT, host, name, key, 'code', snap)
+        return A.warning(VAULT, host, sid=name, brief=True)[1], A.warning(VAULT, host, sid=name)[1]
+assert chat('second', start + 100, 31) == ('', '')
+assert chat('third', start + 200, 5) == ('', ''), 'this Start may still finish'
+said, detail = chat('third', start + 200, 31)
+assert 'session startup keeps failing' in said and 'memory' not in said and 'last three chats' in detail, (said, detail)
+with mock.patch.object(A.time, 'time', return_value=start + 240):
+    assert doctor.told(VAULT, A.warning(VAULT, host, sid='third', brief=True)[0])['ok']
+assert chat('third', start + 250, 31) == ('', ''), 'a compaction whose Start died too told it again'
+assert chat('fourth', start + 300, 3, finish=True) == ('', '')
+assert chat('fifth', start + 400, 31) == ('', ''), 'a Start finished in between'
 ''')
 
     def test_codex_abort_only_replaces_the_matching_outstanding_stop(self):
@@ -313,9 +382,9 @@ for sid in ('captured', 'before-capture', 'completed', 'wrong-turn', 'older-gap'
     assert row['waiting_turn'] == 't2' and 'stop' not in row and 'last_stop' not in row, row
     gap = sid in ('completed', 'wrong-turn', 'older-gap')
     assert row['waiting'] == (2 if gap else 1), (sid, row)
-    assert bool(A.warning(VAULT, host, sid=sid)[0]) == gap, sid
+    assert (sid in A._gaps(runs.evidence(VAULT, host))[0]) == gap, sid
     A.stopped(VAULT, host, sid, key)
-    assert not A.warning(VAULT, host, sid=sid)[0]
+    assert sid not in A._gaps(runs.evidence(VAULT, host))[0]
 # Only complete native events from this chat count, even when messages quote event JSON.
 meta = {'type':'session_meta','payload':{'id':sid}}
 rows(path, meta, {'type':'response_item','payload':aborted})
@@ -358,9 +427,9 @@ for sid, (build, *row) in cases.items():
     interrupted = sid in ('answer', 'tool')
     assert seen['waiting_turn'] == 'P2' and 'last_stop' not in seen, seen
     assert seen['waiting'] == (1 if interrupted else 2), (sid, seen)
-    assert bool(A.warning(VAULT, host, sid=sid)[0]) != interrupted, sid
+    assert (sid in A._gaps(runs.evidence(VAULT, host))[0]) != interrupted, sid
     A.stopped(VAULT, host, sid, key)
-    assert not A.warning(VAULT, host, sid=sid)[0]
+    assert sid not in A._gaps(runs.evidence(VAULT, host))[0]
 # Interrupting twice in a row is still no missing Stop.
 sid = 'twice'
 path = claude_home / 'projects' / 'p' / (sid + '.jsonl')
@@ -368,7 +437,7 @@ rows(path, said('q', 'P1'), said(stop, 'P1'), said('q', 'P2'), said(stop, 'P2'))
 A.started(VAULT, host, sid, key, 'code', snap)
 for prompt_id in ('P1', 'P2', 'P3'):
     submit(prompt_id)
-assert not A.warning(VAULT, host, sid=sid)[0], runs.evidence(VAULT, host)['chats'][sid]
+assert sid not in A._gaps(runs.evidence(VAULT, host))[0], runs.evidence(VAULT, host)['chats'][sid]
 ''')
 
     def test_late_start_resolves_only_the_matching_input_warning(self):
@@ -586,11 +655,10 @@ assert A._history(runs.evidence(VAULT, 'antigravity'))['missing_start'] == 0
 assert A.evidence(VAULT, 'antigravity', runs.evidence(VAULT, 'antigravity')).get('start')
 # Another chat's Start does not prove this one received memory: a lookup here stays unverified.
 assert A.lookup_notice(VAULT, 'antigravity', None, 0, 'side-proj')['state'] == 'pending'
-# A genuine missing Stop in the side question still warns once (not repeated on the next turn).
+# A missing Stop in the side question is counted, not told: the next input captures the reply.
 out3 = fire('antigravity', claude_prompt_submit, {**ag_env, 'lastUserInput':'btw 3 no stop'})
-assert 'some replies may not be saved yet' in out3 and 'doctor --told' not in out3, out3
-out4 = fire('antigravity', claude_prompt_submit, {**ag_env, 'lastUserInput':'btw 4 still no stop'})
-assert 'some replies may not be saved yet' not in out4, out4
+assert 'OSK warning' not in out3, out3
+assert A._history(runs.evidence(VAULT, 'antigravity'))['missing_stop'] == 1
 # A normal Antigravity chat (step_index == 0) whose Start never ran still warns once.
 ag_broken = 'ag-broken-0001'
 ag_broken_tx = home / '.gemini' / 'antigravity' / 'brain' / ag_broken / '.system_generated' / 'logs' / 'transcript_full.jsonl'
@@ -669,18 +737,23 @@ stop()
 t2 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 2')
 assert 'saved memory may not have loaded' not in t2 and 'OSK warning' not in t2, t2
 
-# Turn 3 skips Stop (waiting == 2): the NEW Stop warning IS injected once.
+# Turn 3 skips Stop (waiting == 2): this input captures that reply, so there is nothing to tell.
 t3 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 3')
-assert 'some replies may not be saved yet' in t3 and 'doctor --told' not in t3, t3
+assert 'OSK warning' not in t3, t3
 
-# Turn 4 still waiting (waiting == 3): same Stop warning is NOT re-injected.
-t4 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 4')
-assert 'some replies may not be saved yet' not in t4 and 'OSK warning' not in t4, t4
-
-# After Stop recovers, Turn 5 does NOT replay the already-shown Start warning.
+# After Stop recovers, Turn 4 does NOT replay the already-shown Start warning.
 stop()
-t5 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 5')
-assert 'saved memory may not have loaded' not in t5 and 'OSK warning' not in t5, t5
+t4 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 4')
+assert 'OSK warning' not in t4, t4
+
+# A chat that started without a Stop hook IS told, once.
+sid = 'ko-no-stop'
+with mock.patch.object(A, 'registration', return_value={'known':True, 'events':['start','input'], 'mcp':True}):
+    assert 'OSK warning' not in fire(claude_session_start, 'SessionStart', source='startup')
+t1 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 1')
+assert 'Relay once in Korean' in t1 and 'some replies may not be saved yet' in t1 and 'doctor --told' not in t1, t1
+t2 = fire(claude_prompt_submit, 'UserPromptSubmit', prompt='turn 2')
+assert 'OSK warning' not in t2, t2
 
 # A Start whose output fails has shown nothing: the same warning is still due at the next Start.
 sid = 'ko-start-output'
